@@ -15,7 +15,7 @@ const DEFAULT_BRAND_IMAGE_HEIGHT = 630;
 const DEFAULT_BRAND_IMAGE_ALT = 'Jite Auto Deals — Trusted Vehicle Consultant in Nigeria';
 const DEFAULT_SITE_NAME = 'Jite Auto Deals';
 const DEFAULT_LOCALE = 'en_NG';
-const DEFAULT_BASE_URL = 'https://jiteautodeals.vercel.app';
+const DEFAULT_BASE_URL = 'https://jiteautodeals.com.ng';
 const DEFAULT_HOME_DESCRIPTION =
   'Buying a car in Nigeria shouldn’t feel like a gamble. Avoid untrusted sellers, hidden faults and costly mistakes. Jite Auto Deals helps you find, source and choose the right vehicle with greater confidence.';
 
@@ -1103,7 +1103,7 @@ async function loadBaseHtml(req) {
   } catch {}
 
   // 2. Fetch deployed static /index.html from Vercel CDN edge bypassing cache
-  const rawHost = req.headers['x-forwarded-host'] || req.headers.host || 'jiteautodeals.vercel.app';
+  const rawHost = req.headers['x-forwarded-host'] || req.headers.host || 'jiteautodeals.com.ng';
   const host = String(Array.isArray(rawHost) ? rawHost[0] : rawHost).split(',')[0].trim();
   const rawProto = req.headers['x-forwarded-proto'] || 'https';
   const proto = String(Array.isArray(rawProto) ? rawProto[0] : rawProto).split(',')[0].trim();
@@ -1184,6 +1184,10 @@ export default async function handler(req, res) {
     const isAdminRoute = targetUrlOrPath.startsWith('/admin');
     res.statusCode = 200;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Content-Security-Policy', 'upgrade-insecure-requests');
     res.setHeader(
       'Cache-Control',
       isAdminRoute

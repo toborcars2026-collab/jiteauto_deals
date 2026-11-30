@@ -37,7 +37,7 @@ export default function DownloadAppModal({
 
   if (!isOpen) return null;
 
-  const currentUrl = typeof window !== 'undefined' ? window.location.origin : 'https://jiteautodeals.vercel.app';
+  const currentUrl = typeof window !== 'undefined' ? window.location.origin : 'https://jiteautodeals.com.ng';
 
   const handleCopyUrl = () => {
     navigator.clipboard.writeText(currentUrl);

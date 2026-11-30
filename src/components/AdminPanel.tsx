@@ -24,7 +24,6 @@ import {
   Menu,
   X,
   Clock,
-  ArrowLeft,
   UserCheck,
 } from 'lucide-react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
@@ -37,7 +36,6 @@ import {
   signInAdminWithEmailPassword,
   signInAdminWithGoogle,
   checkPendingGoogleRedirect,
-  sendAdminPasswordReset,
   completeFirstTimeSetup,
   completeGoogleBootstrap,
   evaluatePasswordStrength,
@@ -106,8 +104,8 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
     passwordLoginAvailable: true,
   });
 
-  // Pre-auth Views: 'login' | 'setup' | 'forgot'
-  const [authView, setAuthView] = useState<'login' | 'setup' | 'forgot'>('login');
+  // Pre-auth Views: 'login' | 'setup'
+  const [authView, setAuthView] = useState<'login' | 'setup'>('login');
 
   // Sign-In Form
   const [emailInput, setEmailInput] = useState('');
@@ -122,10 +120,6 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
   const [setupSecret, setSetupSecret] = useState('');
   const [showSetupPassword, setShowSetupPassword] = useState(false);
   const [showSetupConfirmPassword, setShowSetupConfirmPassword] = useState(false);
-
-  // Forgot Password Form
-  const [resetEmail, setResetEmail] = useState('');
-  const [resetNotice, setResetNotice] = useState<string | null>(null);
 
   // Submission / Feedback State
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -503,23 +497,6 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
     }
   };
 
-  const handleForgotPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    setResetNotice(null);
-    setIsSubmitting(true);
-    try {
-      const res = await sendAdminPasswordReset(resetEmail);
-      if (res.success) {
-        setResetNotice(res.message);
-      } else {
-        setAuthError(res.message);
-      }
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
   const handleSyncCloudCatalog = async () => {
     setIsSyncing(true);
     setSyncNotice(null);
@@ -657,18 +634,6 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                     <label className="text-xs font-mono uppercase tracking-wider text-slate-300 block font-bold">
                       Password
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAuthError(null);
-                        setResetNotice(null);
-                        setResetEmail(emailInput);
-                        setAuthView('forgot');
-                      }}
-                      className="text-xs text-amber-400 hover:text-amber-300 font-medium cursor-pointer"
-                    >
-                      Forgot password?
-                    </button>
                   </div>
                   <div className="relative">
                     <KeyRound size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
@@ -752,74 +717,6 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                   </button>
                 </div>
               )}
-            </>
-          )}
-
-          {/* View: Forgot Password */}
-          {authView === 'forgot' && (
-            <>
-              <div className="text-center space-y-2">
-                <div className="mx-auto w-12 h-12 rounded-2xl bg-blue-950/80 border border-amber-500/35 flex items-center justify-center text-amber-400">
-                  <KeyRound size={22} />
-                </div>
-                <h2 className="text-xl font-bold font-display text-white">
-                  Password Recovery
-                </h2>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  Enter your administrator email address to receive password reset instructions.
-                </p>
-              </div>
-
-              {authError && (
-                <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/35 text-rose-200 text-xs flex items-start gap-2">
-                  <ShieldAlert size={16} className="shrink-0 text-rose-400 mt-0.5" />
-                  <span>{authError}</span>
-                </div>
-              )}
-
-              {resetNotice && (
-                <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 text-emerald-200 text-xs flex items-start gap-2">
-                  <CheckCircle2 size={16} className="shrink-0 text-emerald-400 mt-0.5" />
-                  <span>{resetNotice}</span>
-                </div>
-              )}
-
-              <form onSubmit={handleForgotPassword} className="space-y-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-mono uppercase tracking-wider text-slate-300 block font-bold">
-                    Email Address
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    value={resetEmail}
-                    onChange={(e) => setResetEmail(e.target.value)}
-                    placeholder="Enter administrator email"
-                    className="w-full bg-slate-900/95 border border-slate-800 rounded-xl px-4 py-3 min-h-[46px] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-black py-3.5 min-h-[46px] rounded-xl text-xs sm:text-sm uppercase tracking-wider cursor-pointer disabled:opacity-50"
-                >
-                  {isSubmitting ? 'Sending...' : 'Send Recovery Link'}
-                </button>
-              </form>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthError(null);
-                  setResetNotice(null);
-                  setAuthView('login');
-                }}
-                className="w-full flex items-center justify-center gap-1.5 text-xs text-slate-400 hover:text-white cursor-pointer py-2"
-              >
-                <ArrowLeft size={14} />
-                <span>Back to Administrator Sign In</span>
-              </button>
             </>
           )}
 
