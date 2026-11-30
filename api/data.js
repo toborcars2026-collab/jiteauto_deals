@@ -305,10 +305,37 @@ export default async function handler(req, res) {
 
         try {
           const fsVehicles = await firestoreQueryCollection('vehicles');
-          const normalized = fsVehicles.map(normalizeVehicle).filter((v) => v && v.id);
-          writeStore('vehicles', normalized);
+          const rawDeleted = readStore('deleted');
+          const deletedSet = new Set(Array.isArray(rawDeleted) ? rawDeleted : []);
+          const rawLocal = readStore('vehicles');
+          const localVehicles = (Array.isArray(rawLocal) ? rawLocal : [])
+            .map(normalizeVehicle)
+            .filter((v) => v && v.id && !deletedSet.has(v.id));
+
+          const mergedById = new Map();
+          for (const fsCar of fsVehicles.map(normalizeVehicle)) {
+            if (!fsCar || !fsCar.id || deletedSet.has(fsCar.id)) continue;
+            mergedById.set(fsCar.id, fsCar);
+          }
+          for (const localCar of localVehicles) {
+            const existing = mergedById.get(localCar.id);
+            if (!existing) {
+              mergedById.set(localCar.id, localCar);
+            } else {
+              const localTs = Date.parse(localCar.updatedAt || localCar.createdAt || '') || 0;
+              const fsTs = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
+              if (localTs > fsTs) {
+                mergedById.set(localCar.id, localCar);
+              }
+            }
+          }
+
+          const merged = Array.from(mergedById.values()).filter(
+            (v) => isAdminViewer || v.status !== 'Hidden'
+          );
+          writeStore('vehicles', merged);
           res.statusCode = 200;
-          res.end(JSON.stringify(normalized));
+          res.end(JSON.stringify(merged));
           return;
         } catch {
           const rawVehicles = readStore('vehicles');
@@ -316,7 +343,7 @@ export default async function handler(req, res) {
           const deletedSet = new Set(Array.isArray(rawDeleted) ? rawDeleted : []);
           const vehicles = (Array.isArray(rawVehicles) ? rawVehicles : [])
             .map(normalizeVehicle)
-            .filter((v) => v && v.id && !deletedSet.has(v.id));
+            .filter((v) => v && v.id && !deletedSet.has(v.id) && (isAdminViewer || v.status !== 'Hidden'));
           res.statusCode = 200;
           res.end(JSON.stringify(vehicles));
           return;

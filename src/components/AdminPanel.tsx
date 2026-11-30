@@ -31,6 +31,7 @@ import { auth } from '../firebase';
 import {
   getAdminAuthStatus,
   getCurrentServerAdminSession,
+  restoreServerAdminSession,
   verifyCurrentAdminSession,
   syncAdminProfileInFirestore,
   signInAdminWithEmailPassword,
@@ -185,10 +186,15 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (!mounted) return;
 
-      const srvSession = getCurrentServerAdminSession();
+      let srvSession = getCurrentServerAdminSession();
       if (!user) {
         await bootstrapPromise;
         if (!mounted) return;
+
+        if (!srvSession && !isAdminSessionTimedOut(30)) {
+          srvSession = await restoreServerAdminSession();
+          if (!mounted) return;
+        }
 
         if (srvSession) {
           if (isAdminSessionTimedOut(srvSession.profile.inactivityTimeoutMinutes || 30)) {
@@ -348,7 +354,7 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
       setShowTimeoutWarning(false);
     };
 
-    const events = ['mousemove', 'keydown', 'click', 'scroll', 'touchstart'];
+    const events = ['mousemove', 'keydown', 'click', 'scroll', 'touchstart', 'jite-admin-activity'];
     events.forEach((ev) => window.addEventListener(ev, resetTimer, { passive: true }));
 
     const interval = window.setInterval(() => {

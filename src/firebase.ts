@@ -23,8 +23,8 @@ export const authPersistenceReady = setPersistence(auth, browserLocalPersistence
 
 export const storage = getStorage(app);
 try {
-  storage.maxUploadRetryTime = 4000;
-  storage.maxOperationRetryTime = 4000;
+  storage.maxUploadRetryTime = 60000;
+  storage.maxOperationRetryTime = 30000;
 } catch {
   // Ignore
 }

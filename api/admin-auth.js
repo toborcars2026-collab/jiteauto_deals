@@ -24,10 +24,61 @@ const DATA_DIR = path.join(process.cwd(), 'data_store');
 const AUTH_STORE_FILE = path.join(DATA_DIR, 'admin_auth.json');
 const TMP_AUTH_STORE_FILE = '/tmp/jite_admin_auth.json';
 
-// Server HMAC session signing secret (reads process.env with CSPRNG in-memory fallback)
-const SERVER_SESSION_SECRET =
-  (process.env.ADMIN_SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+const SESSION_COOKIE_NAME = 'jite_admin_session';
 const SESSION_TTL_SECONDS = 8 * 60 * 60; // 8 hours
+const SESSION_REFRESH_GRACE_SECONDS = 7 * 24 * 60 * 60; // 7 days signature-verified refresh window
+
+/**
+ * Resolves a consistent HMAC signing secret across all Vercel serverless functions.
+ * Uses ADMIN_SESSION_SECRET when explicitly configured, or deterministically derives a
+ * 256-bit key from server-side secrets present in process.env so separate Lambda bundles
+ * (/api/admin-auth, /api/upload-vehicle-image, /api/cloudinary, /api/data) never mismatch.
+ */
+function resolveServerSessionSecret() {
+  const explicit = (process.env.ADMIN_SESSION_SECRET || '').trim();
+  if (explicit) return explicit;
+
+  const secretEnvKeys = [
+    'ADMIN_PASSWORD',
+    'ADMIN_PASSWORD_HASH',
+    'ADMIN_SETUP_SECRET',
+    'SUPABASE_SERVICE_ROLE_KEY',
+    'CLOUDINARY_API_SECRET',
+    'FIREBASE_SERVICE_ACCOUNT',
+    'ADMIN_EMAIL',
+    'VERCEL_PROJECT_ID',
+    'VERCEL_ORG_ID',
+  ];
+  const parts = [];
+  for (const key of secretEnvKeys) {
+    const val = (process.env[key] || '').trim();
+    if (val) {
+      parts.push(`${key}=${val}`);
+    }
+  }
+
+  if (parts.length > 0) {
+    return crypto
+      .createHmac('sha256', 'jite-auto-server-session-key-v2')
+      .update(parts.join('|'))
+      .digest('hex');
+  }
+
+  const tmpKeyPath = '/tmp/jite_ephemeral_session_secret.key';
+  try {
+    if (fs.existsSync(tmpKeyPath)) {
+      const cached = fs.readFileSync(tmpKeyPath, 'utf8').trim();
+      if (cached.length >= 32) return cached;
+    }
+    const generated = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(tmpKeyPath, generated, { encoding: 'utf8', mode: 0o600 });
+    return generated;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const SERVER_SESSION_SECRET = resolveServerSessionSecret();
 
 // Cached Google public X.509 certificates for Firebase RS256 ID token verification
 let certCache = {
@@ -198,7 +249,7 @@ function signServerSessionToken(payload) {
   };
 }
 
-function verifyServerSessionToken(token) {
+function verifyServerSessionToken(token, { allowExpiredGraceSeconds = 0 } = {}) {
   if (!token || typeof token !== 'string' || !token.startsWith('srv.')) {
     return null;
   }
@@ -227,7 +278,10 @@ function verifyServerSessionToken(token) {
   }
 
   const nowSec = Math.floor(Date.now() / 1000);
-  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+  if (typeof payload.exp !== 'number') {
+    return null;
+  }
+  if (payload.exp + Math.max(0, Number(allowExpiredGraceSeconds) || 0) <= nowSec) {
     return null;
   }
 
@@ -606,6 +660,80 @@ async function checkFirestoreAdminAuthorization(idToken, decoded) {
   };
 }
 
+export function extractCookieToken(req, cookieName = SESSION_COOKIE_NAME) {
+  if (req?.cookies && typeof req.cookies[cookieName] === 'string' && req.cookies[cookieName].trim()) {
+    return req.cookies[cookieName].trim();
+  }
+  const cookieHeader = req?.headers?.cookie || req?.headers?.Cookie || '';
+  if (!cookieHeader || typeof cookieHeader !== 'string') return null;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const name = part.slice(0, eqIdx).trim();
+    if (name === cookieName) {
+      const rawVal = part.slice(eqIdx + 1).trim();
+      try {
+        return decodeURIComponent(rawVal);
+      } catch {
+        return rawVal;
+      }
+    }
+  }
+  return null;
+}
+
+function isSecureRequest(req) {
+  const proto = String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase();
+  const origin = String(req?.headers?.origin || '').toLowerCase();
+  return proto === 'https' || origin.startsWith('https://') || Boolean(req?.socket?.encrypted);
+}
+
+function appendSetCookieHeader(res, cookieStr) {
+  const existing = res.getHeader?.('Set-Cookie');
+  if (!existing) {
+    res.setHeader('Set-Cookie', [cookieStr]);
+  } else if (Array.isArray(existing)) {
+    res.setHeader('Set-Cookie', [...existing, cookieStr]);
+  } else {
+    res.setHeader('Set-Cookie', [String(existing), cookieStr]);
+  }
+}
+
+function setAdminSessionCookie(req, res, token, maxAgeSec = SESSION_TTL_SECONDS) {
+  if (!token || !res?.setHeader) return;
+  const secure = isSecureRequest(req);
+  const fetchSite = String(req?.headers?.['sec-fetch-site'] || '').toLowerCase();
+  const isCrossSite = fetchSite === 'cross-site';
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${Math.max(60, Math.floor(maxAgeSec))}`,
+    secure && isCrossSite ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (secure) attrs.push('Secure');
+  if (secure && isCrossSite) attrs.push('Partitioned');
+  appendSetCookieHeader(res, attrs.join('; '));
+}
+
+function clearAdminSessionCookie(req, res) {
+  if (!res?.setHeader) return;
+  const secure = isSecureRequest(req);
+  const fetchSite = String(req?.headers?.['sec-fetch-site'] || '').toLowerCase();
+  const isCrossSite = fetchSite === 'cross-site';
+  const attrs = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    secure && isCrossSite ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (secure) attrs.push('Secure');
+  if (secure && isCrossSite) attrs.push('Partitioned');
+  appendSetCookieHeader(res, attrs.join('; '));
+}
+
 export function extractBearerToken(req) {
   const authHeader = req.headers?.authorization || req.headers?.Authorization || '';
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
@@ -635,12 +763,13 @@ async function writeSupabaseAuditSafe({ action, actorUid, actorEmail, status, de
 
 export async function verifyRequestAdmin(req) {
   const bearerToken = extractBearerToken(req) || req.body?.idToken;
+  const cookieToken = extractCookieToken(req, SESSION_COOKIE_NAME);
   const sidecarFirebaseToken =
     typeof req.headers?.['x-firebase-id-token'] === 'string'
       ? req.headers['x-firebase-id-token'].trim()
       : '';
 
-  const token = bearerToken;
+  const token = bearerToken || cookieToken;
   if (!token) {
     return { authorized: false, error: 'Missing Bearer authentication token.' };
   }
@@ -745,7 +874,7 @@ function setSecurityHeaders(req, res) {
   applyCorsHeaders(req, res, {
     isPrivate: true,
     methods: 'GET, POST, OPTIONS',
-    allowHeaders: 'Content-Type, Authorization, x-admin-setup-secret, x-firebase-id-token',
+    allowHeaders: 'Content-Type, Authorization, X-Requested-With, x-admin-setup-secret, x-firebase-id-token',
     extraNoSniff: true,
   });
 }
@@ -912,6 +1041,7 @@ export default async function handler(req, res) {
         details: 'Administrator email & password configured cleanly.',
       });
 
+      setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
       res.statusCode = 200;
       res.end(
         JSON.stringify({
@@ -1014,6 +1144,7 @@ export default async function handler(req, res) {
           authMethod: 'password',
         });
 
+        setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
         res.statusCode = 200;
         res.end(
           JSON.stringify({
@@ -1064,6 +1195,7 @@ export default async function handler(req, res) {
           authMethod: 'password',
         });
 
+        setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
         res.statusCode = 200;
         res.end(
           JSON.stringify({
@@ -1134,14 +1266,74 @@ export default async function handler(req, res) {
 
     // ------------------------------------------------------------------------
     // 4. POST /api/admin-auth?action=refresh
-    //    Refreshes Firebase RS256 ID token cleanly before expiration
+    //    Refreshes Firebase RS256 ID token OR server srv.* session token cleanly
     // ------------------------------------------------------------------------
     if (action === 'refresh' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const refreshToken = String(body?.refreshToken || '').trim();
+      const candidateServerToken =
+        extractBearerToken(req) ||
+        (typeof body?.token === 'string' && body.token.startsWith('srv.') ? body.token.trim() : '') ||
+        extractCookieToken(req, SESSION_COOKIE_NAME);
+
+      if (candidateServerToken && candidateServerToken.startsWith('srv.') && !refreshToken) {
+        const verified = verifyServerSessionToken(candidateServerToken, {
+          allowExpiredGraceSeconds: SESSION_REFRESH_GRACE_SECONDS,
+        });
+        if (!verified) {
+          clearAdminSessionCookie(req, res);
+          res.statusCode = 401;
+          res.end(JSON.stringify({ success: false, error: 'Session expired or invalid. Please sign in again.' }));
+          return;
+        }
+
+        const cfg = resolveConfiguredServerCredentials();
+        if (
+          cfg.configured &&
+          cfg.emailLower &&
+          verified.email &&
+          String(verified.email).trim().toLowerCase() !== cfg.emailLower
+        ) {
+          clearAdminSessionCookie(req, res);
+          res.statusCode = 403;
+          res.end(JSON.stringify({ success: false, error: 'Administrator credentials were updated. Please sign in again.' }));
+          return;
+        }
+
+        const signed = signServerSessionToken({
+          sub: verified.sub || 'server_admin_owner',
+          email: cfg.email || verified.email,
+          fullName: cfg.fullName || verified.fullName || 'Primary Administrator',
+          role: verified.role || 'owner',
+          envManaged: Boolean(cfg.envManaged ?? verified.envManaged),
+          firebaseSynced: Boolean(verified.firebaseSynced),
+        });
+
+        setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
+        res.statusCode = 200;
+        res.end(
+          JSON.stringify({
+            success: true,
+            token: signed.token,
+            expiresAt: signed.expiresAt,
+            admin: {
+              uid: signed.payload.sub,
+              email: signed.payload.email,
+              displayName: signed.payload.fullName,
+              role: signed.payload.role,
+              authMode: 'server-credentials',
+              firebaseSynced: Boolean(signed.payload.firebaseSynced),
+              envManaged: Boolean(signed.payload.envManaged),
+              inactivityTimeoutMinutes: cfg.inactivityTimeoutMinutes || 30,
+            },
+          })
+        );
+        return;
+      }
+
       if (!refreshToken) {
-        res.statusCode = 400;
-        res.end(JSON.stringify({ success: false, error: 'Missing refresh token.' }));
+        res.statusCode = 401;
+        res.end(JSON.stringify({ success: false, error: 'Missing refresh token or session cookie.' }));
         return;
       }
 
@@ -1165,6 +1357,7 @@ export default async function handler(req, res) {
           firebaseSynced: true,
         });
 
+        setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
         res.statusCode = 200;
         res.end(
           JSON.stringify({
@@ -1454,6 +1647,7 @@ export default async function handler(req, res) {
         authMethod: 'password',
       });
 
+      setAdminSessionCookie(req, res, refreshed.token, SESSION_TTL_SECONDS);
       res.statusCode = 200;
       res.end(
         JSON.stringify({
@@ -2158,6 +2352,7 @@ export default async function handler(req, res) {
     // 14. POST /api/admin-auth?action=logout
     // ------------------------------------------------------------------------
     if (action === 'logout' && req.method === 'POST') {
+      clearAdminSessionCookie(req, res);
       res.statusCode = 200;
       res.end(JSON.stringify({ success: true }));
       return;

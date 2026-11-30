@@ -1,4 +1,6 @@
 import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import { verifyRequestAdmin } from './admin-auth.js';
 import {
   isSupabaseServerConfigured,
@@ -18,12 +20,14 @@ const ALLOWED_UPLOAD_MIMES = new Set([
   'image/png',
   'image/webp',
   'image/avif',
+  'image/heic',
+  'image/heif',
 ]);
 
 export const config = {
   api: {
     bodyParser: {
-      sizeLimit: '15mb',
+      sizeLimit: '18mb',
     },
   },
 };
@@ -32,7 +36,7 @@ function setCorsHeaders(req, res) {
   applyCorsHeaders(req, res, {
     isPrivate: true,
     methods: 'GET, POST, OPTIONS',
-    allowHeaders: 'Content-Type, Authorization, x-firebase-id-token, x-supabase-access-token',
+    allowHeaders: 'Content-Type, Authorization, X-Requested-With, x-firebase-id-token, x-supabase-access-token',
     extraNoSniff: true,
   });
 }
@@ -69,6 +73,48 @@ async function readJsonBody(req) {
   }
 }
 
+function mimeToExt(mimeType) {
+  const clean = String(mimeType || '').toLowerCase();
+  if (clean.includes('png')) return 'png';
+  if (clean.includes('webp')) return 'webp';
+  if (clean.includes('avif')) return 'avif';
+  if (clean.includes('heic')) return 'heic';
+  if (clean.includes('heif')) return 'heif';
+  return 'jpg';
+}
+
+function hasValidImageMagicBytes(buffer, mimeType) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return false;
+  const b0 = buffer[0];
+  const b1 = buffer[1];
+  const b2 = buffer[2];
+  const b3 = buffer[3];
+
+  // JPEG: FF D8 FF
+  if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff) return true;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47) return true;
+  // WEBP: "RIFF"...."WEBP"
+  if (
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return true;
+  }
+  // ISO BMFF (AVIF / HEIC / HEIF): bytes 4..8 === "ftyp"
+  if (buffer.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buffer.subarray(8, 12).toString('ascii').toLowerCase();
+    if (['avif', 'avis', 'heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'].includes(brand)) {
+      return true;
+    }
+    // Allow generic ISO BMFF only when MIME declared avif/heic/heif
+    if (mimeType.includes('avif') || mimeType.includes('heic') || mimeType.includes('heif')) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export default async function handler(req, res) {
   setCorsHeaders(req, res);
 
@@ -81,13 +127,19 @@ export default async function handler(req, res) {
   const adminCheck = await verifyRequestAdmin(req);
   if (!adminCheck.authorized) {
     res.statusCode = 401;
-    res.end(JSON.stringify({ error: adminCheck.error || 'Unauthorized upload request.' }));
+    res.end(
+      JSON.stringify({
+        error: adminCheck.error || 'Unauthorized upload request.',
+        code: 'UNAUTHORIZED_ADMIN',
+      })
+    );
     return;
   }
 
   const action = getAction(req);
   const sbCfg = loadSupabaseServerConfig();
   const sbReady = isSupabaseServerConfigured() && hasSupabaseServiceRole();
+  const isVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
 
   try {
     // ------------------------------------------------------------------------
@@ -99,6 +151,7 @@ export default async function handler(req, res) {
         JSON.stringify({
           configured: sbReady,
           supabaseConfigured: sbReady,
+          localUploadAvailable: !isVercel,
           bucket: sbCfg.storageBucket || 'vehicle-images',
           maxFileSizeBytes: 15 * 1024 * 1024,
         })
@@ -123,7 +176,8 @@ export default async function handler(req, res) {
         res.end(
           JSON.stringify({
             configured: false,
-            error: 'Supabase Storage is not configured on this server (missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY).',
+            error:
+              'Supabase Storage is not configured on this server (missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY).',
           })
         );
         return;
@@ -131,18 +185,18 @@ export default async function handler(req, res) {
 
       const rawVehicleId = String(body?.vehicleId || 'inventory')
         .replace(/[^a-zA-Z0-9_-]/g, '_')
-        .slice(0, 80);
+        .slice(0, 80) || 'inventory';
       const rawContentType = String(body?.contentType || 'image/jpeg').toLowerCase();
-      if (!['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/avif'].includes(rawContentType)) {
+      if (!ALLOWED_UPLOAD_MIMES.has(rawContentType)) {
         res.statusCode = 400;
-        res.end(JSON.stringify({ error: 'Unsupported image MIME type. Use JPG, PNG, WebP, or AVIF.' }));
+        res.end(
+          JSON.stringify({
+            error: 'Unsupported image MIME type. Use JPG, PNG, WebP, AVIF, or HEIC.',
+          })
+        );
         return;
       }
-      let ext = 'jpg';
-      if (rawContentType.includes('png')) ext = 'png';
-      else if (rawContentType.includes('webp')) ext = 'webp';
-      else if (rawContentType.includes('avif')) ext = 'avif';
-
+      const ext = mimeToExt(rawContentType);
       const objectPath = `vehicles/${rawVehicleId}/img_${Date.now()}_${crypto.randomBytes(5).toString('hex')}.${ext}`;
       const signed = await supabaseStorageCreateSignedUploadUrl(objectPath, sbCfg.storageBucket);
 
@@ -188,7 +242,6 @@ export default async function handler(req, res) {
         return;
       }
 
-      // Check across remaining vehicles & vehicle_images so shared assets are never deleted
       const protectedPaths = new Set();
       try {
         const otherImgs = await supabaseRest(
@@ -221,7 +274,7 @@ export default async function handler(req, res) {
     }
 
     // ------------------------------------------------------------------------
-    // 4. POST (Default base64 payload upload — stores directly in Supabase Storage when configured)
+    // 4. POST (Server upload — stores in Supabase Storage or local /uploads in non-Vercel dev)
     // ------------------------------------------------------------------------
     const { base64Data, vehicleId } = body || {};
     if (!base64Data || typeof base64Data !== 'string') {
@@ -236,13 +289,21 @@ export default async function handler(req, res) {
       res.statusCode = 400;
       res.end(
         JSON.stringify({
-          error: 'Invalid or unsupported image MIME type. Only JPG, PNG, WebP, and AVIF images are allowed.',
+          error:
+            'Invalid or unsupported image MIME type. Only JPG, PNG, WebP, AVIF, and HEIC images are allowed.',
         })
       );
       return;
     }
+
     const rawData = matches ? matches[2] : base64Data;
     const buffer = Buffer.from(rawData, 'base64');
+
+    if (buffer.length === 0) {
+      res.statusCode = 400;
+      res.end(JSON.stringify({ error: 'Uploaded image file is empty.' }));
+      return;
+    }
 
     if (buffer.length > 15 * 1024 * 1024) {
       res.statusCode = 400;
@@ -250,16 +311,25 @@ export default async function handler(req, res) {
       return;
     }
 
-    if (sbReady) {
-      let ext = 'jpg';
-      if (mimeType.includes('png')) ext = 'png';
-      else if (mimeType.includes('webp')) ext = 'webp';
-      else if (mimeType.includes('avif')) ext = 'avif';
+    if (!hasValidImageMagicBytes(buffer, mimeType)) {
+      res.statusCode = 400;
+      res.end(
+        JSON.stringify({
+          error: 'Unrecognized or corrupted image binary signature. Please select a valid photo file.',
+        })
+      );
+      return;
+    }
 
-      const cleanVehicleId = String(vehicleId || 'car')
+    const ext = mimeToExt(mimeType);
+    const cleanVehicleId =
+      String(vehicleId || 'car')
         .replace(/[^a-zA-Z0-9_-]/g, '_')
-        .slice(0, 80);
-      const objectPath = `vehicles/${cleanVehicleId}/img_${Date.now()}_${crypto.randomBytes(5).toString('hex')}.${ext}`;
+        .slice(0, 80) || 'car';
+    const fileName = `img_${Date.now()}_${crypto.randomBytes(5).toString('hex')}.${ext}`;
+
+    if (sbReady) {
+      const objectPath = `vehicles/${cleanVehicleId}/${fileName}`;
       const uploaded = await supabaseStorageUploadBuffer(
         objectPath,
         buffer,
@@ -270,6 +340,7 @@ export default async function handler(req, res) {
       res.end(
         JSON.stringify({
           success: true,
+          provider: 'supabase',
           url: uploaded.publicUrl,
           publicId: uploaded.path,
           storagePath: uploaded.path,
@@ -281,13 +352,46 @@ export default async function handler(req, res) {
       return;
     }
 
-    res.statusCode = 200;
+    if (!isVercel) {
+      const uploadsBase = path.resolve(process.cwd(), 'public', 'uploads', 'vehicles');
+      const targetDir = path.resolve(uploadsBase, cleanVehicleId);
+      if (targetDir !== uploadsBase && !targetDir.startsWith(uploadsBase + path.sep)) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: 'Invalid target storage folder.' }));
+        return;
+      }
+      fs.mkdirSync(targetDir, { recursive: true });
+      const targetFile = path.resolve(targetDir, fileName);
+      if (!targetFile.startsWith(targetDir + path.sep)) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: 'Invalid target file path.' }));
+        return;
+      }
+      fs.writeFileSync(targetFile, buffer);
+
+      const relPath = `vehicles/${cleanVehicleId}/${fileName}`;
+      res.statusCode = 200;
+      res.end(
+        JSON.stringify({
+          success: true,
+          provider: 'local-server',
+          url: `/uploads/${relPath}`,
+          publicId: relPath,
+          storagePath: relPath,
+          storageBucket: 'local-uploads',
+          size: buffer.length,
+          mimeType,
+        })
+      );
+      return;
+    }
+
+    res.statusCode = 503;
     res.end(
       JSON.stringify({
-        success: true,
-        url: base64Data.startsWith('data:') ? base64Data : `data:${mimeType};base64,${rawData}`,
-        size: buffer.length,
-        mimeType,
+        configured: false,
+        error:
+          'Cloud image storage is not configured on this server. Add SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY or Cloudinary credentials.',
       })
     );
   } catch (err) {
@@ -295,4 +399,5 @@ export default async function handler(req, res) {
     res.end(JSON.stringify({ error: 'Upload failed: ' + (err?.message || String(err)) }));
   }
 }
+
 

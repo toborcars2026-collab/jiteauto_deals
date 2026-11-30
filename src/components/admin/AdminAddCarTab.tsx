@@ -23,17 +23,20 @@ import {
   Sparkles,
   FileCheck2,
   RotateCcw,
+  Image as ImageIcon,
 } from 'lucide-react';
+import { auth } from '../../firebase';
 import { Vehicle, VehicleImageRecord } from '../../types';
 import { recordAdminAuditLog } from '../../services/adminAudit';
 import {
   saveVehicleToFirestore,
   getSupabaseStorageStatus,
-  uploadVehicleImageToSupabase,
   SupabaseStorageStatus,
-  uploadVehicleImageToCloudinary,
   getCloudinaryUploadStatus,
   CloudinaryUploadStatus,
+  uploadVehicleImageWithRecovery,
+  VehiclePhotoUploadProvider,
+  isFirebaseStorageReachable,
   normalizeVehicleData,
   resolveImageLink,
   getImageUrl,
@@ -55,6 +58,7 @@ export interface PhotoCardItem {
   isExistingUrl?: boolean;
   uploadedUrl?: string;
   publicId?: string;
+  provider?: VehiclePhotoUploadProvider | string;
   storageBucket?: string;
   storagePath?: string;
   width?: number;
@@ -63,14 +67,17 @@ export interface PhotoCardItem {
   format?: string;
   uploadedAt?: string;
   angleTag?: string;
-  status: 'waiting' | 'optimizing' | 'signing' | 'uploading' | 'done' | 'error';
+  status: 'waiting' | 'optimizing' | 'signing' | 'uploading' | 'retrying' | 'done' | 'error';
   progress: number;
+  retryAttempt?: number;
+  maxRetries?: number;
   bytesTransferred?: number;
   totalBytes?: number;
   errorMessage?: string;
   fileName?: string;
   fileSizeText?: string;
   statusNote?: string;
+  previewFailed?: boolean;
 }
 
 const MAX_PHOTOS_PER_VEHICLE = 25;
@@ -220,6 +227,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
               previewUrl: p.uploadedUrl,
               uploadedUrl: p.uploadedUrl,
               publicId: p.publicId,
+              provider: p.provider,
               storageBucket: p.storageBucket,
               storagePath: p.storagePath,
               width: p.width,
@@ -256,28 +264,42 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
     }
   }, [editingCar?.id]);
 
-  // Storage setup status (Supabase primary, Cloudinary fallback)
+  // Storage setup status (Supabase primary, Cloudinary / Firebase / Local Server resilient chain)
   const [supabaseStorageStatus, setSupabaseStorageStatus] = useState<SupabaseStorageStatus | null>(null);
   const [cloudinaryStatus, setCloudinaryStatus] = useState<CloudinaryUploadStatus | null>(null);
+  const [availableProviders, setAvailableProviders] = useState<VehiclePhotoUploadProvider[]>([]);
   const [isCheckingStorage, setIsCheckingStorage] = useState(true);
-  const preferSupabaseStorageRef = useRef<boolean>(false);
+  const availableProvidersRef = useRef<VehiclePhotoUploadProvider[]>([]);
 
   const checkStorageConnections = useCallback(async (forceRefresh = false) => {
     setIsCheckingStorage(true);
     try {
-      const [sbResult, clResult] = await Promise.allSettled([
+      const [sbResult, clResult, fbResult] = await Promise.allSettled([
         getSupabaseStorageStatus(forceRefresh),
         getCloudinaryUploadStatus(),
+        auth.currentUser ? isFirebaseStorageReachable() : Promise.resolve(false),
       ]);
       const sbStatus = sbResult.status === 'fulfilled' ? sbResult.value : null;
       const clStatus = clResult.status === 'fulfilled' ? clResult.value : null;
+      const fbReady = fbResult.status === 'fulfilled' ? Boolean(fbResult.value) : false;
+
+      const providers: VehiclePhotoUploadProvider[] = [];
+      if (sbStatus?.configured) providers.push('supabase');
+      if (clStatus?.configured) providers.push('cloudinary');
+      if (fbReady) providers.push('firebase');
+      if (sbStatus?.localUploadAvailable && !sbStatus?.configured) {
+        providers.push('local-server');
+      }
+
       setSupabaseStorageStatus(sbStatus);
       setCloudinaryStatus(clStatus);
-      preferSupabaseStorageRef.current = Boolean(sbStatus?.configured);
+      setAvailableProviders(providers);
+      availableProvidersRef.current = providers;
     } catch {
       setSupabaseStorageStatus(null);
       setCloudinaryStatus(null);
-      preferSupabaseStorageRef.current = false;
+      setAvailableProviders([]);
+      availableProvidersRef.current = [];
     } finally {
       setIsCheckingStorage(false);
     }
@@ -339,6 +361,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
         id: p.id,
         uploadedUrl: p.uploadedUrl,
         publicId: p.publicId,
+        provider: p.provider,
         storageBucket: p.storageBucket,
         storagePath: p.storagePath,
         width: p.width,
@@ -402,24 +425,28 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
       setPhotoCards((prev) =>
         prev.map((p) =>
           p.id === nextId
-            ? { ...p, status: 'optimizing', progress: 4, errorMessage: undefined }
+            ? {
+                ...p,
+                status: 'optimizing',
+                progress: 4,
+                errorMessage: undefined,
+                retryAttempt: undefined,
+                maxRetries: undefined,
+              }
             : p
         )
       );
 
-      const useSupabaseStorage = preferSupabaseStorageRef.current;
-      const uploadFn = useSupabaseStorage
-        ? uploadVehicleImageToSupabase
-        : uploadVehicleImageToCloudinary;
-
-      uploadFn({
+      uploadVehicleImageWithRecovery({
         file: card.file,
         vehicleId: draftVehicleIdRef.current,
         slotIndex,
+        preferredProviders: availableProvidersRef.current,
+        maxRetries: 3,
         onRegisterAbort: (abortFn) => {
           abortControllersRef.current.set(nextId, abortFn);
         },
-        onProgress: (percent, transferred, total, statusNote, stage) => {
+        onProgress: (percent, transferred, total, statusNote, stage, retryAttempt, maxRetries) => {
           setPhotoCards((prev) =>
             prev.map((p) =>
               p.id === nextId
@@ -430,13 +457,15 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                     bytesTransferred: transferred,
                     totalBytes: total,
                     statusNote: statusNote || p.statusNote,
+                    retryAttempt,
+                    maxRetries,
                   }
                 : p
             )
           );
         },
       })
-        .then((result: any) => {
+        .then((result) => {
           abortControllersRef.current.delete(nextId);
           activeUploadIdsRef.current.delete(nextId);
 
@@ -449,6 +478,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                     progress: 100,
                     uploadedUrl: result.secureUrl,
                     publicId: result.publicId,
+                    provider: result.provider,
                     storageBucket: result.storageBucket,
                     storagePath: result.storagePath,
                     width: result.width,
@@ -457,6 +487,8 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                     format: result.format,
                     uploadedAt: result.uploadedAt,
                     statusNote: result.statusNote,
+                    retryAttempt: undefined,
+                    maxRetries: undefined,
                     errorMessage: undefined,
                   }
                 : p
@@ -478,6 +510,8 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                     ...p,
                     status: 'error',
                     progress: 0,
+                    retryAttempt: undefined,
+                    maxRetries: undefined,
                     errorMessage: wasCancelled ? 'Cancelled by admin' : msg,
                   }
                 : p
@@ -643,6 +677,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
               isExistingUrl: false,
               uploadedUrl: undefined,
               publicId: undefined,
+              provider: undefined,
               storageBucket: undefined,
               storagePath: undefined,
               width: undefined,
@@ -652,7 +687,10 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
               uploadedAt: undefined,
               status: 'waiting',
               progress: 0,
+              retryAttempt: undefined,
+              maxRetries: undefined,
               errorMessage: undefined,
+              previewFailed: false,
               fileName: file.name,
               fileSizeText: formatFileSize(file.size),
             }
@@ -708,12 +746,52 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
     setErrorMsg(null);
     setPhotoCards((prev) =>
       prev.map((p) =>
-        p.id === id ? { ...p, status: 'waiting', progress: 0, errorMessage: undefined } : p
+        p.id === id
+          ? {
+              ...p,
+              status: 'waiting',
+              progress: 0,
+              errorMessage: undefined,
+              retryAttempt: undefined,
+              maxRetries: undefined,
+            }
+          : p
       )
     );
     if (!queuedIdsRef.current.includes(id)) {
       queuedIdsRef.current.unshift(id);
     }
+    setTimeout(() => processUploadQueue(), 20);
+  };
+
+  // Retry All Failed Photos without re-uploading completed ones
+  const handleRetryAllFailed = () => {
+    const retryable = photoCardsRef.current.filter(
+      (p) => p.status === 'error' && Boolean(p.file) && !p.uploadedUrl
+    );
+    if (retryable.length === 0) return;
+
+    setErrorMsg(null);
+    const retryIds = new Set(retryable.map((r) => r.id));
+    setPhotoCards((prev) =>
+      prev.map((p) =>
+        retryIds.has(p.id)
+          ? {
+              ...p,
+              status: 'waiting',
+              progress: 0,
+              errorMessage: undefined,
+              retryAttempt: undefined,
+              maxRetries: undefined,
+            }
+          : p
+      )
+    );
+    retryable.forEach((item) => {
+      if (!queuedIdsRef.current.includes(item.id)) {
+        queuedIdsRef.current.push(item.id);
+      }
+    });
     setTimeout(() => processUploadQueue(), 20);
   };
 
@@ -855,8 +933,10 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
   // Derived Upload Status Counters
   const completedCount = photoCards.filter((p) => p.status === 'done' && Boolean(p.uploadedUrl)).length;
   const activeCount = photoCards.filter((p) =>
-    ['waiting', 'optimizing', 'signing', 'uploading'].includes(p.status)
+    ['waiting', 'optimizing', 'signing', 'uploading', 'retrying'].includes(p.status)
   ).length;
+  const waitingCount = photoCards.filter((p) => p.status === 'waiting').length;
+  const retryingCount = photoCards.filter((p) => p.status === 'retrying').length;
   const failedCount = photoCards.filter((p) => p.status === 'error').length;
   const overallProgress =
     photoCards.length === 0
@@ -1162,7 +1242,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
 
       {/* Cloud Storage Configuration Status Banner */}
       {!isCheckingStorage &&
-        !supabaseStorageStatus?.configured &&
+        availableProviders.length === 0 &&
         cloudinaryStatus &&
         !cloudinaryStatus.configured && (
           <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2">
@@ -1244,6 +1324,14 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                   <span className="text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/90 border border-emerald-500/30 px-2 py-0.5 rounded-md">
                     Cloudinary Ready
                   </span>
+                ) : availableProviders.includes('firebase') ? (
+                  <span className="text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/90 border border-emerald-500/30 px-2 py-0.5 rounded-md">
+                    Firebase Storage Ready
+                  </span>
+                ) : availableProviders.includes('local-server') ? (
+                  <span className="text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/90 border border-emerald-500/30 px-2 py-0.5 rounded-md">
+                    Direct Upload Ready
+                  </span>
                 ) : null}
               </div>
               <p className="text-xs text-slate-300">
@@ -1301,20 +1389,40 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
           />
 
           <div className="p-5 space-y-5">
-            {/* Drag & Drop Dropzone */}
+            {/* Drag & Drop Dropzone (Always tappable/clickable to launch native file picker immediately) */}
             <div
+              role="button"
+              tabIndex={0}
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
               onDrop={handleDrop}
-              onClick={photoCards.length === 0 ? handleTriggerGalleryUpload : undefined}
-              className={`rounded-2xl border-2 border-dashed transition-all p-6 text-center ${
+              onClick={
+                !isPublishing && photoCards.length < MAX_PHOTOS_PER_VEHICLE
+                  ? handleTriggerGalleryUpload
+                  : undefined
+              }
+              onKeyDown={(e) => {
+                if (
+                  (e.key === 'Enter' || e.key === ' ') &&
+                  !isPublishing &&
+                  photoCards.length < MAX_PHOTOS_PER_VEHICLE
+                ) {
+                  e.preventDefault();
+                  handleTriggerGalleryUpload();
+                }
+              }}
+              className={`rounded-2xl border-2 border-dashed transition-all p-6 text-center outline-none focus-visible:ring-2 focus-visible:ring-amber-500 ${
                 isDragActive
                   ? 'border-amber-500 bg-amber-50/70 scale-[1.01]'
-                  : 'border-slate-300 bg-slate-50/70 hover:border-amber-400'
-              } ${photoCards.length === 0 ? 'cursor-pointer py-10' : 'py-5'}`}
+                  : 'border-slate-300 bg-slate-50/70 hover:border-amber-400 hover:bg-amber-50/20'
+              } ${
+                !isPublishing && photoCards.length < MAX_PHOTOS_PER_VEHICLE
+                  ? 'cursor-pointer'
+                  : 'opacity-70 cursor-not-allowed'
+              } ${photoCards.length === 0 ? 'py-10' : 'py-5'}`}
             >
               <div className="flex flex-col sm:flex-row items-center justify-center gap-4">
-                <div className="w-12 h-12 rounded-2xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0">
+                <div className="w-12 h-12 rounded-2xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0 shadow-xs">
                   <CloudUpload size={24} />
                 </div>
                 <div className="text-center sm:text-left">
@@ -1322,8 +1430,8 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                     {isDragActive
                       ? 'Drop vehicle photographs here to upload immediately'
                       : photoCards.length === 0
-                      ? 'Drag & drop photos here, or tap Select Images From Device'
-                      : `Drag & drop additional photos (${photoCards.length}/${MAX_PHOTOS_PER_VEHICLE} selected)`}
+                      ? 'Tap here to select photos from phone or computer, or drag & drop'
+                      : `Tap here or drag & drop to add more photos (${photoCards.length}/${MAX_PHOTOS_PER_VEHICLE} selected)`}
                   </p>
                   <p className="text-xs text-slate-500 mt-0.5">
                     Supports 15–25 photos per listing (JPG, PNG, WebP, AVIF, HEIC · max 15MB after optimization). Folder:{' '}
@@ -1339,33 +1447,50 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
             {photoCards.length > 0 && (
               <div className="rounded-2xl bg-slate-950 text-white p-4 border border-slate-800 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-2 font-mono font-bold">
+                  <div className="flex flex-wrap items-center gap-2 font-mono font-bold">
                     {activeCount > 0 ? (
                       <>
-                        <Loader2 size={15} className="animate-spin text-amber-400" />
+                        <Loader2 size={15} className="animate-spin text-amber-400 shrink-0" />
                         <span className="text-amber-300">
-                          Uploading {activeCount} in parallel ({completedCount} of {photoCards.length} ready)
+                          Uploading {Math.max(1, activeCount - waitingCount)} in parallel ·{' '}
+                          {completedCount} of {photoCards.length} ready
+                          {waitingCount > 0 ? ` · ${waitingCount} queued` : ''}
+                          {retryingCount > 0 ? ` · ${retryingCount} retrying` : ''}
+                          {failedCount > 0 ? ` · ${failedCount} failed` : ''}
                         </span>
                       </>
                     ) : failedCount > 0 ? (
                       <>
-                        <AlertCircle size={15} className="text-rose-400" />
+                        <AlertCircle size={15} className="text-rose-400 shrink-0" />
                         <span className="text-rose-300">
                           {failedCount} upload{failedCount > 1 ? 's' : ''} need attention · {completedCount} uploaded
                         </span>
                       </>
                     ) : (
                       <>
-                        <CheckCircle2 size={15} className="text-emerald-400" />
+                        <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
                         <span className="text-emerald-300">
                           All {completedCount} photograph{completedCount === 1 ? '' : 's'} ready for publishing
                         </span>
                       </>
                     )}
                   </div>
-                  <span className="font-mono font-bold text-slate-300 tabular-nums">
-                    {overallProgress}% Overall
-                  </span>
+
+                  <div className="flex items-center gap-2.5">
+                    {failedCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleRetryAllFailed}
+                        className="px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-bold text-[11px] font-mono flex items-center gap-1 cursor-pointer shadow"
+                      >
+                        <RefreshCw size={12} />
+                        <span>Retry Failed ({failedCount})</span>
+                      </button>
+                    )}
+                    <span className="font-mono font-bold text-slate-300 tabular-nums">
+                      {overallProgress}% Overall
+                    </span>
+                  </div>
                 </div>
 
                 <div className="w-full bg-slate-800 rounded-full h-2 overflow-hidden">
@@ -1388,10 +1513,27 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                 {photoCards.map((item, index) => {
                   const isPrimary = index === 0;
-                  const isUploading = ['waiting', 'optimizing', 'signing', 'uploading'].includes(item.status);
+                  const isUploading = ['waiting', 'optimizing', 'signing', 'uploading', 'retrying'].includes(
+                    item.status
+                  );
                   const displaySrc = item.uploadedUrl
                     ? getOptimizedImageUrl(item.uploadedUrl, 'thumb')
                     : getImageUrl(item.previewUrl);
+
+                  const providerBadgeLabel =
+                    item.provider === 'supabase' || item.storageBucket === 'vehicle-images'
+                      ? 'Supabase'
+                      : item.provider === 'cloudinary' || (item.publicId && !item.storagePath)
+                      ? 'Cloudinary'
+                      : item.provider === 'firebase'
+                      ? 'Firebase'
+                      : item.provider === 'local-server'
+                      ? 'Saved'
+                      : item.storagePath || item.storageBucket
+                      ? 'Supabase'
+                      : item.publicId
+                      ? 'Cloudinary'
+                      : 'Ready';
 
                   return (
                     <div
@@ -1406,12 +1548,34 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                     >
                       {/* Thumbnail Stage */}
                       <div className="relative aspect-[4/3] bg-slate-900 overflow-hidden group">
-                        <img
-                          src={displaySrc}
-                          alt={`Vehicle photo #${index + 1}`}
-                          onClick={() => !isUploading && setLightboxIndex(index)}
-                          className={`w-full h-full object-cover ${!isUploading ? 'cursor-pointer' : ''}`}
-                        />
+                        {item.previewFailed || !displaySrc ? (
+                          <div
+                            onClick={() => !isUploading && setLightboxIndex(index)}
+                            className={`w-full h-full flex flex-col items-center justify-center p-3 text-center text-slate-300 bg-slate-900 ${
+                              !isUploading ? 'cursor-pointer' : ''
+                            }`}
+                          >
+                            <ImageIcon size={26} className="text-amber-400 mb-1.5" />
+                            <span className="text-[10px] font-mono font-bold text-white truncate max-w-full px-2">
+                              {item.fileName || `Photo #${index + 1}`}
+                            </span>
+                            <span className="text-[9px] font-mono text-slate-400 mt-0.5">
+                              Preview converted on view
+                            </span>
+                          </div>
+                        ) : (
+                          <img
+                            src={displaySrc}
+                            alt={`Vehicle photo #${index + 1}`}
+                            onClick={() => !isUploading && setLightboxIndex(index)}
+                            onError={() => {
+                              setPhotoCards((prev) =>
+                                prev.map((p) => (p.id === item.id ? { ...p, previewFailed: true } : p))
+                              );
+                            }}
+                            className={`w-full h-full object-cover ${!isUploading ? 'cursor-pointer' : ''}`}
+                          />
+                        )}
 
                         {/* Cover / Index Badge */}
                         <div className="absolute top-2 left-2 z-10 flex items-center gap-1">
@@ -1472,6 +1636,8 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                                 ? 'Optimizing...'
                                 : item.status === 'signing'
                                 ? 'Authorizing...'
+                                : item.status === 'retrying'
+                                ? `Retrying (${item.retryAttempt || 1}/${item.maxRetries || 3})...`
                                 : `Uploading ${item.progress}%`}
                             </span>
                             <div className="w-full bg-slate-800 rounded-full h-1.5 overflow-hidden">
@@ -1492,13 +1658,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                         {item.status === 'done' && item.uploadedUrl && (
                           <div className="absolute bottom-2 right-2 bg-emerald-600/95 text-white text-[10px] font-mono px-2 py-0.5 rounded-md font-bold flex items-center gap-1 shadow">
                             <CheckCircle2 size={11} />
-                            <span>
-                              {item.storagePath || item.storageBucket
-                                ? 'Supabase'
-                                : item.publicId
-                                ? 'Cloudinary'
-                                : 'Ready'}
-                            </span>
+                            <span>{providerBadgeLabel}</span>
                           </div>
                         )}
 
@@ -2031,7 +2191,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
               {/* Cover Preview */}
               <div className="md:col-span-3">
                 <div className="aspect-[4/3] rounded-xl overflow-hidden bg-slate-800 border border-slate-700 flex items-center justify-center">
-                  {photoCards[0] ? (
+                  {photoCards[0] && !photoCards[0].previewFailed ? (
                     <img
                       src={
                         photoCards[0].uploadedUrl
@@ -2039,8 +2199,23 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                           : getImageUrl(photoCards[0].previewUrl)
                       }
                       alt="Cover preview"
+                      onError={() => {
+                        const firstId = photoCards[0]?.id;
+                        if (firstId) {
+                          setPhotoCards((prev) =>
+                            prev.map((p) => (p.id === firstId ? { ...p, previewFailed: true } : p))
+                          );
+                        }
+                      }}
                       className="w-full h-full object-cover"
                     />
+                  ) : photoCards[0] ? (
+                    <div className="flex flex-col items-center justify-center p-2 text-center">
+                      <ImageIcon size={20} className="text-amber-400 mb-1" />
+                      <span className="text-[10px] font-mono text-slate-300 truncate max-w-full">
+                        {photoCards[0].fileName || 'Cover Photo'}
+                      </span>
+                    </div>
                   ) : (
                     <span className="text-[11px] font-mono text-slate-500 px-3 text-center">
                       No Cover Photo

@@ -102,9 +102,33 @@ const LAST_ACTIVITY_KEY = 'jite_admin_last_activity_ms';
 const TIMEOUT_MINUTES_KEY = 'jite_admin_timeout_min';
 const CONFIG_ALERT_SESSION_KEY = 'jite_admin_auth_config_alert';
 
-// In-memory Bearer session for Email/Password auth (never stored in localStorage/sessionStorage)
+// In-memory Bearer session for Email/Password auth (never stored in localStorage/sessionStorage;
+// backed by HttpOnly partitionable cookie jite_admin_session for seamless mobile tab reload recovery)
 let activeServerSession: ServerAdminSession | null = null;
-let inflightRefreshPromise: Promise<string | null> | null = null;
+let inflightServerRefreshPromise: Promise<ServerAdminSession | null> | null = null;
+
+function buildAdminProfileFromServerAdmin(
+  adminData: any,
+  fallbackProfile?: AdminProfile
+): AdminProfile {
+  const nowIso = new Date().toISOString();
+  return {
+    uid: String(adminData?.uid || fallbackProfile?.uid || 'server_admin_owner'),
+    email: String(adminData?.email || fallbackProfile?.email || ''),
+    displayName: String(adminData?.displayName || fallbackProfile?.displayName || 'Primary Administrator'),
+    role: adminData?.role === 'admin' ? 'admin' : fallbackProfile?.role === 'admin' ? 'admin' : 'owner',
+    authMethods: fallbackProfile?.authMethods?.length ? fallbackProfile.authMethods : ['password'],
+    active: true,
+    inactivityTimeoutMinutes:
+      Number(adminData?.inactivityTimeoutMinutes) || fallbackProfile?.inactivityTimeoutMinutes || 30,
+    lastLoginAt: adminData?.lastLoginAt || fallbackProfile?.lastLoginAt || nowIso,
+    createdAt: adminData?.createdAt || fallbackProfile?.createdAt,
+    updatedAt: adminData?.updatedAt || fallbackProfile?.updatedAt,
+    authMode: 'server-credentials',
+    firebaseSynced: Boolean(adminData?.firebaseSynced ?? fallbackProfile?.firebaseSynced),
+    envManaged: Boolean(adminData?.envManaged ?? fallbackProfile?.envManaged),
+  };
+}
 
 export function getCurrentServerAdminSession(): ServerAdminSession | null {
   if (!activeServerSession) return null;
@@ -113,86 +137,160 @@ export function getCurrentServerAdminSession(): ServerAdminSession | null {
     activeServerSession.firebaseExpiresAt || 0
   );
   if (Date.now() >= maxExp && !activeServerSession.firebaseRefreshToken) {
-    activeServerSession = null;
-    return null;
+    // Preserve in-memory pointer within refresh grace window only via refreshActiveServerSession();
+    // treat expired token as needing refresh.
+    return activeServerSession;
   }
   return activeServerSession;
 }
 
-async function refreshServerTokenIfNeeded(): Promise<string | null> {
+export async function refreshActiveServerSession(options?: {
+  force?: boolean;
+  allowCookieRestore?: boolean;
+}): Promise<ServerAdminSession | null> {
   const srv = activeServerSession;
-  if (!srv) return null;
+  const bufferMs = 15 * 60 * 1000;
+  const fbBufferMs = 4 * 60 * 1000;
 
-  const bufferMs = 4 * 60 * 1000;
-
-  if (
-    srv.firebaseIdToken &&
-    (!srv.firebaseExpiresAt || Date.now() < srv.firebaseExpiresAt - bufferMs)
-  ) {
-    return srv.firebaseIdToken;
+  if (!options?.force && srv) {
+    const srvFresh = !srv.expiresAt || Date.now() < srv.expiresAt - bufferMs;
+    const fbFresh =
+      !srv.firebaseIdToken ||
+      !srv.firebaseExpiresAt ||
+      Date.now() < srv.firebaseExpiresAt - fbBufferMs;
+    if (srvFresh && fbFresh) {
+      return srv;
+    }
   }
 
-  if (!srv.firebaseRefreshToken) {
-    return srv.firebaseIdToken || srv.token || null;
+  if (!srv && !options?.allowCookieRestore) {
+    return null;
   }
 
-  if (inflightRefreshPromise) {
-    return inflightRefreshPromise;
+  if (inflightServerRefreshPromise) {
+    return inflightServerRefreshPromise;
   }
 
-  inflightRefreshPromise = (async () => {
+  inflightServerRefreshPromise = (async () => {
     try {
+      const hasFbRefresh = Boolean(srv?.firebaseRefreshToken);
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'JiteAdmin',
+      };
+      if (srv?.token) {
+        headers['Authorization'] = `Bearer ${srv.token}`;
+      }
+
       const res = await fetch('/api/admin-auth?action=refresh', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        headers,
         body: JSON.stringify({
-          refreshToken: srv.firebaseRefreshToken,
-          provider: 'firebase',
+          ...(hasFbRefresh ? { refreshToken: srv!.firebaseRefreshToken, provider: 'firebase' } : {}),
+          ...(srv?.token ? { token: srv.token } : {}),
         }),
       });
+
       const data = await res.json().catch(() => ({}));
-      if (res.ok && data?.success && data?.firebaseIdToken && activeServerSession) {
-        activeServerSession = {
-          ...activeServerSession,
-          token: data.token || activeServerSession.token,
-          expiresAt: Number(data.expiresAt) || activeServerSession.expiresAt,
-          firebaseIdToken: String(data.firebaseIdToken),
-          firebaseRefreshToken: String(
-            data.firebaseRefreshToken || activeServerSession.firebaseRefreshToken
-          ),
-          firebaseExpiresAt: Number(data.firebaseExpiresAt) || Date.now() + 55 * 60 * 1000,
+      if (res.ok && data?.success && data?.token) {
+        const nextProfile = data.admin
+          ? buildAdminProfileFromServerAdmin(data.admin, srv?.profile)
+          : srv?.profile || buildAdminProfileFromServerAdmin({});
+
+        const nextSession: ServerAdminSession = {
+          token: String(data.token),
+          expiresAt: Number(data.expiresAt) || Date.now() + 8 * 60 * 60 * 1000,
+          firebaseIdToken: data.firebaseIdToken
+            ? String(data.firebaseIdToken)
+            : srv?.firebaseIdToken,
+          firebaseRefreshToken: data.firebaseRefreshToken
+            ? String(data.firebaseRefreshToken)
+            : srv?.firebaseRefreshToken,
+          firebaseExpiresAt: data.firebaseExpiresAt
+            ? Number(data.firebaseExpiresAt)
+            : srv?.firebaseExpiresAt,
+          profile: nextProfile,
         };
-        return activeServerSession.firebaseIdToken || null;
+
+        activeServerSession = nextSession;
+        touchAdminActivity(nextProfile.inactivityTimeoutMinutes);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('jite-admin-activity'));
+        }
+        return nextSession;
+      }
+
+      if (res.status === 401 || res.status === 403) {
+        activeServerSession = null;
+        return null;
       }
     } catch {
-      // Non-blocking fallback
+      // Transient network error — preserve existing session if still valid
     } finally {
-      inflightRefreshPromise = null;
+      inflightServerRefreshPromise = null;
     }
-    return activeServerSession?.firebaseIdToken || activeServerSession?.token || null;
+
+    if (activeServerSession && activeServerSession.expiresAt > Date.now()) {
+      return activeServerSession;
+    }
+    return null;
   })();
 
-  return inflightRefreshPromise;
+  return inflightServerRefreshPromise;
 }
 
-export async function getActiveAdminBearerToken(): Promise<string | null> {
-  const srv = getCurrentServerAdminSession();
-  if (srv) {
-    if (srv.firebaseIdToken || srv.firebaseRefreshToken) {
-      const refreshed = await refreshServerTokenIfNeeded();
-      if (refreshed) return refreshed;
-    }
-    if (srv.token) {
-      return srv.token;
+export async function restoreServerAdminSession(): Promise<ServerAdminSession | null> {
+  if (isAdminSessionTimedOut(30)) {
+    return null;
+  }
+  return refreshActiveServerSession({ force: true, allowCookieRestore: true });
+}
+
+export async function getActiveAdminBearerToken(forceRefresh = false): Promise<string | null> {
+  if (activeServerSession) {
+    const needsRefresh =
+      forceRefresh ||
+      (activeServerSession.expiresAt > 0 && Date.now() >= activeServerSession.expiresAt - 15 * 60 * 1000) ||
+      (Boolean(activeServerSession.firebaseRefreshToken) &&
+        Boolean(activeServerSession.firebaseExpiresAt) &&
+        Date.now() >= (activeServerSession.firebaseExpiresAt || 0) - 4 * 60 * 1000);
+
+    if (needsRefresh) {
+      const refreshed = await refreshActiveServerSession({
+        force: true,
+        allowCookieRestore: true,
+      });
+      if (refreshed) {
+        return refreshed.token || refreshed.firebaseIdToken || null;
+      }
+    } else if (activeServerSession.token) {
+      return activeServerSession.token;
     }
   }
+
   if (auth.currentUser) {
     try {
-      return await auth.currentUser.getIdToken();
+      return await auth.currentUser.getIdToken(forceRefresh);
     } catch {
+      if (!forceRefresh) {
+        try {
+          return await auth.currentUser.getIdToken(true);
+        } catch {
+          return null;
+        }
+      }
       return null;
     }
   }
+
+  if (!isAdminSessionTimedOut(30)) {
+    const restored = await restoreServerAdminSession();
+    if (restored?.token) {
+      return restored.token;
+    }
+  }
+
   return null;
 }
 
@@ -632,6 +730,7 @@ export async function signInAdminWithEmailPassword(
   try {
     const res = await fetch('/api/admin-auth?action=login', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: trimmedEmail, password }),
     });
@@ -846,6 +945,7 @@ export async function completeFirstTimeSetup(params: {
   try {
     const res = await fetch('/api/admin-auth?action=setup', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         ...(setupSecret ? { 'x-admin-setup-secret': setupSecret } : {}),
@@ -1097,6 +1197,7 @@ export async function changeAdminPassword(params: {
       const bearer = await getActiveAdminBearerToken();
       const res = await fetch('/api/admin-auth?action=update-credentials', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
@@ -1208,6 +1309,7 @@ export async function changeAdminEmail(params: {
       const bearer = await getActiveAdminBearerToken();
       const res = await fetch('/api/admin-auth?action=update-credentials', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
@@ -1289,6 +1391,7 @@ export async function updateAdminProfileSettings(params: {
       const bearer = await getActiveAdminBearerToken();
       const res = await fetch('/api/admin-auth?action=update-credentials', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
@@ -1699,6 +1802,7 @@ export async function logoutAdminSession(reason: 'manual' | 'timeout' = 'manual'
   try {
     await fetch('/api/admin-auth?action=logout', {
       method: 'POST',
+      credentials: 'same-origin',
     });
   } catch {
     // ignore
