@@ -34,6 +34,11 @@ const RESOURCE_FILES = {
     tmp: '/tmp/jite_business_settings.json',
     fallback: null,
   },
+  'website-content': {
+    repo: path.join(DATA_DIR, 'website_content.json'),
+    tmp: '/tmp/jite_website_content.json',
+    fallback: null,
+  },
   'editorial-posts': {
     repo: path.join(DATA_DIR, 'editorial_posts.json'),
     tmp: '/tmp/jite_editorial_posts.json',
@@ -133,6 +138,8 @@ function sanitizePublicSubmission(resource, item) {
   const createdAtRaw = sanitizeText(item.createdAt, 40);
   const createdAt = createdAtRaw && !Number.isNaN(Date.parse(createdAtRaw)) ? createdAtRaw : nowIso;
 
+  const email = sanitizeText(item.email, 160);
+
   if (resource === 'leads') {
     const rawSourceUrl = sanitizeText(item.sourceUrl, 1000);
     const safeSourceUrl = rawSourceUrl ? sanitizePublicHttpUrl(rawSourceUrl, 1000) : '';
@@ -152,6 +159,7 @@ function sanitizePublicSubmission(resource, item) {
         id,
         name,
         phone,
+        ...(email ? { email } : {}),
         vehicleType: sanitizeText(item.vehicleType, 60) || 'Any',
         budget,
         brand: sanitizeText(item.brand, 120),
@@ -161,10 +169,15 @@ function sanitizePublicSubmission(resource, item) {
         requirements: sanitizeText(item.requirements, 2000),
         ...(safeSourceUrl ? { sourceUrl: safeSourceUrl } : {}),
         ...(safeSourceImage ? { sourceImage: safeSourceImage } : {}),
-        type: item.type === 'source_car' ? 'source_car' : 'find_car',
+        type: item.type === 'source_car' ? 'source_car' : item.type === 'general' ? 'general' : 'find_car',
         aiSummary: sanitizeText(item.aiSummary, 1000),
+        ...(typeof item.source === 'string' && item.source.trim()
+          ? { source: sanitizeText(item.source, 120) }
+          : {}),
+        ...(typeof item.whatsappHandoff === 'boolean' ? { whatsappHandoff: item.whatsappHandoff } : {}),
         status: 'New',
         createdAt,
+        updatedAt: createdAt,
       },
     };
   }
@@ -172,21 +185,31 @@ function sanitizePublicSubmission(resource, item) {
   const rawVehiclePrice = Number(item.vehiclePrice ?? 0);
   const vehiclePrice =
     Number.isFinite(rawVehiclePrice) && rawVehiclePrice >= 0 ? Math.min(rawVehiclePrice, 5_000_000_000) : 0;
+  const rawBudget = Number(item.budget ?? 0);
+  const budget = Number.isFinite(rawBudget) && rawBudget > 0 ? Math.min(rawBudget, 5_000_000_000) : undefined;
+  const vehicleName = sanitizeText(item.vehicleName || item.vehicleTitle, 200) || 'Vehicle Consultation';
 
   return {
     item: {
       id,
       name,
       phone,
-      vehicleId: sanitizeText(item.vehicleId, 80),
-      vehicleTitle: sanitizeText(item.vehicleTitle, 160),
+      ...(email ? { email } : {}),
+      vehicleId: sanitizeText(item.vehicleId, 80) || 'general',
+      vehicleName,
       vehiclePrice,
+      ...(sanitizeText(item.vehicleLocation, 160) ? { vehicleLocation: sanitizeText(item.vehicleLocation, 160) } : {}),
+      ...(budget !== undefined ? { budget } : {}),
+      ...(sanitizeText(item.paymentMethod, 40) ? { paymentMethod: sanitizeText(item.paymentMethod, 40) } : {}),
+      ...(sanitizeText(item.readyToBuy, 80) ? { readyToBuy: sanitizeText(item.readyToBuy, 80) } : {}),
+      ...(sanitizeText(item.preferredContact, 40) ? { preferredContact: sanitizeText(item.preferredContact, 40) } : {}),
       preferredDate: sanitizeText(item.preferredDate, 40),
       preferredTime: sanitizeText(item.preferredTime, 40),
       message: sanitizeText(item.message, 2000),
       type: item.type === 'inspection' || item.type === 'whatsapp' || item.type === 'callback' ? item.type : 'inspection',
       status: 'New',
       createdAt,
+      updatedAt: createdAt,
     },
   };
 }
@@ -305,47 +328,26 @@ export default async function handler(req, res) {
 
         try {
           const fsVehicles = await firestoreQueryCollection('vehicles');
-          const rawDeleted = readStore('deleted');
-          const deletedSet = new Set(Array.isArray(rawDeleted) ? rawDeleted : []);
-          const rawLocal = readStore('vehicles');
-          const localVehicles = (Array.isArray(rawLocal) ? rawLocal : [])
-            .map(normalizeVehicle)
-            .filter((v) => v && v.id && !deletedSet.has(v.id));
-
-          const mergedById = new Map();
+          const byId = new Map();
           for (const fsCar of fsVehicles.map(normalizeVehicle)) {
-            if (!fsCar || !fsCar.id || deletedSet.has(fsCar.id)) continue;
-            mergedById.set(fsCar.id, fsCar);
-          }
-          for (const localCar of localVehicles) {
-            const existing = mergedById.get(localCar.id);
-            if (!existing) {
-              mergedById.set(localCar.id, localCar);
-            } else {
-              const localTs = Date.parse(localCar.updatedAt || localCar.createdAt || '') || 0;
-              const fsTs = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
-              if (localTs > fsTs) {
-                mergedById.set(localCar.id, localCar);
-              }
-            }
+            if (!fsCar || !fsCar.id) continue;
+            byId.set(fsCar.id, fsCar);
           }
 
-          const merged = Array.from(mergedById.values()).filter(
+          const liveVehicles = Array.from(byId.values()).filter(
             (v) => isAdminViewer || v.status !== 'Hidden'
           );
-          writeStore('vehicles', merged);
+          writeStore('vehicles', Array.from(byId.values()));
           res.statusCode = 200;
-          res.end(JSON.stringify(merged));
+          res.end(JSON.stringify(liveVehicles));
           return;
-        } catch {
-          const rawVehicles = readStore('vehicles');
-          const rawDeleted = readStore('deleted');
-          const deletedSet = new Set(Array.isArray(rawDeleted) ? rawDeleted : []);
-          const vehicles = (Array.isArray(rawVehicles) ? rawVehicles : [])
-            .map(normalizeVehicle)
-            .filter((v) => v && v.id && !deletedSet.has(v.id) && (isAdminViewer || v.status !== 'Hidden'));
-          res.statusCode = 200;
-          res.end(JSON.stringify(vehicles));
+        } catch (err) {
+          res.statusCode = 502;
+          res.end(
+            JSON.stringify({
+              error: err?.message || 'Unable to load live vehicles from central database.',
+            })
+          );
           return;
         }
       }
@@ -371,14 +373,18 @@ export default async function handler(req, res) {
             accessToken: adminCheck.supabaseAccessToken || '',
             useServiceRole: hasSupabaseServiceRole(),
           });
-        } else if (adminCheck.firebaseIdToken) {
+        } else {
+          if (!adminCheck.firebaseIdToken) {
+            res.statusCode = 401;
+            res.end(
+              JSON.stringify({
+                error: 'Cloud database session token missing. Please sign in again.',
+              })
+            );
+            return;
+          }
           await firestoreDeleteDocument(`vehicles/${id}`, adminCheck.firebaseIdToken);
         }
-
-        const rawDeleted = readStore('deleted');
-        const deletedSet = new Set(Array.isArray(rawDeleted) ? rawDeleted : []);
-        deletedSet.add(id);
-        writeStore('deleted', Array.from(deletedSet));
 
         const rawList = readStore('vehicles');
         const filtered = (Array.isArray(rawList) ? rawList : []).filter((v) => v && v.id !== id);
@@ -442,7 +448,16 @@ export default async function handler(req, res) {
                 body: imageRows,
               }).catch(() => {});
             }
-          } else if (adminCheck.firebaseIdToken) {
+          } else {
+            if (!adminCheck.firebaseIdToken) {
+              res.statusCode = 401;
+              res.end(
+                JSON.stringify({
+                  error: 'Cloud database session token missing. Please sign in again.',
+                })
+              );
+              return;
+            }
             try {
               await firestorePatchDocument(`vehicles/${vehicle.id}`, vehicle, adminCheck.firebaseIdToken);
             } catch (fsErr) {
@@ -459,14 +474,6 @@ export default async function handler(req, res) {
               }
               throw fsErr;
             }
-          }
-
-          const rawDeleted = readStore('deleted');
-          if (Array.isArray(rawDeleted) && rawDeleted.includes(vehicle.id)) {
-            writeStore(
-              'deleted',
-              rawDeleted.filter((d) => d !== vehicle.id)
-            );
           }
 
           const rawList = readStore('vehicles');
@@ -496,13 +503,18 @@ export default async function handler(req, res) {
               accessToken: adminCheck.supabaseAccessToken || '',
               useServiceRole: hasSupabaseServiceRole(),
             });
-          } else if (adminCheck.firebaseIdToken) {
+          } else {
+            if (!adminCheck.firebaseIdToken) {
+              res.statusCode = 401;
+              res.end(
+                JSON.stringify({
+                  error: 'Cloud database session token missing. Please sign in again.',
+                })
+              );
+              return;
+            }
             await firestoreDeleteDocument(`vehicles/${id}`, adminCheck.firebaseIdToken);
           }
-          const rawDeleted = readStore('deleted');
-          const deletedSet = new Set(Array.isArray(rawDeleted) ? rawDeleted : []);
-          deletedSet.add(id);
-          writeStore('deleted', Array.from(deletedSet));
 
           const rawList = readStore('vehicles');
           const filtered = (Array.isArray(rawList) ? rawList : []).filter((v) => v && v.id !== id);
@@ -532,45 +544,42 @@ export default async function handler(req, res) {
         }
 
         if (supabaseActive) {
-          try {
-            const rows = await supabaseRest(`${sbTable}?select=*&order=created_at.desc`, {
-              accessToken: adminCheck.supabaseAccessToken || '',
-              useServiceRole: hasSupabaseServiceRole(),
-            });
-            const mapped = (Array.isArray(rows) ? rows : [])
-              .map((r) => (resource === 'leads' ? mapEnquiryRowToApp(r) : mapBookingRowToApp(r)))
-              .filter(Boolean);
-            writeStore(storeKey, mapped);
-            res.statusCode = 200;
-            res.end(JSON.stringify(mapped));
-            return;
-          } catch {
-            // Fall through to local mirror
-          }
-        } else if (adminCheck.firebaseIdToken) {
-          try {
-            const fsItems = await firestoreQueryCollection(collectionName, {
-              idToken: adminCheck.firebaseIdToken,
-              orderByField: 'createdAt',
-              orderDirection: 'DESCENDING',
-            });
-            const cleaned = fsItems.map((item) => {
-              const c = { ...item };
-              delete c._docId;
-              return c;
-            });
-            writeStore(storeKey, cleaned);
-            res.statusCode = 200;
-            res.end(JSON.stringify(cleaned));
-            return;
-          } catch {
-            // Fall through to local mirror
-          }
+          const rows = await supabaseRest(`${sbTable}?select=*&order=created_at.desc`, {
+            accessToken: adminCheck.supabaseAccessToken || '',
+            useServiceRole: hasSupabaseServiceRole(),
+          });
+          const mapped = (Array.isArray(rows) ? rows : [])
+            .map((r) => (resource === 'leads' ? mapEnquiryRowToApp(r) : mapBookingRowToApp(r)))
+            .filter(Boolean);
+          writeStore(storeKey, mapped);
+          res.statusCode = 200;
+          res.end(JSON.stringify(mapped));
+          return;
         }
 
-        const items = readStore(storeKey);
+        if (!adminCheck.firebaseIdToken) {
+          res.statusCode = 401;
+          res.end(
+            JSON.stringify({
+              error: 'Cloud database session token missing. Please sign in again.',
+            })
+          );
+          return;
+        }
+
+        const fsItems = await firestoreQueryCollection(collectionName, {
+          idToken: adminCheck.firebaseIdToken,
+          orderByField: 'createdAt',
+          orderDirection: 'DESCENDING',
+        });
+        const cleaned = fsItems.map((item) => {
+          const c = { ...item };
+          delete c._docId;
+          return c;
+        });
+        writeStore(storeKey, cleaned);
         res.statusCode = 200;
-        res.end(JSON.stringify(Array.isArray(items) ? items : []));
+        res.end(JSON.stringify(cleaned));
         return;
       }
 
@@ -597,11 +606,7 @@ export default async function handler(req, res) {
             body: rowPayload,
           });
         } else {
-          try {
-            await firestorePatchDocument(`${collectionName}/${sanitizedItem.id}`, sanitizedItem, '');
-          } catch {
-            // Client SDK also writes directly to Firestore
-          }
+          await firestorePatchDocument(`${collectionName}/${sanitizedItem.id}`, sanitizedItem, '');
         }
 
         const existing = readStore(storeKey);
@@ -611,13 +616,49 @@ export default async function handler(req, res) {
           writeStore(storeKey, list);
         }
         res.statusCode = 200;
-        res.end(JSON.stringify({ success: true }));
+        res.end(JSON.stringify({ success: true, item: sanitizedItem }));
+        return;
+      }
+
+      if (req.method === 'DELETE') {
+        setHeaders(req, res, true);
+        const adminCheck = await verifyRequestAdmin(req);
+        if (!adminCheck.authorized) {
+          res.statusCode = 401;
+          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.' }));
+          return;
+        }
+        const id = decodeURIComponent(action || '').trim();
+        if (!id) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: `Missing ${resource} id` }));
+          return;
+        }
+        if (supabaseActive) {
+          await supabaseRest(`${sbTable}?id=eq.${encodeURIComponent(id)}`, {
+            method: 'DELETE',
+            accessToken: adminCheck.supabaseAccessToken || '',
+            useServiceRole: hasSupabaseServiceRole(),
+          });
+        } else {
+          if (!adminCheck.firebaseIdToken) {
+            res.statusCode = 401;
+            res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+            return;
+          }
+          await firestoreDeleteDocument(`${collectionName}/${id}`, adminCheck.firebaseIdToken);
+        }
+        const existing = readStore(storeKey);
+        const filtered = (Array.isArray(existing) ? existing : []).filter((x) => x && x.id !== id);
+        writeStore(storeKey, filtered);
+        res.statusCode = 200;
+        res.end(JSON.stringify({ success: true, deletedId: id }));
         return;
       }
 
       if (
         req.method === 'POST' &&
-        (!actionLower || actionLower === 'status' || actionLower === 'update')
+        (!actionLower || actionLower === 'status' || actionLower === 'update' || actionLower === 'delete')
       ) {
         setHeaders(req, res, true);
         const adminCheck = await verifyRequestAdmin(req);
@@ -627,6 +668,35 @@ export default async function handler(req, res) {
           return;
         }
         const body = await readJsonBody(req);
+
+        if (actionLower === 'delete') {
+          const id = typeof body?.id === 'string' ? body.id.trim() : '';
+          if (!id) {
+            res.statusCode = 400;
+            res.end(JSON.stringify({ error: `Missing ${resource} id` }));
+            return;
+          }
+          if (supabaseActive) {
+            await supabaseRest(`${sbTable}?id=eq.${encodeURIComponent(id)}`, {
+              method: 'DELETE',
+              accessToken: adminCheck.supabaseAccessToken || '',
+              useServiceRole: hasSupabaseServiceRole(),
+            });
+          } else {
+            if (!adminCheck.firebaseIdToken) {
+              res.statusCode = 401;
+              res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+              return;
+            }
+            await firestoreDeleteDocument(`${collectionName}/${id}`, adminCheck.firebaseIdToken);
+          }
+          const existing = readStore(storeKey);
+          const filtered = (Array.isArray(existing) ? existing : []).filter((x) => x && x.id !== id);
+          writeStore(storeKey, filtered);
+          res.statusCode = 200;
+          res.end(JSON.stringify({ success: true, deletedId: id }));
+          return;
+        }
 
         if (actionLower === 'status') {
           const id = typeof body?.id === 'string' ? body.id.trim() : '';
@@ -644,7 +714,12 @@ export default async function handler(req, res) {
               useServiceRole: hasSupabaseServiceRole(),
               body: { status, updated_at: nowIso },
             });
-          } else if (adminCheck.firebaseIdToken) {
+          } else {
+            if (!adminCheck.firebaseIdToken) {
+              res.statusCode = 401;
+              res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+              return;
+            }
             await firestorePatchDocument(
               `${collectionName}/${id}`,
               { status, updatedAt: nowIso },
@@ -679,6 +754,8 @@ export default async function handler(req, res) {
             const sbPatch = { updated_at: nowIso };
             if (typeof patchPayload.status === 'string') sbPatch.status = patchPayload.status;
             if (typeof patchPayload.notes === 'string') sbPatch.notes = patchPayload.notes;
+            if (typeof patchPayload.followUpNotes === 'string') sbPatch.follow_up_notes = patchPayload.followUpNotes;
+            if (typeof patchPayload.assignedAdmin === 'string') sbPatch.assigned_admin = patchPayload.assignedAdmin;
             if (typeof patchPayload.aiSummary === 'string') sbPatch.ai_summary = patchPayload.aiSummary;
             if (typeof patchPayload.preferredDate === 'string') sbPatch.preferred_date = patchPayload.preferredDate;
             if (typeof patchPayload.preferredTime === 'string') sbPatch.preferred_time = patchPayload.preferredTime;
@@ -689,7 +766,12 @@ export default async function handler(req, res) {
               useServiceRole: hasSupabaseServiceRole(),
               body: sbPatch,
             });
-          } else if (adminCheck.firebaseIdToken) {
+          } else {
+            if (!adminCheck.firebaseIdToken) {
+              res.statusCode = 401;
+              res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+              return;
+            }
             await firestorePatchDocument(
               `${collectionName}/${id}`,
               patchPayload,
@@ -703,13 +785,6 @@ export default async function handler(req, res) {
             item && item.id === id ? { ...item, ...patchPayload } : item
           );
           writeStore(storeKey, updated);
-          res.statusCode = 200;
-          res.end(JSON.stringify({ success: true }));
-          return;
-        }
-
-        if (Array.isArray(body)) {
-          writeStore(storeKey, body);
           res.statusCode = 200;
           res.end(JSON.stringify({ success: true }));
           return;
@@ -790,12 +865,103 @@ export default async function handler(req, res) {
               updated_at: nowIso,
             },
           });
-        } else if (adminCheck.firebaseIdToken) {
+        } else {
+          if (!adminCheck.firebaseIdToken) {
+            res.statusCode = 401;
+            res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+            return;
+          }
           await firestorePatchDocument('settings/business', settings, adminCheck.firebaseIdToken);
         }
         writeStore('business-settings', settings);
         res.statusCode = 200;
         res.end(JSON.stringify({ success: true, settings }));
+        return;
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // WEBSITE CONTENT CMS (Supabase website_settings[website_content] / Firestore)
+    // ------------------------------------------------------------------------
+    if (resource === 'website-content') {
+      if (req.method === 'GET') {
+        setHeaders(req, res, false);
+        if (supabaseActive) {
+          try {
+            const rows = await supabaseRest('website_settings?key=eq.website_content&select=data,updated_at', {
+              useServiceRole: hasSupabaseServiceRole(),
+            });
+            const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+            if (row && row.data && Object.keys(row.data).length > 0) {
+              writeStore('website-content', row.data);
+              res.statusCode = 200;
+              res.end(JSON.stringify({ content: row.data }));
+              return;
+            }
+          } catch {
+            // Fall through
+          }
+        } else {
+          try {
+            const fsDoc = await firestoreGetDocument('settings/website_content');
+            if (fsDoc) {
+              delete fsDoc._docId;
+              writeStore('website-content', fsDoc);
+              res.statusCode = 200;
+              res.end(JSON.stringify({ content: fsDoc }));
+              return;
+            }
+          } catch {
+            // Fall through
+          }
+        }
+        res.statusCode = 200;
+        res.end(JSON.stringify({ content: null }));
+        return;
+      }
+
+      if (req.method === 'POST') {
+        setHeaders(req, res, true);
+        const adminCheck = await verifyRequestAdmin(req);
+        if (!adminCheck.authorized) {
+          res.statusCode = 401;
+          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.' }));
+          return;
+        }
+        const body = await readJsonBody(req);
+        const rawContent = body?.content && typeof body.content === 'object' ? body.content : body;
+        if (!rawContent || typeof rawContent !== 'object' || Array.isArray(rawContent)) {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: 'Invalid website content payload' }));
+          return;
+        }
+        const nowIso = new Date().toISOString();
+        const content = { ...rawContent, updatedAt: nowIso };
+        delete content._docId;
+
+        if (supabaseActive) {
+          await supabaseRest('website_settings', {
+            method: 'POST',
+            headers: { Prefer: 'resolution=merge-duplicates' },
+            accessToken: adminCheck.supabaseAccessToken || '',
+            useServiceRole: hasSupabaseServiceRole(),
+            body: {
+              key: 'website_content',
+              data: content,
+              updated_at: nowIso,
+            },
+          });
+        } else {
+          if (!adminCheck.firebaseIdToken) {
+            res.statusCode = 401;
+            res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+            return;
+          }
+          await firestorePatchDocument('settings/website_content', content, adminCheck.firebaseIdToken);
+        }
+        writeStore('website-content', content);
+        res.statusCode = 200;
+        res.end(JSON.stringify({ success: true, content }));
         return;
       }
     }
@@ -869,7 +1035,12 @@ export default async function handler(req, res) {
               updated_at: nowIso,
             },
           });
-        } else if (adminCheck.firebaseIdToken) {
+        } else {
+          if (!adminCheck.firebaseIdToken) {
+            res.statusCode = 401;
+            res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+            return;
+          }
           await firestorePatchDocument(
             'settings/editorial',
             { posts, updatedAt: nowIso },
@@ -911,6 +1082,19 @@ export default async function handler(req, res) {
           } catch {
             // Fall through
           }
+        } else if (adminCheck.firebaseIdToken) {
+          try {
+            const fsDoc = await firestoreGetDocument('settings/analytics', adminCheck.firebaseIdToken);
+            if (fsDoc) {
+              delete fsDoc._docId;
+              writeStore('analytics', fsDoc);
+              res.statusCode = 200;
+              res.end(JSON.stringify({ analytics: fsDoc }));
+              return;
+            }
+          } catch {
+            // Fall through
+          }
         }
         res.statusCode = 200;
         res.end(JSON.stringify({ analytics: readStore('analytics') || {} }));
@@ -935,6 +1119,8 @@ export default async function handler(req, res) {
               headers: { Prefer: 'resolution=merge-duplicates' },
               body: { key: 'analytics', data: blank, updated_at: nowIso },
             });
+          } else if (adminCheck.firebaseIdToken) {
+            await firestorePatchDocument('settings/analytics', blank, adminCheck.firebaseIdToken);
           }
           writeStore('analytics', blank);
           res.statusCode = 200;
@@ -1018,6 +1204,224 @@ export default async function handler(req, res) {
         }
         res.statusCode = 200;
         res.end(JSON.stringify({ success: true }));
+        return;
+      }
+    }
+
+    // ------------------------------------------------------------------------
+    // FULL DATABASE BACKUP & RESTORE (Admin-only)
+    // ------------------------------------------------------------------------
+    if (resource === 'backup') {
+      setHeaders(req, res, true);
+      const adminCheck = await verifyRequestAdmin(req);
+      if (!adminCheck.authorized) {
+        res.statusCode = 401;
+        res.end(JSON.stringify({ error: 'Unauthorized administrator access required.' }));
+        return;
+      }
+      if (!supabaseActive && !adminCheck.firebaseIdToken) {
+        res.statusCode = 401;
+        res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+        return;
+      }
+
+      if (req.method === 'GET') {
+        const nowIso = new Date().toISOString();
+        if (supabaseActive) {
+          const [vehicles, leadRows, inquiryRows, settingsRows] = await Promise.all([
+            fetchVehiclesFromSupabase({ includeHidden: true }),
+            supabaseRest('customer_enquiries?select=*&order=created_at.desc', {
+              useServiceRole: hasSupabaseServiceRole(),
+            }).catch(() => []),
+            supabaseRest('inspection_bookings?select=*&order=created_at.desc', {
+              useServiceRole: hasSupabaseServiceRole(),
+            }).catch(() => []),
+            supabaseRest('website_settings?select=key,data', {
+              useServiceRole: hasSupabaseServiceRole(),
+            }).catch(() => []),
+          ]);
+          const settingsMap = new Map(
+            (Array.isArray(settingsRows) ? settingsRows : []).map((r) => [r.key, r.data])
+          );
+          res.statusCode = 200;
+          res.end(
+            JSON.stringify({
+              version: 1,
+              exportedAt: nowIso,
+              databaseEngine: 'supabase',
+              data: {
+                vehicles,
+                leads: (Array.isArray(leadRows) ? leadRows : []).map(mapEnquiryRowToApp).filter(Boolean),
+                inquiries: (Array.isArray(inquiryRows) ? inquiryRows : []).map(mapBookingRowToApp).filter(Boolean),
+                businessSettings: settingsMap.get('business') || null,
+                websiteContent: settingsMap.get('website_content') || null,
+                editorialPosts: settingsMap.get('editorial')?.posts || [],
+                analytics: settingsMap.get('analytics') || null,
+              },
+            })
+          );
+          return;
+        }
+
+        const fbToken = adminCheck.firebaseIdToken;
+        const [vehicles, leads, inquiries, businessSettings, websiteContent, editorialDoc, analytics] =
+          await Promise.all([
+            firestoreQueryCollection('vehicles', { idToken: fbToken }),
+            firestoreQueryCollection('leads', { idToken: fbToken }).catch(() => []),
+            firestoreQueryCollection('inquiries', { idToken: fbToken }).catch(() => []),
+            firestoreGetDocument('settings/business', fbToken).catch(() => null),
+            firestoreGetDocument('settings/website_content', fbToken).catch(() => null),
+            firestoreGetDocument('settings/editorial', fbToken).catch(() => null),
+            firestoreGetDocument('settings/analytics', fbToken).catch(() => null),
+          ]);
+
+        const stripDocId = (obj) => {
+          if (!obj || typeof obj !== 'object') return obj;
+          const copy = { ...obj };
+          delete copy._docId;
+          return copy;
+        };
+
+        res.statusCode = 200;
+        res.end(
+          JSON.stringify({
+            version: 1,
+            exportedAt: nowIso,
+            databaseEngine: 'firestore',
+            data: {
+              vehicles: vehicles.map(normalizeVehicle),
+              leads: leads.map(stripDocId),
+              inquiries: inquiries.map(stripDocId),
+              businessSettings: stripDocId(businessSettings),
+              websiteContent: stripDocId(websiteContent),
+              editorialPosts: Array.isArray(editorialDoc?.posts) ? editorialDoc.posts : [],
+              analytics: stripDocId(analytics),
+            },
+          })
+        );
+        return;
+      }
+
+      if (req.method === 'POST' && actionLower === 'restore') {
+        const body = await readJsonBody(req);
+        const payload = body?.data && typeof body.data === 'object' ? body.data : body;
+        if (!payload || typeof payload !== 'object') {
+          res.statusCode = 400;
+          res.end(JSON.stringify({ error: 'Invalid backup archive JSON.' }));
+          return;
+        }
+
+        const nowIso = new Date().toISOString();
+        const fbToken = adminCheck.firebaseIdToken;
+        const counts = { vehicles: 0, leads: 0, inquiries: 0, settingsUpdated: false };
+
+        const restoreBatch = async (items, writeOne) => {
+          const valid = (Array.isArray(items) ? items : []).filter((x) => x && typeof x.id === 'string' && x.id.trim());
+          for (let i = 0; i < valid.length; i += 5) {
+            const slice = valid.slice(i, i + 5);
+            await Promise.all(slice.map(writeOne));
+          }
+          return valid.length;
+        };
+
+        if (supabaseActive) {
+          if (Array.isArray(payload.vehicles)) {
+            counts.vehicles = await restoreBatch(payload.vehicles, async (v) => {
+              await supabaseRest('vehicles', {
+                method: 'POST',
+                headers: { Prefer: 'resolution=merge-duplicates' },
+                useServiceRole: hasSupabaseServiceRole(),
+                body: mapAppVehicleToRow(normalizeVehicle(v)),
+              });
+            });
+          }
+          if (Array.isArray(payload.leads)) {
+            counts.leads = await restoreBatch(payload.leads, async (l) => {
+              await supabaseRest('customer_enquiries', {
+                method: 'POST',
+                headers: { Prefer: 'resolution=merge-duplicates' },
+                useServiceRole: hasSupabaseServiceRole(),
+                body: mapAppLeadToEnquiryRow(l),
+              });
+            });
+          }
+          if (Array.isArray(payload.inquiries)) {
+            counts.inquiries = await restoreBatch(payload.inquiries, async (inq) => {
+              await supabaseRest('inspection_bookings', {
+                method: 'POST',
+                headers: { Prefer: 'resolution=merge-duplicates' },
+                useServiceRole: hasSupabaseServiceRole(),
+                body: mapAppInquiryToBookingRow(inq),
+              });
+            });
+          }
+          if (payload.businessSettings && typeof payload.businessSettings === 'object') {
+            await supabaseRest('website_settings', {
+              method: 'POST',
+              headers: { Prefer: 'resolution=merge-duplicates' },
+              useServiceRole: hasSupabaseServiceRole(),
+              body: { key: 'business', data: { ...payload.businessSettings, updatedAt: nowIso }, updated_at: nowIso },
+            });
+            counts.settingsUpdated = true;
+          }
+          if (payload.websiteContent && typeof payload.websiteContent === 'object') {
+            await supabaseRest('website_settings', {
+              method: 'POST',
+              headers: { Prefer: 'resolution=merge-duplicates' },
+              useServiceRole: hasSupabaseServiceRole(),
+              body: { key: 'website_content', data: { ...payload.websiteContent, updatedAt: nowIso }, updated_at: nowIso },
+            });
+            counts.settingsUpdated = true;
+          }
+          if (Array.isArray(payload.editorialPosts)) {
+            await supabaseRest('website_settings', {
+              method: 'POST',
+              headers: { Prefer: 'resolution=merge-duplicates' },
+              useServiceRole: hasSupabaseServiceRole(),
+              body: { key: 'editorial', data: { posts: payload.editorialPosts, updatedAt: nowIso }, updated_at: nowIso },
+            });
+            counts.settingsUpdated = true;
+          }
+        } else {
+          if (Array.isArray(payload.vehicles)) {
+            counts.vehicles = await restoreBatch(payload.vehicles, async (v) => {
+              const cleanV = normalizeVehicle({ ...v, updatedAt: v.updatedAt || nowIso });
+              await firestorePatchDocument(`vehicles/${cleanV.id}`, cleanV, fbToken);
+            });
+          }
+          if (Array.isArray(payload.leads)) {
+            counts.leads = await restoreBatch(payload.leads, async (l) => {
+              const cleanL = { ...l };
+              delete cleanL._docId;
+              await firestorePatchDocument(`leads/${cleanL.id}`, cleanL, fbToken);
+            });
+          }
+          if (Array.isArray(payload.inquiries)) {
+            counts.inquiries = await restoreBatch(payload.inquiries, async (inq) => {
+              const cleanI = { ...inq };
+              delete cleanI._docId;
+              if (!cleanI.vehicleName && cleanI.vehicleTitle) {
+                cleanI.vehicleName = cleanI.vehicleTitle;
+              }
+              await firestorePatchDocument(`inquiries/${cleanI.id}`, cleanI, fbToken);
+            });
+          }
+          if (payload.businessSettings && typeof payload.businessSettings === 'object') {
+            await firestorePatchDocument('settings/business', { ...payload.businessSettings, updatedAt: nowIso }, fbToken);
+            counts.settingsUpdated = true;
+          }
+          if (payload.websiteContent && typeof payload.websiteContent === 'object') {
+            await firestorePatchDocument('settings/website_content', { ...payload.websiteContent, updatedAt: nowIso }, fbToken);
+            counts.settingsUpdated = true;
+          }
+          if (Array.isArray(payload.editorialPosts)) {
+            await firestorePatchDocument('settings/editorial', { posts: payload.editorialPosts, updatedAt: nowIso }, fbToken);
+            counts.settingsUpdated = true;
+          }
+        }
+
+        res.statusCode = 200;
+        res.end(JSON.stringify({ success: true, restored: counts }));
         return;
       }
     }

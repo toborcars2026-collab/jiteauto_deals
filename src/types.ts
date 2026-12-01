@@ -70,12 +70,13 @@ export interface EditorialPost {
   featuredOrder?: number;
 }
 
-export type LeadStatus = 'New' | 'Contacted' | 'In Progress' | 'Completed' | 'Closed';
+export type LeadStatus = 'New' | 'Contacted' | 'In Progress' | 'Converted' | 'Completed' | 'Closed';
 
 export interface Lead {
   id: string;
   name: string;
   phone: string;
+  email?: string;
   vehicleType: string;
   budget: number; // in NGN
   brand: string;
@@ -87,8 +88,11 @@ export interface Lead {
   sourceUrl?: string;
   sourceImage?: string;
   createdAt: string;
+  updatedAt?: string;
   status: LeadStatus;
   notes?: string;
+  followUpNotes?: string;
+  assignedAdmin?: string;
   source?: string;
   aiSummary?: string;
   whatsappHandoff?: boolean;
@@ -98,6 +102,7 @@ export interface Inquiry {
   id: string;
   name: string;
   phone: string;
+  email?: string;
   vehicleId: string;
   vehicleName: string;
   budget?: number;
@@ -106,7 +111,11 @@ export interface Inquiry {
   preferredContact?: 'WhatsApp' | 'Call' | string;
   message?: string;
   createdAt: string;
+  updatedAt?: string;
   status: LeadStatus;
+  notes?: string;
+  followUpNotes?: string;
+  assignedAdmin?: string;
   preferredDate?: string;
   preferredTime?: string;
   type?: 'inspection' | 'general' | string;
@@ -123,11 +132,140 @@ export interface BusinessSettings {
   whatsAppNumber: string;
   email: string;
   address: string;
+  businessHours?: string;
+  secondaryLocations?: string;
+  warrantyNote?: string;
   instagramUrl: string;
   tikTokUrl: string;
   facebookUrl: string;
   homepageCtaText: string;
   footerText: string;
+  updatedAt?: string;
+}
+
+export interface PromoBannerConfig {
+  enabled: boolean;
+  badge: string;
+  headline: string;
+  message: string;
+  ctaLabel: string;
+  ctaAction: 'browse' | 'find-car' | 'source-car' | 'how-it-works' | 'about' | 'whatsapp' | 'url';
+  ctaUrl?: string;
+  imageUrl?: string;
+}
+
+export interface HeroContentConfig {
+  eyebrow: string;
+  headline: string;
+  highlightWord: string;
+  subheadline: string;
+  primaryCtaLabel: string;
+  secondaryCtaLabel: string;
+  heroImageUrl?: string;
+  trustMarkers: string[];
+}
+
+export interface WhyChooseUsItem {
+  title: string;
+  description: string;
+}
+
+export interface HomepageSectionsContent {
+  problemEyebrow: string;
+  problemHeadline: string;
+  problemBody: string;
+  solutionEyebrow: string;
+  solutionHeadline: string;
+  solutionBody: string;
+  pathsEyebrow: string;
+  pathsHeadline: string;
+  pathsSubheadline: string;
+  featuredEyebrow: string;
+  featuredHeadline: string;
+  featuredSubheadline: string;
+  featuredEmptyTitle: string;
+  featuredEmptyMessage: string;
+  whyChooseUsEyebrow: string;
+  whyChooseUsHeadline: string;
+  whyChooseUsItems: WhyChooseUsItem[];
+  aboutFounderEyebrow: string;
+  aboutFounderHeadline: string;
+  aboutFounderBody: string;
+  aboutFounderQuote: string;
+  faqEyebrow: string;
+  faqHeadline: string;
+  faqSubheadline: string;
+}
+
+export interface HowItWorksStepContent {
+  stepNumber: string;
+  title: string;
+  subtitle: string;
+  description: string;
+  highlight?: string;
+}
+
+export interface PaymentOptionContent {
+  title: string;
+  badge?: string;
+  description: string;
+  points: string[];
+}
+
+export interface FaqItemContent {
+  id: string;
+  question: string;
+  answer: string;
+  category?: string;
+  isPublished: boolean;
+}
+
+export interface AboutValueItem {
+  title: string;
+  description: string;
+}
+
+export interface AboutContentConfig {
+  eyebrow: string;
+  headline: string;
+  subheadline: string;
+  storyTitle: string;
+  storyParagraphs: string[];
+  founderName: string;
+  founderRole: string;
+  founderBio: string;
+  founderImageUrl?: string;
+  missionStatement: string;
+  values: AboutValueItem[];
+}
+
+export interface HeaderFooterContentConfig {
+  navBrowseLabel: string;
+  navFindCarLabel: string;
+  navSourceCarLabel: string;
+  navHowItWorksLabel: string;
+  navAboutLabel: string;
+  headerCtaLabel: string;
+  footerAboutSummary: string;
+  footerCopyrightPrefix: string;
+}
+
+export interface SeoDefaultsConfig {
+  siteTitle: string;
+  homeMetaDescription: string;
+  defaultOgImageUrl: string;
+}
+
+export interface WebsiteContent {
+  promoBanner: PromoBannerConfig;
+  hero: HeroContentConfig;
+  sections: HomepageSectionsContent;
+  howItWorksSteps: HowItWorksStepContent[];
+  paymentOptions: PaymentOptionContent[];
+  faqs: FaqItemContent[];
+  about: AboutContentConfig;
+  navigation: HeaderFooterContentConfig;
+  seo: SeoDefaultsConfig;
   updatedAt?: string;
 }
 

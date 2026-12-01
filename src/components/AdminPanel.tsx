@@ -25,6 +25,8 @@ import {
   X,
   Clock,
   UserCheck,
+  Globe,
+  Bell,
 } from 'lucide-react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import { auth } from '../firebase';
@@ -46,7 +48,7 @@ import {
   logoutAdminSession,
   AdminBootstrapStatus,
 } from '../services/adminAuth';
-import { AdminAuditLogEntry, AdminProfile, BusinessSettings, Inquiry, Lead, Vehicle } from '../types';
+import { AdminAuditLogEntry, AdminProfile, BusinessSettings, Inquiry, Lead, Vehicle, WebsiteContent } from '../types';
 import { fetchAdminAuditLogs } from '../services/adminAudit';
 import ShareVehicleModal from './ShareVehicleModal';
 import AdminInventoryTab from './admin/AdminInventoryTab';
@@ -55,6 +57,7 @@ import AdminAddCarTab from './admin/AdminAddCarTab';
 import AdminLeadsTab from './admin/AdminLeadsTab';
 import AdminInquiriesTab from './admin/AdminInquiriesTab';
 import AdminSettingsTab from './admin/AdminSettingsTab';
+import AdminWebsiteContentTab from './admin/AdminWebsiteContentTab';
 import AdminEditorialSection from './admin/AdminEditorialSection';
 import AdminSecuritySection from './admin/AdminSecuritySection';
 import AdminAuditLogSection from './admin/AdminAuditLogSection';
@@ -70,6 +73,9 @@ import {
   getBusinessSettings,
   fetchBusinessSettings,
   subscribeToBusinessSettings,
+  getWebsiteContent,
+  fetchWebsiteContent,
+  subscribeToWebsiteContent,
   formatCurrency,
   isVehicleActive,
 } from '../utils';
@@ -81,6 +87,7 @@ export type AdminSectionTab =
   | 'slideshow'
   | 'leads'
   | 'inquiries'
+  | 'website-content'
   | 'business'
   | 'editorial'
   | 'security'
@@ -134,9 +141,12 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
   const [leads, setLeads] = useState<Lead[]>(() => getLeads());
   const [inquiries, setInquiries] = useState<Inquiry[]>(() => getInquiries());
   const [businessSettings, setBusinessSettings] = useState<BusinessSettings>(() => getBusinessSettings());
+  const [websiteContent, setWebsiteContent] = useState<WebsiteContent>(() => getWebsiteContent());
   const [recentAuditLogs, setRecentAuditLogs] = useState<AdminAuditLogEntry[]>([]);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [newAlertBanner, setNewAlertBanner] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
+  const prevNewCountRef = useRef<number | null>(null);
 
   // Edit / Share States
   const [editingVehicle, setEditingVehicle] = useState<Vehicle | null>(null);
@@ -280,6 +290,7 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
     fetchLeads().then(setLeads);
     fetchInquiries().then(setInquiries);
     fetchBusinessSettings().then(setBusinessSettings);
+    fetchWebsiteContent().then(setWebsiteContent);
     fetchAdminAuditLogs(8).then(setRecentAuditLogs).catch(() => {});
 
     const useSupabaseRealtime = Boolean(bootstrapStatus.supabaseConfigured);
@@ -289,14 +300,16 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
       useSupabaseRealtime || auth.currentUser ? subscribeToInquiries(setInquiries) : () => {};
     const unsubVehicles = subscribeToVehicles(setVehicles);
     const unsubSettings = subscribeToBusinessSettings(setBusinessSettings);
+    const unsubContent = subscribeToWebsiteContent(setWebsiteContent);
 
-    // In Email/Password mode without a Firebase client user, poll non-subscribed collections gently
+    // Keep Email/Password sessions fresh every 10s for near-instant inbox & settings sync
     const pollInterval = !auth.currentUser
       ? window.setInterval(() => {
           fetchLeads().then(setLeads).catch(() => {});
           fetchInquiries().then(setInquiries).catch(() => {});
           fetchBusinessSettings().then(setBusinessSettings).catch(() => {});
-        }, 45000)
+          fetchWebsiteContent().then(setWebsiteContent).catch(() => {});
+        }, 10000)
       : null;
 
     return () => {
@@ -304,9 +317,27 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
       unsubInquiries();
       unsubVehicles();
       unsubSettings();
+      unsubContent();
       if (pollInterval) window.clearInterval(pollInterval);
     };
   }, [isAuthenticated, setVehicles, bootstrapStatus.supabaseConfigured]);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      prevNewCountRef.current = null;
+      return;
+    }
+    const newTotal =
+      leads.filter((l) => !l.status || l.status === 'New').length +
+      inquiries.filter((i) => !i.status || i.status === 'New').length;
+    if (prevNewCountRef.current !== null && newTotal > prevNewCountRef.current) {
+      const diff = newTotal - prevNewCountRef.current;
+      setNewAlertBanner(
+        `${diff} new customer ${diff === 1 ? 'request' : 'requests'} received. Review in Customer Enquiries or Inspection Enquiries.`
+      );
+    }
+    prevNewCountRef.current = newTotal;
+  }, [isAuthenticated, leads, inquiries]);
 
   // Refresh leads, inquiries, or audit logs when opening those tabs
   useEffect(() => {
@@ -973,6 +1004,7 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
     { id: 'slideshow', label: 'Hero Slideshow', icon: <Film size={17} /> },
     { id: 'leads', label: 'Customer Enquiries', icon: <Users size={17} />, badge: leads.length },
     { id: 'inquiries', label: 'Inspection Enquiries', icon: <Phone size={17} />, badge: inquiries.length },
+    { id: 'website-content', label: 'Website CMS & Backup', icon: <Globe size={17} /> },
     { id: 'business', label: 'Business Profile', icon: <Building2 size={17} /> },
     { id: 'editorial', label: 'Automotive Media', icon: <BookOpen size={17} /> },
     { id: 'security', label: 'Security & Account', icon: <ShieldCheck size={17} /> },
@@ -1202,6 +1234,23 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
           </div>
         )}
 
+        {newAlertBanner && (
+          <div className="mx-4 sm:mx-8 mt-4 p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <Bell size={18} className="text-amber-600 shrink-0" />
+              <span>{newAlertBanner}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNewAlertBanner(null)}
+              aria-label="Dismiss new request alert"
+              className="text-amber-700 hover:text-amber-950 p-1 cursor-pointer shrink-0"
+            >
+              <X size={15} />
+            </button>
+          </div>
+        )}
+
         {syncNotice && (
           <div className="mx-4 sm:mx-8 mt-4 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center gap-2">
             <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
@@ -1402,6 +1451,20 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
 
                 {activeTab === 'inquiries' && (
                   <AdminInquiriesTab inquiries={inquiries} setInquiries={setInquiries} />
+                )}
+
+                {activeTab === 'website-content' && (
+                  <AdminWebsiteContentTab
+                    websiteContent={websiteContent}
+                    onContentSaved={setWebsiteContent}
+                    onBackupRestored={() => {
+                      syncVehiclesFromFirestore().then(setVehicles).catch(() => {});
+                      fetchLeads().then(setLeads).catch(() => {});
+                      fetchInquiries().then(setInquiries).catch(() => {});
+                      fetchBusinessSettings().then(setBusinessSettings).catch(() => {});
+                      fetchWebsiteContent().then(setWebsiteContent).catch(() => {});
+                    }}
+                  />
                 )}
 
                 {activeTab === 'business' && (

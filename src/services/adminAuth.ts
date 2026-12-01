@@ -294,6 +294,40 @@ export async function getActiveAdminBearerToken(forceRefresh = false): Promise<s
   return null;
 }
 
+export async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'JiteAdmin',
+  };
+
+  const bearer = await getActiveAdminBearerToken(forceRefresh);
+  if (bearer) {
+    headers['Authorization'] = `Bearer ${bearer}`;
+  }
+
+  let fbToken: string | null = activeServerSession?.firebaseIdToken || null;
+  if (auth.currentUser) {
+    try {
+      fbToken = await auth.currentUser.getIdToken(forceRefresh);
+    } catch {
+      // Keep activeServerSession.firebaseIdToken if available
+    }
+  } else if (
+    (!fbToken ||
+      (activeServerSession?.firebaseExpiresAt &&
+        Date.now() >= activeServerSession.firebaseExpiresAt - 60 * 1000)) &&
+    activeServerSession?.firebaseRefreshToken
+  ) {
+    const refreshed = await refreshActiveServerSession({ force: true, allowCookieRestore: true });
+    fbToken = refreshed?.firebaseIdToken || fbToken;
+  }
+
+  if (fbToken && !fbToken.startsWith('srv.')) {
+    headers['x-firebase-id-token'] = fbToken;
+  }
+
+  return headers;
+}
+
 function isRunningInsideIframe(): boolean {
   try {
     return typeof window !== 'undefined' && window.self !== window.top;
@@ -974,12 +1008,16 @@ export async function completeFirstTimeSetup(params: {
       lastLoginAt: nowIso,
       createdAt: nowIso,
       authMode: 'server-credentials',
+      firebaseSynced: Boolean(data.admin.firebaseSynced),
       envManaged: Boolean(data.admin.envManaged),
     };
 
     const session: ServerAdminSession = {
       token: String(data.token),
       expiresAt: Number(data.expiresAt) || Date.now() + 8 * 60 * 60 * 1000,
+      firebaseIdToken: data.firebaseIdToken ? String(data.firebaseIdToken) : undefined,
+      firebaseRefreshToken: data.firebaseRefreshToken ? String(data.firebaseRefreshToken) : undefined,
+      firebaseExpiresAt: data.firebaseExpiresAt ? Number(data.firebaseExpiresAt) : undefined,
       profile,
     };
 
@@ -1194,13 +1232,13 @@ export async function changeAdminPassword(params: {
   const srv = getCurrentServerAdminSession();
   if (srv) {
     try {
-      const bearer = await getActiveAdminBearerToken();
+      const authHeaders = await getAdminAuthHeaders();
       const res = await fetch('/api/admin-auth?action=update-credentials', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+          ...authHeaders,
         },
         body: JSON.stringify({
           currentPassword: params.currentPassword || '',
@@ -1306,13 +1344,13 @@ export async function changeAdminEmail(params: {
       return { success: false, error: 'New email address must differ from the current email.' };
     }
     try {
-      const bearer = await getActiveAdminBearerToken();
+      const authHeaders = await getAdminAuthHeaders();
       const res = await fetch('/api/admin-auth?action=update-credentials', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+          ...authHeaders,
         },
         body: JSON.stringify({
           currentPassword: params.currentPassword || '',
@@ -1388,13 +1426,13 @@ export async function updateAdminProfileSettings(params: {
   const srv = getCurrentServerAdminSession();
   if (srv) {
     try {
-      const bearer = await getActiveAdminBearerToken();
+      const authHeaders = await getAdminAuthHeaders();
       const res = await fetch('/api/admin-auth?action=update-credentials', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+          ...authHeaders,
         },
         body: JSON.stringify({
           fullName: cleanName,

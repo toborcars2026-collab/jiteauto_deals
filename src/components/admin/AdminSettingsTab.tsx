@@ -315,6 +315,45 @@ export default function AdminSettingsTab({
                     className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:border-amber-500 shadow-2xs"
                   />
                 </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs uppercase tracking-wider text-slate-600 font-bold">
+                    Business Hours
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.businessHours || ''}
+                    onChange={(e) => handleChange('businessHours', e.target.value)}
+                    placeholder="e.g. Mon – Sat · 8:30 AM – 6:30 PM WAT"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:border-amber-500 shadow-2xs"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs uppercase tracking-wider text-slate-600 font-bold">
+                    Service Coverage & Secondary Locations
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.secondaryLocations || ''}
+                    onChange={(e) => handleChange('secondaryLocations', e.target.value)}
+                    placeholder="e.g. Abuja • Port Harcourt • Benin • Nationwide Delivery"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:border-amber-500 shadow-2xs"
+                  />
+                </div>
+
+                <div className="md:col-span-2 space-y-1.5">
+                  <label className="text-xs uppercase tracking-wider text-slate-600 font-bold">
+                    Warranty / Pre-Purchase Inspection Guarantee Note
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.warrantyNote || ''}
+                    onChange={(e) => handleChange('warrantyNote', e.target.value)}
+                    placeholder="e.g. Pre-purchase diagnostic & paperwork verification included on every sourced vehicle."
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:border-amber-500 shadow-2xs"
+                  />
+                </div>
               </div>
             </div>
 

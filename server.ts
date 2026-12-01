@@ -265,6 +265,11 @@ app.all("/api/business-settings", async (req, res) => {
   return dataHandler(req, res);
 });
 
+app.all("/api/website-content", async (req, res) => {
+  req.query = { ...req.query, resource: "website-content", action: "" };
+  return dataHandler(req, res);
+});
+
 app.all("/api/editorial-posts", async (req, res) => {
   req.query = { ...req.query, resource: "editorial-posts", action: "" };
   return dataHandler(req, res);
@@ -272,6 +277,16 @@ app.all("/api/editorial-posts", async (req, res) => {
 
 app.all("/api/analytics", async (req, res) => {
   req.query = { ...req.query, resource: "analytics", action: String(req.query?.action || "") };
+  return dataHandler(req, res);
+});
+
+app.all("/api/backup", async (req, res) => {
+  req.query = { ...req.query, resource: "backup", action: "" };
+  return dataHandler(req, res);
+});
+
+app.all("/api/backup/:action", async (req, res) => {
+  req.query = { ...req.query, resource: "backup", action: req.params.action };
   return dataHandler(req, res);
 });
 
@@ -337,9 +352,8 @@ async function startServer() {
     }
 
     try {
-      const vehicles = readVehiclesStore();
       const originalUrl = req.originalUrl || req.url || "/";
-      const meta = await resolveServerRouteMetadata(originalUrl, vehicles);
+      const meta = await resolveServerRouteMetadata(originalUrl, []);
 
       let baseHtml = "";
       if (process.env.NODE_ENV !== "production" && vite) {

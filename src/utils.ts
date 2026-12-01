@@ -1,4 +1,4 @@
-import { Vehicle, VehicleImageRecord, Lead, Inquiry, BusinessSettings, VehicleStatus, LeadStatus, EditorialPost } from './types';
+import { Vehicle, VehicleImageRecord, Lead, Inquiry, BusinessSettings, WebsiteContent, VehicleStatus, LeadStatus, EditorialPost } from './types';
 import { INITIAL_VEHICLES } from './data';
 import {
   FALLBACK_VEHICLE_IMAGE,
@@ -12,12 +12,16 @@ const loadFirebaseCore = () => import('./firebase');
 const loadSupabaseCore = () => import('./lib/supabase');
 const loadAdminAuth = () => import('./services/adminAuth');
 
-// LocalStorage Keys (used as fast instant local cache / offline fallback)
+// LocalStorage Keys (used strictly as offline read-through cache, never overriding authoritative DB state)
 const VEHICLES_KEY = 'jite_vehicles_v14';
+const VEHICLES_SYNCED_KEY = 'jite_vehicles_synced_v1';
 const LEADS_KEY = 'jite_leads_v2';
 const INQUIRIES_KEY = 'jite_inquiries_v2';
 const SETTINGS_KEY = 'jite_business_settings_v1';
 const EDITORIAL_KEY = 'jite_editorial_posts_v1';
+const WEBSITE_CONTENT_KEY = 'jite_website_content_v1';
+
+let hasAuthoritativeVehiclesSync = false;
 
 // Format Currency to Nigerian Naira (₦)
 export function formatCurrency(amount: number): string {
@@ -313,7 +317,7 @@ export function formatPortfolioValue(totalNGN: number): string {
     return `₦${val}B+`;
   }
   if (totalNGN >= 1_000_000) {
-    const val = (Math.floor((totalNGN / 1_000_000_000) * 10) / 10).toFixed(1).replace(/\.0$/, '');
+    const val = (Math.floor((totalNGN / 1_000_000) * 10) / 10).toFixed(1).replace(/\.0$/, '');
     return `₦${val}M+`;
   }
   if (totalNGN >= 1_000) {
@@ -794,8 +798,14 @@ export function getVehicleDetailSrcSet(url: string | undefined | null): string |
 // CLOUD FIRESTORE INTEGRATION & REAL-TIME SYNC
 // ============================================================================
 
-function syncVehiclesCache(list: Vehicle[]): void {
+function syncVehiclesCache(list: Vehicle[], authoritative = true): void {
   activeVehiclesCache = list;
+  if (authoritative) {
+    hasAuthoritativeVehiclesSync = true;
+    try {
+      localStorage.setItem(VEHICLES_SYNCED_KEY, '1');
+    } catch {}
+  }
   try {
     localStorage.setItem(VEHICLES_KEY, JSON.stringify(list));
   } catch {}
@@ -806,7 +816,7 @@ function syncVehiclesCache(list: Vehicle[]): void {
 
 /**
  * Subscribes in real-time to the active database (`vehicles` table in Supabase or collection in Firestore).
- * Any update (add, edit, delete) anywhere immediately updates all connected devices.
+ * Any update (add, edit, delete) anywhere immediately updates all connected devices without resurrecting deleted rows.
  */
 export function subscribeToVehicles(onUpdate: (vehicles: Vehicle[]) => void): () => void {
   let cancelled = false;
@@ -870,50 +880,35 @@ export function subscribeToVehicles(onUpdate: (vehicles: Vehicle[]) => void): ()
       innerUnsubscribe = onSnapshot(
         vehiclesCol,
         (snapshot) => {
-          const byId = new Map<string, Vehicle>();
+          if (cancelled) return;
+          const list: Vehicle[] = [];
           snapshot.forEach((docSnap) => {
             const data = docSnap.data() as Vehicle;
-            const normalized = normalizeVehicleData({
-              ...data,
-              id: docSnap.id || data.id,
-            });
-            byId.set(normalized.id, normalized);
+            list.push(
+              normalizeVehicleData({
+                ...data,
+                id: docSnap.id || data.id,
+              })
+            );
           });
-
-          fetch('/api/vehicles', { credentials: 'same-origin', cache: 'no-store' })
-            .then(async (r) => (r.ok ? ((await r.json()) as Vehicle[]) : []))
-            .then((apiList) => {
-              if (cancelled) return;
-              if (Array.isArray(apiList)) {
-                for (const raw of apiList) {
-                  if (!raw?.id) continue;
-                  const normalized = normalizeVehicleData(raw);
-                  const existing = byId.get(normalized.id);
-                  if (!existing) {
-                    byId.set(normalized.id, normalized);
-                  } else {
-                    const apiTs = Date.parse(normalized.updatedAt || normalized.createdAt || '') || 0;
-                    const fsTs = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
-                    if (apiTs >= fsTs) {
-                      byId.set(normalized.id, normalized);
-                    }
-                  }
-                }
-              }
-              const merged = Array.from(byId.values());
-              syncVehiclesCache(merged);
-              onUpdate(merged);
-            })
-            .catch(() => {
-              if (cancelled) return;
-              const list = Array.from(byId.values());
-              syncVehiclesCache(list);
-              onUpdate(list);
-            });
+          syncVehiclesCache(list, true);
+          onUpdate(list);
         },
-        (error) => {
+        async (error) => {
           console.warn('[Firestore] Vehicles sync notice:', error?.message || error);
-          onUpdate(getVehicles());
+          try {
+            const res = await fetch('/api/vehicles', { credentials: 'same-origin', cache: 'no-store' });
+            if (res.ok) {
+              const apiList = (await res.json()) as Vehicle[];
+              if (Array.isArray(apiList) && !cancelled) {
+                const normalized = apiList.map(normalizeVehicleData);
+                syncVehiclesCache(normalized, true);
+                onUpdate(normalized);
+                return;
+              }
+            }
+          } catch {}
+          if (!cancelled) onUpdate(getVehicles());
         }
       );
     })
@@ -929,25 +924,19 @@ export function subscribeToVehicles(onUpdate: (vehicles: Vehicle[]) => void): ()
 }
 
 /**
- * Fetches all vehicles from Supabase PostgreSQL / API (or Cloud Firestore fallback).
+ * Fetches all vehicles authoritatively from Supabase PostgreSQL / API (or Cloud Firestore).
  */
 export async function fetchVehicles(): Promise<Vehicle[]> {
   try {
     const { isSupabaseClientConfigured } = await loadSupabaseCore();
     if (isSupabaseClientConfigured()) {
-      const headers: Record<string, string> = {};
-      try {
-        const { getActiveAdminBearerToken } = await loadAdminAuth();
-        const token = await getActiveAdminBearerToken();
-        if (token) headers['Authorization'] = `Bearer ${token}`;
-      } catch {}
-
+      const headers = await getAdminAuthHeaders().catch(() => ({} as Record<string, string>));
       const res = await fetch('/api/vehicles', { headers, cache: 'no-store' });
       if (res.ok) {
         const srvList = (await res.json()) as Vehicle[];
         if (Array.isArray(srvList)) {
           const normalized = srvList.map(normalizeVehicleData);
-          syncVehiclesCache(normalized);
+          syncVehiclesCache(normalized, true);
           return normalized;
         }
       }
@@ -958,68 +947,41 @@ export async function fetchVehicles(): Promise<Vehicle[]> {
   }
 
   try {
-    const srvHeaders: Record<string, string> = {};
-    try {
-      const { getActiveAdminBearerToken } = await loadAdminAuth();
-      const token = await getActiveAdminBearerToken();
-      if (token) srvHeaders['Authorization'] = `Bearer ${token}`;
-    } catch {}
-
-    const [fsRes, apiRes] = await Promise.allSettled([
-      (async () => {
-        const [{ collection, getDocs }, { db }] = await Promise.all([
-          loadFirestore(),
-          loadFirebaseCore(),
-        ]);
-        const snapshot = await getDocs(collection(db, 'vehicles'));
-        const items: Vehicle[] = [];
-        snapshot.forEach((docSnap) => {
-          const data = docSnap.data() as Vehicle;
-          items.push(
-            normalizeVehicleData({
-              ...data,
-              id: docSnap.id || data.id,
-            })
-          );
-        });
-        return items;
-      })(),
-      fetch('/api/vehicles', { headers: srvHeaders, credentials: 'same-origin', cache: 'no-store' }).then(
-        async (r) => (r.ok ? ((await r.json()) as Vehicle[]) : [])
-      ),
+    const [{ collection, getDocs }, { db }] = await Promise.all([
+      loadFirestore(),
+      loadFirebaseCore(),
     ]);
-
-    const byId = new Map<string, Vehicle>();
-    if (fsRes.status === 'fulfilled' && Array.isArray(fsRes.value)) {
-      for (const v of fsRes.value) {
-        if (v?.id) byId.set(v.id, v);
-      }
-    }
-    if (apiRes.status === 'fulfilled' && Array.isArray(apiRes.value)) {
-      for (const raw of apiRes.value) {
-        if (!raw?.id) continue;
-        const normalized = normalizeVehicleData(raw);
-        const existing = byId.get(normalized.id);
-        if (!existing) {
-          byId.set(normalized.id, normalized);
-        } else {
-          const apiTs = Date.parse(normalized.updatedAt || normalized.createdAt || '') || 0;
-          const fsTs = Date.parse(existing.updatedAt || existing.createdAt || '') || 0;
-          if (apiTs >= fsTs) {
-            byId.set(normalized.id, normalized);
-          }
+    const snapshot = await getDocs(collection(db, 'vehicles'));
+    const items: Vehicle[] = [];
+    snapshot.forEach((docSnap) => {
+      const data = docSnap.data() as Vehicle;
+      items.push(
+        normalizeVehicleData({
+          ...data,
+          id: docSnap.id || data.id,
+        })
+      );
+    });
+    syncVehiclesCache(items, true);
+    return items;
+  } catch (fsErr) {
+    try {
+      const srvHeaders = await getAdminAuthHeaders().catch(() => ({} as Record<string, string>));
+      const apiRes = await fetch('/api/vehicles', {
+        headers: srvHeaders,
+        credentials: 'same-origin',
+        cache: 'no-store',
+      });
+      if (apiRes.ok) {
+        const apiList = (await apiRes.json()) as Vehicle[];
+        if (Array.isArray(apiList)) {
+          const normalized = apiList.map(normalizeVehicleData);
+          syncVehiclesCache(normalized, true);
+          return normalized;
         }
       }
-    }
-
-    if (byId.size > 0) {
-      const list = Array.from(byId.values());
-      syncVehiclesCache(list);
-      return list;
-    }
-    return getVehicles();
-  } catch (error) {
-    console.warn('[Firestore] Error fetching vehicles, using local cache:', error);
+    } catch {}
+    console.warn('[Firestore] Error fetching vehicles, using local cache:', fsErr);
     return getVehicles();
   }
 }
@@ -1284,22 +1246,24 @@ export function getInitialVehicleRoute(): { slugOrId: string | null; qualify: bo
 }
 
 /**
- * Gets cached vehicles from localStorage, seamlessly falling back to INITIAL_VEHICLES.
- * Guarantees zero blank gaps, zero layout shifts, and instant spotlight rendering.
+ * Gets cached vehicles from localStorage when available.
+ * Only seeds from INITIAL_VEHICLES prior to any authoritative DB synchronization so deleted/empty catalogs stay empty.
  */
 export function getVehicles(): Vehicle[] {
   try {
+    const synced = hasAuthoritativeVehiclesSync || localStorage.getItem(VEHICLES_SYNCED_KEY) === '1';
     const data = localStorage.getItem(VEHICLES_KEY);
-    if (!data) return INITIAL_VEHICLES;
+    if (!data) return synced ? activeVehiclesCache : INITIAL_VEHICLES;
     const parsed = JSON.parse(data) as Vehicle[];
-    if (!Array.isArray(parsed) || parsed.length === 0) return INITIAL_VEHICLES;
+    if (!Array.isArray(parsed)) return synced ? activeVehiclesCache : INITIAL_VEHICLES;
+    if (parsed.length === 0) return synced ? [] : INITIAL_VEHICLES;
     const list = parsed.map(normalizeVehicleData);
     if (list.length > 0 && activeVehiclesCache.length === 0) {
       activeVehiclesCache = list;
     }
     return list;
-  } catch (e) {
-    return INITIAL_VEHICLES;
+  } catch {
+    return hasAuthoritativeVehiclesSync ? activeVehiclesCache : INITIAL_VEHICLES;
   }
 }
 
@@ -2272,29 +2236,8 @@ export interface CloudinaryUploadResult {
 }
 
 async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const { getActiveAdminBearerToken } = await loadAdminAuth();
-  const bearerToken = await getActiveAdminBearerToken(forceRefresh);
-
-  const headers: Record<string, string> = {
-    'X-Requested-With': 'JiteAdmin',
-  };
-  if (bearerToken) {
-    headers['Authorization'] = `Bearer ${bearerToken}`;
-  }
-  if (!isSupabaseClientConfigured()) {
-    const { auth } = await loadFirebaseCore();
-    if (auth.currentUser) {
-      try {
-        const fbToken = await auth.currentUser.getIdToken(forceRefresh);
-        if (fbToken) {
-          if (!headers['Authorization']) headers['Authorization'] = `Bearer ${fbToken}`;
-          headers['x-firebase-id-token'] = fbToken;
-        }
-      } catch {}
-    }
-  }
-  return headers;
+  const { getAdminAuthHeaders: buildAdminAuthHeaders } = await loadAdminAuth();
+  return buildAdminAuthHeaders(forceRefresh);
 }
 
 export async function fetchWithAdminAuth(
@@ -3092,8 +3035,6 @@ export async function saveVehicleToFirestore(vehicle: Vehicle): Promise<Vehicle>
   const normalized = normalizeVehicleData(vehicle);
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const useSupabase = isSupabaseClientConfigured();
-  const { getActiveAdminBearerToken } = await loadAdminAuth();
-  const bearerToken = await getActiveAdminBearerToken();
 
   if (!useSupabase) {
     const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
@@ -3114,20 +3055,9 @@ export async function saveVehicleToFirestore(vehicle: Vehicle): Promise<Vehicle>
           id: verifySnap.id,
         });
 
-        if (bearerToken) {
-          fetch('/api/vehicles/upsert', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${bearerToken}`,
-            },
-            body: JSON.stringify(confirmedData),
-          }).catch(() => {});
-        }
-
         const current = getVehicles().filter((v) => v.id !== confirmedData.id);
         current.unshift(confirmedData);
-        syncVehiclesCache(current);
+        syncVehiclesCache(current, true);
         return confirmedData;
       } catch (error) {
         console.error('[Firestore] Save Vehicle Error:', error);
@@ -3136,7 +3066,8 @@ export async function saveVehicleToFirestore(vehicle: Vehicle): Promise<Vehicle>
     }
   }
 
-  if (!bearerToken) {
+  const authHeaders = await getAdminAuthHeaders();
+  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
     throw new Error('Administrator session expired. Please sign in again to publish vehicles.');
   }
 
@@ -3153,7 +3084,7 @@ export async function saveVehicleToFirestore(vehicle: Vehicle): Promise<Vehicle>
   const confirmedVehicle = normalizeVehicleData(resData?.vehicle || normalized);
   const current = getVehicles().filter((v) => v.id !== confirmedVehicle.id);
   current.unshift(confirmedVehicle);
-  syncVehiclesCache(current);
+  syncVehiclesCache(current, true);
 
   return confirmedVehicle;
 }
@@ -3186,8 +3117,6 @@ export async function unpublishVehicle(vehicleId: string): Promise<Vehicle> {
 export async function deleteVehicleFromFirestore(id: string): Promise<void> {
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const useSupabase = isSupabaseClientConfigured();
-  const { getActiveAdminBearerToken } = await loadAdminAuth();
-  const bearerToken = await getActiveAdminBearerToken();
 
   if (!useSupabase) {
     const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
@@ -3196,22 +3125,18 @@ export async function deleteVehicleFromFirestore(id: string): Promise<void> {
         const { doc, deleteDoc } = await loadFirestore();
         const docRef = doc(db, 'vehicles', id);
         await deleteDoc(docRef);
-        if (bearerToken) {
-          fetch(`/api/vehicles/${encodeURIComponent(id)}`, {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${bearerToken}` },
-          }).catch(() => {});
-        }
       } catch (error) {
         handleFirestoreError(error, OperationType.DELETE, `vehicles/${id}`);
+        throw error;
       }
       const current = getVehicles().filter((v) => v.id !== id);
-      syncVehiclesCache(current);
+      syncVehiclesCache(current, true);
       return;
     }
   }
 
-  if (!bearerToken) {
+  const authHeaders = await getAdminAuthHeaders();
+  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
     throw new Error('Administrator session expired. Please sign in again to delete vehicles.');
   }
   const res = await fetchWithAdminAuth(`/api/vehicles/${encodeURIComponent(id)}`, {
@@ -3223,7 +3148,7 @@ export async function deleteVehicleFromFirestore(id: string): Promise<void> {
   }
 
   const current = getVehicles().filter((v) => v.id !== id);
-  syncVehiclesCache(current);
+  syncVehiclesCache(current, true);
 }
 
 export async function syncVehiclesFromFirestore(): Promise<Vehicle[]> {
@@ -3354,12 +3279,10 @@ export async function fetchLeads(): Promise<Lead[]> {
   const { auth, db } = await loadFirebaseCore();
 
   if (useSupabase || !auth.currentUser) {
-    const { getActiveAdminBearerToken } = await loadAdminAuth();
-    const token = await getActiveAdminBearerToken();
-    if (token) {
+    const authHeaders = await getAdminAuthHeaders().catch(() => ({} as Record<string, string>));
+    if (authHeaders['Authorization'] || authHeaders['x-firebase-id-token']) {
       try {
-        const res = await fetch('/api/leads', {
-          headers: { Authorization: `Bearer ${token}` },
+        const res = await fetchWithAdminAuth('/api/leads', {
           cache: 'no-store',
         });
         if (res.ok) {
@@ -3419,76 +3342,167 @@ export function cleanFirestoreData<T extends Record<string, any>>(obj: T): Recor
   return cleaned;
 }
 
-export function saveLead(lead: Omit<Lead, 'id' | 'createdAt' | 'status'>): Lead {
+/**
+ * Confirmed database persistence for customer Find My Car / Source A Car leads.
+ * Calls the backend submission API first and only falls back to direct Firestore create if the API is unreachable,
+ * eliminating concurrent create/update rule collisions and guaranteeing verified delivery.
+ */
+export async function submitLeadToDatabase(
+  lead: Omit<Lead, 'id' | 'createdAt' | 'status'>
+): Promise<Lead> {
   const newLead: Lead = {
     ...lead,
-    id: 'lead_' + Math.random().toString(36).substr(2, 9),
+    id: 'lead_' + Math.random().toString(36).slice(2, 11),
     createdAt: new Date().toISOString(),
-    status: 'New'
+    updatedAt: new Date().toISOString(),
+    status: 'New',
   };
 
-  const current = getLeads();
-  current.unshift(newLead);
+  let persistedLead: Lead | null = null;
+  let apiErrorMessage: string | null = null;
+
   try {
+    const res = await fetch('/api/leads/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newLead),
+    });
+    const resData = await res.json().catch(() => ({}));
+    if (res.ok) {
+      persistedLead = (resData?.lead as Lead) || newLead;
+    } else {
+      apiErrorMessage = resData?.error || `Server error (${res.status})`;
+    }
+  } catch (netErr: any) {
+    apiErrorMessage = netErr?.message || 'Network unavailable';
+  }
+
+  if (!persistedLead) {
+    try {
+      const { isSupabaseClientConfigured } = await loadSupabaseCore();
+      if (!isSupabaseClientConfigured()) {
+        const [{ doc, setDoc }, { db }] = await Promise.all([
+          loadFirestore(),
+          loadFirebaseCore(),
+        ]);
+        await setDoc(doc(db, 'leads', newLead.id), cleanFirestoreData(newLead));
+        persistedLead = newLead;
+      }
+    } catch (fsErr: any) {
+      throw new Error(
+        fsErr?.message ||
+          apiErrorMessage ||
+          'Unable to save your consultation request to our database right now.'
+      );
+    }
+  }
+
+  if (!persistedLead) {
+    throw new Error(
+      apiErrorMessage || 'Unable to confirm consultation delivery. Please try again or reach us via WhatsApp.'
+    );
+  }
+
+  try {
+    const current = getLeads().filter((l) => l.id !== persistedLead!.id);
+    current.unshift(persistedLead);
     localStorage.setItem(LEADS_KEY, JSON.stringify(current));
   } catch {}
 
-  fetch('/api/leads/submit', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(newLead),
-  }).catch(() => {});
+  return persistedLead;
+}
 
-  loadSupabaseCore()
-    .then(({ isSupabaseClientConfigured }) => {
-      if (isSupabaseClientConfigured()) return;
-      const payload = cleanFirestoreData(newLead);
-      Promise.all([loadFirestore(), loadFirebaseCore()])
-        .then(([{ doc, setDoc }, { db }]) => setDoc(doc(db, 'leads', newLead.id), payload))
-        .catch((err) => {
-          console.warn('[Firestore] Error saving lead to Firestore:', err);
-        });
-    })
-    .catch(() => {});
+export function saveLead(lead: Omit<Lead, 'id' | 'createdAt' | 'status'>): Lead {
+  const optimistic: Lead = {
+    ...lead,
+    id: 'lead_' + Math.random().toString(36).slice(2, 11),
+    createdAt: new Date().toISOString(),
+    status: 'New',
+  };
+  submitLeadToDatabase(lead).catch((err) => {
+    console.warn('[Leads] Background submit notice:', err?.message || err);
+  });
+  return optimistic;
+}
 
-  return newLead;
+export async function saveLeadDetails(leadId: string, updates: Partial<Lead>): Promise<Lead[]> {
+  const payload = cleanFirestoreData({
+    ...updates,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const { isSupabaseClientConfigured } = await loadSupabaseCore();
+  const useSupabase = isSupabaseClientConfigured();
+  const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
+
+  if (!useSupabase && auth.currentUser) {
+    try {
+      const { doc, updateDoc } = await loadFirestore();
+      await updateDoc(doc(db, 'leads', leadId), payload);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `leads/${leadId}`);
+      throw err;
+    }
+  } else {
+    const res = await fetchWithAdminAuth('/api/leads/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: leadId, updates: payload }),
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData?.error || `Failed to update consultation lead (HTTP ${res.status}).`);
+    }
+  }
+
+  const updated = getLeads().map((l) => (l.id === leadId ? { ...l, ...payload } : l));
+  try {
+    localStorage.setItem(LEADS_KEY, JSON.stringify(updated));
+  } catch {}
+  return updated;
+}
+
+export async function deleteLeadFromDatabase(leadId: string): Promise<Lead[]> {
+  const { isSupabaseClientConfigured } = await loadSupabaseCore();
+  const useSupabase = isSupabaseClientConfigured();
+  const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
+
+  if (!useSupabase && auth.currentUser) {
+    try {
+      const { doc, deleteDoc } = await loadFirestore();
+      await deleteDoc(doc(db, 'leads', leadId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `leads/${leadId}`);
+      throw err;
+    }
+  } else {
+    const res = await fetchWithAdminAuth(`/api/leads/${encodeURIComponent(leadId)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData?.error || `Failed to delete lead (HTTP ${res.status}).`);
+    }
+  }
+
+  const remaining = getLeads().filter((l) => l.id !== leadId);
+  try {
+    localStorage.setItem(LEADS_KEY, JSON.stringify(remaining));
+  } catch {}
+  return remaining;
 }
 
 export function updateLead(leadId: string, updates: Partial<Lead>): Lead[] {
   const current = getLeads();
-  const updated = current.map(l => l.id === leadId ? { ...l, ...updates } : l);
+  const updated = current.map((l) => (l.id === leadId ? { ...l, ...updates } : l));
   try {
     localStorage.setItem(LEADS_KEY, JSON.stringify(updated));
   } catch {}
 
-  const payload = cleanFirestoreData(updates);
-  if (Object.keys(payload).length > 0) {
-    loadSupabaseCore()
-      .then(async ({ isSupabaseClientConfigured }) => {
-        if (!isSupabaseClientConfigured()) {
-          const { auth, db } = await loadFirebaseCore();
-          if (auth.currentUser) {
-            const { doc, updateDoc } = await loadFirestore();
-            await updateDoc(doc(db, 'leads', leadId), payload);
-            return;
-          }
-        }
-        const { getActiveAdminBearerToken } = await loadAdminAuth();
-        const token = await getActiveAdminBearerToken();
-        if (token) {
-          await fetch('/api/leads/update', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({ id: leadId, updates: payload }),
-          });
-        }
-      })
-      .catch((err) => {
-        console.warn('[Leads] Error updating lead:', err);
-      });
+  if (Object.keys(cleanFirestoreData(updates)).length > 0) {
+    saveLeadDetails(leadId, updates).catch((err) => {
+      console.warn('[Leads] Error updating lead:', err);
+    });
   }
 
   return updated;
@@ -3576,12 +3590,10 @@ export async function fetchInquiries(): Promise<Inquiry[]> {
   const { auth, db } = await loadFirebaseCore();
 
   if (useSupabase || !auth.currentUser) {
-    const { getActiveAdminBearerToken } = await loadAdminAuth();
-    const token = await getActiveAdminBearerToken();
-    if (token) {
+    const authHeaders = await getAdminAuthHeaders().catch(() => ({} as Record<string, string>));
+    if (authHeaders['Authorization'] || authHeaders['x-firebase-id-token']) {
       try {
-        const res = await fetch('/api/inquiries', {
-          headers: { Authorization: `Bearer ${token}` },
+        const res = await fetchWithAdminAuth('/api/inquiries', {
           cache: 'no-store',
         });
         if (res.ok) {
@@ -3625,76 +3637,168 @@ export function getInquiries(): Inquiry[] {
   }
 }
 
-export function saveInquiry(inquiry: Omit<Inquiry, 'id' | 'createdAt' | 'status'>): Inquiry {
+/**
+ * Confirmed database persistence for customer Inspection Bookings & Get-This-Car inquiries.
+ */
+export async function submitInquiryToDatabase(
+  inquiry: Omit<Inquiry, 'id' | 'createdAt' | 'status'>
+): Promise<Inquiry> {
   const newInquiry: Inquiry = {
     ...inquiry,
-    id: 'inq_' + Math.random().toString(36).substr(2, 9),
+    id: 'inq_' + Math.random().toString(36).slice(2, 11),
     createdAt: new Date().toISOString(),
-    status: 'New'
+    updatedAt: new Date().toISOString(),
+    status: 'New',
   };
 
-  const current = getInquiries();
-  current.unshift(newInquiry);
+  let persistedInquiry: Inquiry | null = null;
+  let apiErrorMessage: string | null = null;
+
   try {
+    const res = await fetch('/api/inquiries/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(newInquiry),
+    });
+    const resData = await res.json().catch(() => ({}));
+    if (res.ok) {
+      persistedInquiry = (resData?.inquiry as Inquiry) || newInquiry;
+    } else {
+      apiErrorMessage = resData?.error || `Server error (${res.status})`;
+    }
+  } catch (netErr: any) {
+    apiErrorMessage = netErr?.message || 'Network unavailable';
+  }
+
+  if (!persistedInquiry) {
+    try {
+      const { isSupabaseClientConfigured } = await loadSupabaseCore();
+      if (!isSupabaseClientConfigured()) {
+        const [{ doc, setDoc }, { db }] = await Promise.all([
+          loadFirestore(),
+          loadFirebaseCore(),
+        ]);
+        await setDoc(doc(db, 'inquiries', newInquiry.id), cleanFirestoreData(newInquiry));
+        persistedInquiry = newInquiry;
+      }
+    } catch (fsErr: any) {
+      throw new Error(
+        fsErr?.message ||
+          apiErrorMessage ||
+          'Unable to save your booking request to our database right now.'
+      );
+    }
+  }
+
+  if (!persistedInquiry) {
+    throw new Error(
+      apiErrorMessage || 'Unable to confirm booking delivery. Please try again or message us via WhatsApp.'
+    );
+  }
+
+  try {
+    const current = getInquiries().filter((i) => i.id !== persistedInquiry!.id);
+    current.unshift(persistedInquiry);
     localStorage.setItem(INQUIRIES_KEY, JSON.stringify(current));
   } catch {}
 
-  fetch('/api/inquiries/submit', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(newInquiry),
-  }).catch(() => {});
+  return persistedInquiry;
+}
 
-  loadSupabaseCore()
-    .then(({ isSupabaseClientConfigured }) => {
-      if (isSupabaseClientConfigured()) return;
-      const payload = cleanFirestoreData(newInquiry);
-      Promise.all([loadFirestore(), loadFirebaseCore()])
-        .then(([{ doc, setDoc }, { db }]) => setDoc(doc(db, 'inquiries', newInquiry.id), payload))
-        .catch((err) => {
-          console.warn('[Firestore] Error saving inquiry to Firestore:', err);
-        });
-    })
-    .catch(() => {});
+export function saveInquiry(inquiry: Omit<Inquiry, 'id' | 'createdAt' | 'status'>): Inquiry {
+  const optimistic: Inquiry = {
+    ...inquiry,
+    id: 'inq_' + Math.random().toString(36).slice(2, 11),
+    createdAt: new Date().toISOString(),
+    status: 'New',
+  };
+  submitInquiryToDatabase(inquiry).catch((err) => {
+    console.warn('[Inquiries] Background submit notice:', err?.message || err);
+  });
+  return optimistic;
+}
 
-  return newInquiry;
+export async function saveInquiryDetails(
+  inquiryId: string,
+  updates: Partial<Inquiry>
+): Promise<Inquiry[]> {
+  const payload = cleanFirestoreData({
+    ...updates,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const { isSupabaseClientConfigured } = await loadSupabaseCore();
+  const useSupabase = isSupabaseClientConfigured();
+  const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
+
+  if (!useSupabase && auth.currentUser) {
+    try {
+      const { doc, updateDoc } = await loadFirestore();
+      await updateDoc(doc(db, 'inquiries', inquiryId), payload);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `inquiries/${inquiryId}`);
+      throw err;
+    }
+  } else {
+    const res = await fetchWithAdminAuth('/api/inquiries/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: inquiryId, updates: payload }),
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData?.error || `Failed to update vehicle inquiry (HTTP ${res.status}).`);
+    }
+  }
+
+  const updated = getInquiries().map((i) => (i.id === inquiryId ? { ...i, ...payload } : i));
+  try {
+    localStorage.setItem(INQUIRIES_KEY, JSON.stringify(updated));
+  } catch {}
+  return updated;
+}
+
+export async function deleteInquiryFromDatabase(inquiryId: string): Promise<Inquiry[]> {
+  const { isSupabaseClientConfigured } = await loadSupabaseCore();
+  const useSupabase = isSupabaseClientConfigured();
+  const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
+
+  if (!useSupabase && auth.currentUser) {
+    try {
+      const { doc, deleteDoc } = await loadFirestore();
+      await deleteDoc(doc(db, 'inquiries', inquiryId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `inquiries/${inquiryId}`);
+      throw err;
+    }
+  } else {
+    const res = await fetchWithAdminAuth(`/api/inquiries/${encodeURIComponent(inquiryId)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData?.error || `Failed to delete vehicle inquiry (HTTP ${res.status}).`);
+    }
+  }
+
+  const remaining = getInquiries().filter((i) => i.id !== inquiryId);
+  try {
+    localStorage.setItem(INQUIRIES_KEY, JSON.stringify(remaining));
+  } catch {}
+  return remaining;
 }
 
 export function updateInquiry(inquiryId: string, updates: Partial<Inquiry>): Inquiry[] {
   const current = getInquiries();
-  const updated = current.map(i => i.id === inquiryId ? { ...i, ...updates } : i);
+  const updated = current.map((i) => (i.id === inquiryId ? { ...i, ...updates } : i));
   try {
     localStorage.setItem(INQUIRIES_KEY, JSON.stringify(updated));
   } catch {}
 
-  const payload = cleanFirestoreData(updates);
-  if (Object.keys(payload).length > 0) {
-    loadSupabaseCore()
-      .then(async ({ isSupabaseClientConfigured }) => {
-        if (!isSupabaseClientConfigured()) {
-          const { auth, db } = await loadFirebaseCore();
-          if (auth.currentUser) {
-            const { doc, updateDoc } = await loadFirestore();
-            await updateDoc(doc(db, 'inquiries', inquiryId), payload);
-            return;
-          }
-        }
-        const { getActiveAdminBearerToken } = await loadAdminAuth();
-        const token = await getActiveAdminBearerToken();
-        if (token) {
-          await fetch('/api/inquiries/update', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({ id: inquiryId, updates: payload }),
-          });
-        }
-      })
-      .catch((err) => {
-        console.warn('[Inquiries] Error updating inquiry:', err);
-      });
+  if (Object.keys(cleanFirestoreData(updates)).length > 0) {
+    saveInquiryDetails(inquiryId, updates).catch((err) => {
+      console.warn('[Inquiries] Error updating inquiry:', err);
+    });
   }
 
   return updated;
@@ -3713,6 +3817,9 @@ export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
   whatsAppNumber: '2348180823197',
   email: 'toborcars2026@gmail.com',
   address: 'Lagos, Nigeria (Serving Clients Nationwide)',
+  businessHours: 'Mon – Sat · 8:30 AM – 6:30 PM WAT',
+  secondaryLocations: 'Abuja • Port Harcourt • Benin • Nationwide Delivery',
+  warrantyNote: 'Pre-purchase diagnostic & paperwork verification included on every sourced vehicle.',
   instagramUrl: 'https://instagram.com/jiteautodeals',
   tikTokUrl: 'https://tiktok.com/@jiteautodeals',
   facebookUrl: 'https://facebook.com/jiteautodeals',
@@ -3753,7 +3860,7 @@ export async function fetchBusinessSettings(): Promise<BusinessSettings> {
   }
 
   try {
-    const [{ doc, getDoc, setDoc }, { db }] = await Promise.all([
+    const [{ doc, getDoc, setDoc }, { auth, db }] = await Promise.all([
       loadFirestore(),
       loadFirebaseCore(),
     ]);
@@ -3765,14 +3872,27 @@ export async function fetchBusinessSettings(): Promise<BusinessSettings> {
         localStorage.setItem(SETTINGS_KEY, JSON.stringify(data));
       } catch {}
       return data;
-    } else {
+    } else if (auth.currentUser) {
       await setDoc(docRef, DEFAULT_BUSINESS_SETTINGS);
       return DEFAULT_BUSINESS_SETTINGS;
     }
   } catch (error) {
+    try {
+      const res = await fetch('/api/business-settings', { cache: 'no-store' });
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.settings && typeof json.settings === 'object') {
+          const merged = { ...DEFAULT_BUSINESS_SETTINGS, ...json.settings } as BusinessSettings;
+          try {
+            localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+          } catch {}
+          return merged;
+        }
+      }
+    } catch {}
     console.warn('[Firestore] Error fetching business settings:', error);
-    return getBusinessSettings();
   }
+  return getBusinessSettings();
 }
 
 export function subscribeToBusinessSettings(onUpdate: (settings: BusinessSettings) => void): () => void {
@@ -3816,7 +3936,7 @@ export function subscribeToBusinessSettings(onUpdate: (settings: BusinessSetting
         return;
       }
 
-      const [{ doc, onSnapshot, setDoc }, { db }] = await Promise.all([
+      const [{ doc, onSnapshot, setDoc }, { auth, db }] = await Promise.all([
         loadFirestore(),
         loadFirebaseCore(),
       ]);
@@ -3832,13 +3952,19 @@ export function subscribeToBusinessSettings(onUpdate: (settings: BusinessSetting
             } catch {}
             onUpdate(data);
           } else {
-            setDoc(docRef, DEFAULT_BUSINESS_SETTINGS).catch(() => {});
+            if (auth.currentUser) {
+              setDoc(docRef, DEFAULT_BUSINESS_SETTINGS).catch(() => {});
+            }
             onUpdate(DEFAULT_BUSINESS_SETTINGS);
           }
         },
         (error) => {
           console.warn('[Firestore] Settings sync notice:', error?.message || error);
-          onUpdate(getBusinessSettings());
+          fetchBusinessSettings().then((data) => {
+            if (!cancelled) onUpdate(data);
+          }).catch(() => {
+            if (!cancelled) onUpdate(getBusinessSettings());
+          });
         }
       );
     })
@@ -3860,14 +3986,8 @@ export async function saveBusinessSettingsToFirestore(settings: Partial<Business
     updatedAt: new Date().toISOString(),
   };
 
-  try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(updated));
-  } catch {}
-
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const useSupabase = isSupabaseClientConfigured();
-  const { getActiveAdminBearerToken } = await loadAdminAuth();
-  const bearerToken = await getActiveAdminBearerToken();
 
   if (!useSupabase) {
     const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
@@ -3877,16 +3997,9 @@ export async function saveBusinessSettingsToFirestore(settings: Partial<Business
         const docRef = doc(db, 'settings', 'business');
         const payload = cleanFirestoreData(updated);
         await setDoc(docRef, payload, { merge: true });
-        if (bearerToken) {
-          fetch('/api/business-settings', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${bearerToken}`,
-            },
-            body: JSON.stringify(updated),
-          }).catch(() => {});
-        }
+        try {
+          localStorage.setItem(SETTINGS_KEY, JSON.stringify(updated));
+        } catch {}
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, 'settings/business');
         throw error;
@@ -3895,16 +4008,14 @@ export async function saveBusinessSettingsToFirestore(settings: Partial<Business
     }
   }
 
-  if (!bearerToken) {
+  const authHeaders = await getAdminAuthHeaders();
+  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
     throw new Error('Administrator session expired. Please sign in again.');
   }
 
-  const res = await fetch('/api/business-settings', {
+  const res = await fetchWithAdminAuth('/api/business-settings', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${bearerToken}`,
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(updated),
   });
   if (!res.ok) {
@@ -3912,7 +4023,487 @@ export async function saveBusinessSettingsToFirestore(settings: Partial<Business
     throw new Error(errData?.error || `Failed to save business settings (HTTP ${res.status}).`);
   }
 
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(updated));
+  } catch {}
   return updated;
+}
+
+// ============================================================================
+// CENTRAL WEBSITE CONTENT & CMS SETTINGS FIRESTORE INTEGRATION
+// ============================================================================
+
+export const DEFAULT_WEBSITE_CONTENT: WebsiteContent = {
+  promoBanner: {
+    enabled: false,
+    badge: 'Featured Offer',
+    headline: 'Verified Pre-Purchase Vehicle Inspections Nationwide',
+    message: 'Full computer diagnostics, customs duty checks, and honest price negotiation before you pay.',
+    ctaLabel: 'Explore Cars',
+    ctaAction: 'browse',
+    ctaUrl: '',
+    bannerImageUrl: '',
+  },
+  hero: {
+    eyebrow: 'Verified Automotive Consultancy · Nigeria',
+    headline: 'Your Trusted Vehicle',
+    highlightWord: 'Consultant.',
+    subheadline:
+      'Skip the hidden accident cars, inflated dealer markups, and endless guesswork. Tell us your target budget, and let us inspect, verify, and help you acquire the right car cleanly.',
+    primaryCtaText: 'Find a Car For Me',
+    secondaryCtaText: 'Talk to Tobor',
+    browseCtaText: 'Explore Live Inventory',
+    heroImageUrl: '',
+    trustPoint1: 'Direct Dealer & Verified Sourcing',
+    trustPoint2: 'Full Mechanical & Customs Inspection',
+    trustPoint3: 'Zero Pressure, Honest Advisory',
+  },
+  sections: {
+    problemEyebrow: 'Why Car Buying Feels Exhausting',
+    problemHeadline: 'Buying a Car Should Not Feel Like a Gamble.',
+    problemDescription:
+      'From doctored odometers to forged customs papers and concealed flood damage, one careless purchase costs millions in repairs.',
+    solutionEyebrow: 'The Jite Auto Deals Standard',
+    solutionHeadline: 'Independent Advisory Before Naira Leaves Your Account.',
+    solutionDescription:
+      'We act strictly on your side — inspecting mechanically, confirming clean title paperwork, and benchmarking fair market pricing before recommending any vehicle.',
+    threePathsEyebrow: 'How Can We Help You Today?',
+    threePathsHeadline: 'Three Clear Paths to Your Next Vehicle',
+    threePathsSubheadline:
+      'Whether browsing our live inspected catalog, requesting bespoke sourcing, or verifying a listing you spotted elsewhere.',
+    featuredEyebrow: 'Curated & Inspected Listings',
+    featuredHeadline: 'Featured Vehicles Ready for Acquisition',
+    featuredSubheadline:
+      'Each vehicle below undergoes multi-point mechanical verification and paperwork vetting.',
+    featuredEmptyTitle: 'Fresh Verified Inventory Loading Soon',
+    featuredEmptyMessage:
+      'Every listed vehicle undergoes strict physical inspection before going live. Tell us your preferred car and budget for bespoke sourcing.',
+    whyChooseEyebrow: 'Why Clients Trust Us',
+    whyChooseHeadline: 'Engineered for Buyers Who Value Peace of Mind',
+    whyChooseItems: [
+      {
+        title: 'Multi-Point Mechanical & Scanner Audit',
+        description:
+          'OBD-II deep diagnostics, compression checks, transmission load tests, and AC inspection before approval.',
+        badge: 'Inspection',
+      },
+      {
+        title: 'Verified Customs & Title Documentation',
+        description:
+          'Authentic customs duty verification, chassis matching, and clean ownership chain on every unit.',
+        badge: 'Documentation',
+      },
+      {
+        title: 'Transparent Pricing Without Games',
+        description:
+          'Honest market valuation and direct negotiation guidance so you never overpay for cosmetic polish.',
+        badge: 'Transparency',
+      },
+      {
+        title: 'Nationwide Logistics & Support',
+        description:
+          'Inspections and secure handover coordinated seamlessly across Lagos, Abuja, Port Harcourt, and nationwide.',
+        badge: 'Nationwide',
+      },
+    ],
+    howItWorksEyebrow: 'Our Process',
+    howItWorksHeadline: 'From Consultation to Keys in 5 Disciplined Steps',
+    howItWorksSubheadline:
+      'Every acquisition follows a transparent, client-first verification protocol.',
+    aboutEyebrow: 'Meet Your Consultant',
+    aboutHeadline: 'Built on Straight Answers and Real Mechanical Proof.',
+    aboutStory:
+      'After seeing too many everyday buyers burn hard-earned capital on concealed accident cars and dubious customs papers, Tobor Jite founded Jite Auto Deals to put real transparency, patience, and mechanical truth first.',
+    aboutCtaText: 'Read Our Story',
+  },
+  services: {
+    steps: [
+      {
+        stepNumber: '01',
+        title: 'Share Your Budget & Preferences',
+        description:
+          'Tell us your preferred make, model, budget ceiling, and primary usage via our online form or WhatsApp.',
+        highlight: '15-Min Discovery',
+      },
+      {
+        stepNumber: '02',
+        title: 'Curated Sourcing & Shortlisting',
+        description:
+          'We filter trusted dealer stock and verified private sellers to present only sound candidates within budget.',
+        highlight: 'Clean Market Search',
+      },
+      {
+        stepNumber: '03',
+        title: 'Physical & Diagnostic Inspection',
+        description:
+          'Independent computer scan, engine & gearbox health audit, paint depth evaluation, and road test.',
+        highlight: 'Full Inspection Report',
+      },
+      {
+        stepNumber: '04',
+        title: 'Fair Price Negotiation & Documentation',
+        description:
+          'We verify customs papers/registration and negotiate fair market value before any commitment.',
+        highlight: 'Verified Title',
+      },
+      {
+        stepNumber: '05',
+        title: 'Seamless Handover & Servicing Guidance',
+        description:
+          'Complete collection or interstate delivery coordination plus day-one preventative maintenance advice.',
+        highlight: 'Confidence Delivered',
+      },
+    ],
+    paymentOptions: [
+      {
+        title: 'Outright Cash Acquisition',
+        description:
+          'Fastest clearance and strongest negotiating leverage for clean Foreign Used (Tokunbo) and inspected Nigerian Used cars.',
+        badge: 'Preferred Rate',
+      },
+      {
+        title: 'Structured Payment & Advisory Support',
+        description:
+          'Need structured partner payment guidance or staged acquisition planning? Speak with our desk for eligible vehicles.',
+        badge: 'Flexible Guidance',
+      },
+    ],
+  },
+  faqs: [
+    {
+      id: 'faq-inspection-before-payment',
+      question: 'Can I request an independent inspection before paying for a vehicle?',
+      answer:
+        'Yes. Physical inspection, diagnostic computer scanning, and documentation verification are always conducted prior to finalizing acquisition funds.',
+      isPublished: true,
+    },
+    {
+      id: 'faq-found-car-elsewhere',
+      question: 'I saw a car on Jiji, Instagram, or another lot — can Jite Auto Deals verify it for me?',
+      answer:
+        'Absolutely. Use our "Source A Car" request form with the listing link or screenshot, and we will verify condition, paperwork, and true market worth.',
+      isPublished: true,
+    },
+    {
+      id: 'faq-nationwide-delivery',
+      question: 'Do you assist buyers outside Lagos or Abuja?',
+      answer:
+        'Yes. We regularly inspect, acquire, and coordinate insured nationwide transit to Abuja, Port Harcourt, Benin, Ibadan, Enugu, and across Nigeria.',
+      isPublished: true,
+    },
+    {
+      id: 'faq-tokunbo-customs',
+      question: 'How do you confirm genuine customs papers on Foreign Used (Tokunbo) vehicles?',
+      answer:
+        'Every imported unit undergoes chassis VIN verification against entry customs paperwork and physical stamp checks prior to customer commitment.',
+      isPublished: true,
+    },
+  ],
+  about: {
+    heroHeadline: 'Honest Automotive Guidance Without Dealer Tricks.',
+    heroSubheadline:
+      'Jite Auto Deals was founded to replace automotive guesswork with verified inspection reports, transparent valuation, and lifelong client trust.',
+    founderName: 'Tobor Jite',
+    founderTitle: 'Founder & Lead Automotive Consultant',
+    founderPhotoUrl: '',
+    founderQuote:
+      'My job is not simply to sell you any car on a lot — my job is to make sure the car you drive away in protects your capital and serves your family reliably.',
+    storyParagraphs: [
+      'Buying a reliable vehicle in Nigeria shouldn’t require luck or insider favors. Too often, buyers face rolled-back odometers, painted-over accident damage, and hurried sales pitches.',
+      'Jite Auto Deals bridges that trust gap with disciplined pre-purchase inspections, direct wholesale and trusted dealership access, and straightforward human consultation from first call to key handover.',
+    ],
+    missionStatement:
+      'To empower every Nigerian car buyer with honest mechanical proof, clean documentation verification, and dependable vehicles tailored to their budget.',
+    values: [
+      {
+        title: 'Uncompromising Transparency',
+        description: 'We disclose every real finding from diagnostics and paint checks openly — good or bad.',
+      },
+      {
+        title: 'Capital Protection First',
+        description: 'Walking away from a questionable car is always better than rushing into costly repairs.',
+      },
+      {
+        title: 'Direct Accountability',
+        description: 'You work directly with experienced human consultants — zero call-centre scripts or disappearing middlemen.',
+      },
+    ],
+  },
+  headerFooter: {
+    navBrowseLabel: 'Browse Cars',
+    navFindCarLabel: 'Find My Car',
+    navSourceCarLabel: 'Source A Car',
+    navHowItWorksLabel: 'How It Works',
+    navAboutLabel: 'About',
+    headerPrimaryCta: 'Find My Car',
+    footerBrandSummary:
+      'Trusted automotive sourcing, independent inspection, and vehicle acquisition consultancy serving buyers across Nigeria.',
+    footerCtaHeadline: 'Ready to Find Your Next Verified Vehicle?',
+    footerCtaSubtext:
+      'Tell us your preferred make and realistic budget — get clear, honest recommendations within hours.',
+  },
+  seo: {
+    siteTitle: 'Jite Auto Deals — Your Trusted Vehicle Consultant in Nigeria',
+    homeMetaDescription:
+      'Browse inspected Tokunbo & Nigerian used cars, request bespoke vehicle sourcing, and book verified pre-purchase car inspections across Nigeria.',
+    defaultOgImageUrl: '',
+  },
+  updatedAt: new Date().toISOString(),
+};
+
+export function mergeWebsiteContent(partial?: Partial<WebsiteContent> | null): WebsiteContent {
+  if (!partial || typeof partial !== 'object') return DEFAULT_WEBSITE_CONTENT;
+  return {
+    promoBanner: {
+      ...DEFAULT_WEBSITE_CONTENT.promoBanner,
+      ...(partial.promoBanner || {}),
+    },
+    hero: {
+      ...DEFAULT_WEBSITE_CONTENT.hero,
+      ...(partial.hero || {}),
+    },
+    sections: {
+      ...DEFAULT_WEBSITE_CONTENT.sections,
+      ...(partial.sections || {}),
+      whyChooseItems:
+        Array.isArray(partial.sections?.whyChooseItems) && partial.sections.whyChooseItems.length > 0
+          ? partial.sections.whyChooseItems
+          : DEFAULT_WEBSITE_CONTENT.sections.whyChooseItems,
+    },
+    services: {
+      steps:
+        Array.isArray(partial.services?.steps) && partial.services.steps.length > 0
+          ? partial.services.steps
+          : DEFAULT_WEBSITE_CONTENT.services.steps,
+      paymentOptions:
+        Array.isArray(partial.services?.paymentOptions) && partial.services.paymentOptions.length > 0
+          ? partial.services.paymentOptions
+          : DEFAULT_WEBSITE_CONTENT.services.paymentOptions,
+    },
+    faqs: Array.isArray(partial.faqs) ? partial.faqs : DEFAULT_WEBSITE_CONTENT.faqs,
+    about: {
+      ...DEFAULT_WEBSITE_CONTENT.about,
+      ...(partial.about || {}),
+      storyParagraphs:
+        Array.isArray(partial.about?.storyParagraphs) && partial.about.storyParagraphs.length > 0
+          ? partial.about.storyParagraphs
+          : DEFAULT_WEBSITE_CONTENT.about.storyParagraphs,
+      values:
+        Array.isArray(partial.about?.values) && partial.about.values.length > 0
+          ? partial.about.values
+          : DEFAULT_WEBSITE_CONTENT.about.values,
+    },
+    headerFooter: {
+      ...DEFAULT_WEBSITE_CONTENT.headerFooter,
+      ...(partial.headerFooter || {}),
+    },
+    seo: {
+      ...DEFAULT_WEBSITE_CONTENT.seo,
+      ...(partial.seo || {}),
+    },
+    updatedAt: partial.updatedAt || new Date().toISOString(),
+  };
+}
+
+export function getWebsiteContent(): WebsiteContent {
+  try {
+    const raw = localStorage.getItem(WEBSITE_CONTENT_KEY);
+    if (raw) {
+      return mergeWebsiteContent(JSON.parse(raw));
+    }
+  } catch {}
+  return DEFAULT_WEBSITE_CONTENT;
+}
+
+export async function fetchWebsiteContent(): Promise<WebsiteContent> {
+  try {
+    const { isSupabaseClientConfigured } = await loadSupabaseCore();
+    if (!isSupabaseClientConfigured()) {
+      const [{ doc, getDoc, setDoc }, { auth, db }] = await Promise.all([
+        loadFirestore(),
+        loadFirebaseCore(),
+      ]);
+      const docRef = doc(db, 'settings', 'website_content');
+      const docSnap = await getDoc(docRef);
+      if (docSnap.exists()) {
+        const merged = mergeWebsiteContent(docSnap.data() as Partial<WebsiteContent>);
+        try {
+          localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(merged));
+        } catch {}
+        return merged;
+      } else if (auth.currentUser) {
+        await setDoc(docRef, cleanFirestoreData(DEFAULT_WEBSITE_CONTENT));
+        return DEFAULT_WEBSITE_CONTENT;
+      }
+    }
+  } catch {}
+
+  try {
+    const res = await fetch('/api/website-content', { cache: 'no-store' });
+    if (res.ok) {
+      const json = await res.json();
+      if (json?.content && typeof json.content === 'object') {
+        const merged = mergeWebsiteContent(json.content);
+        try {
+          localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(merged));
+        } catch {}
+        return merged;
+      }
+    }
+  } catch {}
+
+  return getWebsiteContent();
+}
+
+export function subscribeToWebsiteContent(onUpdate: (content: WebsiteContent) => void): () => void {
+  let cancelled = false;
+  let innerUnsubscribe: (() => void) | null = null;
+
+  loadSupabaseCore()
+    .then(async ({ isSupabaseClientConfigured }) => {
+      if (cancelled) return;
+      if (isSupabaseClientConfigured()) {
+        fetchWebsiteContent()
+          .then((data) => {
+            if (!cancelled) onUpdate(data);
+          })
+          .catch(() => {
+            if (!cancelled) onUpdate(getWebsiteContent());
+          });
+        return;
+      }
+
+      const [{ doc, onSnapshot, setDoc }, { auth, db }] = await Promise.all([
+        loadFirestore(),
+        loadFirebaseCore(),
+      ]);
+      if (cancelled) return;
+      const docRef = doc(db, 'settings', 'website_content');
+      innerUnsubscribe = onSnapshot(
+        docRef,
+        (docSnap) => {
+          if (docSnap.exists()) {
+            const merged = mergeWebsiteContent(docSnap.data() as Partial<WebsiteContent>);
+            try {
+              localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(merged));
+            } catch {}
+            onUpdate(merged);
+          } else {
+            if (auth.currentUser) {
+              setDoc(docRef, cleanFirestoreData(DEFAULT_WEBSITE_CONTENT)).catch(() => {});
+            }
+            onUpdate(DEFAULT_WEBSITE_CONTENT);
+          }
+        },
+        () => {
+          fetchWebsiteContent()
+            .then((data) => {
+              if (!cancelled) onUpdate(data);
+            })
+            .catch(() => {
+              if (!cancelled) onUpdate(getWebsiteContent());
+            });
+        }
+      );
+    })
+    .catch(() => {
+      if (!cancelled) onUpdate(getWebsiteContent());
+    });
+
+  return () => {
+    cancelled = true;
+    innerUnsubscribe?.();
+  };
+}
+
+export async function saveWebsiteContentToFirestore(
+  content: Partial<WebsiteContent>
+): Promise<WebsiteContent> {
+  const merged = mergeWebsiteContent({
+    ...getWebsiteContent(),
+    ...content,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const { isSupabaseClientConfigured } = await loadSupabaseCore();
+  const useSupabase = isSupabaseClientConfigured();
+
+  if (!useSupabase) {
+    const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
+    if (auth.currentUser) {
+      try {
+        const { doc, setDoc } = await loadFirestore();
+        const docRef = doc(db, 'settings', 'website_content');
+        await setDoc(docRef, cleanFirestoreData(merged), { merge: true });
+        try {
+          localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(merged));
+        } catch {}
+        return merged;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, 'settings/website_content');
+        throw error;
+      }
+    }
+  }
+
+  const authHeaders = await getAdminAuthHeaders();
+  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
+    throw new Error('Administrator session expired. Please sign in again.');
+  }
+
+  const res = await fetchWithAdminAuth('/api/website-content', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(merged),
+  });
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(errData?.error || `Failed to save website content (HTTP ${res.status}).`);
+  }
+
+  const resJson = await res.json().catch(() => ({}));
+  const confirmed = mergeWebsiteContent(resJson?.content || merged);
+  try {
+    localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(confirmed));
+  } catch {}
+  return confirmed;
+}
+
+// ============================================================================
+// DATABASE FULL BACKUP EXPORT & RESTORE
+// ============================================================================
+
+export async function exportDatabaseBackup(): Promise<Record<string, any>> {
+  const authHeaders = await getAdminAuthHeaders();
+  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
+    throw new Error('Administrator session expired. Please sign in again.');
+  }
+  const res = await fetchWithAdminAuth('/api/backup', { method: 'GET', cache: 'no-store' });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.error || `Failed to export database backup (HTTP ${res.status}).`);
+  }
+  return json;
+}
+
+export async function restoreDatabaseBackup(backupData: Record<string, any>): Promise<{
+  success: boolean;
+  restored: Record<string, number>;
+}> {
+  const authHeaders = await getAdminAuthHeaders();
+  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
+    throw new Error('Administrator session expired. Please sign in again.');
+  }
+  const res = await fetchWithAdminAuth('/api/backup/restore', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(backupData),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.error || `Failed to restore database backup (HTTP ${res.status}).`);
+  }
+  return json;
 }
 
 // ============================================================================
@@ -4104,14 +4695,8 @@ export async function saveEditorialPostsToFirestore(posts: EditorialPost[]): Pro
     })
   ) as EditorialPost[];
 
-  try {
-    localStorage.setItem(EDITORIAL_KEY, JSON.stringify(sanitized));
-  } catch {}
-
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const useSupabase = isSupabaseClientConfigured();
-  const { getActiveAdminBearerToken } = await loadAdminAuth();
-  const bearerToken = await getActiveAdminBearerToken();
 
   if (!useSupabase) {
     const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
@@ -4127,34 +4712,25 @@ export async function saveEditorialPostsToFirestore(posts: EditorialPost[]): Pro
           },
           { merge: true }
         );
-        if (bearerToken) {
-          fetch('/api/editorial-posts', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${bearerToken}`,
-            },
-            body: JSON.stringify({ posts: sanitized }),
-          }).catch(() => {});
-        }
+        try {
+          localStorage.setItem(EDITORIAL_KEY, JSON.stringify(sanitized));
+        } catch {}
+        return sanitized;
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, 'settings/editorial');
         throw error;
       }
-      return sanitized;
     }
   }
 
-  if (!bearerToken) {
+  const authHeaders = await getAdminAuthHeaders();
+  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
     throw new Error('Administrator session expired. Please sign in again.');
   }
 
-  const res = await fetch('/api/editorial-posts', {
+  const res = await fetchWithAdminAuth('/api/editorial-posts', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${bearerToken}`,
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ posts: sanitized }),
   });
   if (!res.ok) {
@@ -4162,6 +4738,9 @@ export async function saveEditorialPostsToFirestore(posts: EditorialPost[]): Pro
     throw new Error(errData?.error || `Failed to save editorial posts (HTTP ${res.status}).`);
   }
 
+  try {
+    localStorage.setItem(EDITORIAL_KEY, JSON.stringify(sanitized));
+  } catch {}
   return sanitized;
 }
 
@@ -4183,37 +4762,28 @@ async function mirrorVehicleQuickPatch(
     ...updates,
     updatedAt: new Date().toISOString(),
   });
-  const next = currentVehicles.map((v) => (v.id === vehicleId ? merged : v));
-  activeVehiclesCache = next;
-  try {
-    localStorage.setItem(VEHICLES_KEY, JSON.stringify(next));
-  } catch {}
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(new CustomEvent('vehiclesUpdated', { detail: next }));
-  }
 
-  const { getActiveAdminBearerToken } = await loadAdminAuth();
-  const bearerToken = await getActiveAdminBearerToken();
-  if (!bearerToken) {
+  const authHeaders = await getAdminAuthHeaders();
+  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
     if (requireBackendSuccess) {
       throw new Error('Administrator session expired. Please sign in again.');
     }
     return;
   }
 
-  const res = await fetch('/api/vehicles/upsert', {
+  const res = await fetchWithAdminAuth('/api/vehicles/upsert', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${bearerToken}`,
-    },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(merged),
   });
 
-  if (!res.ok && requireBackendSuccess) {
+  if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
     throw new Error(errData?.error || `Failed to persist vehicle change (HTTP ${res.status}).`);
   }
+
+  const next = currentVehicles.map((v) => (v.id === vehicleId ? merged : v));
+  syncVehiclesCache(next, true);
 }
 
 export async function saveVehicleStatus(vehicleId: string, status: VehicleStatus): Promise<void> {
@@ -4223,14 +4793,17 @@ export async function saveVehicleStatus(vehicleId: string, status: VehicleStatus
     await mirrorVehicleQuickPatch(vehicleId, { status }, true);
     return;
   }
-  await mirrorVehicleQuickPatch(vehicleId, { status }, false).catch(() => {});
   try {
     const { doc, updateDoc } = await loadFirestore();
     const docRef = doc(db, 'vehicles', vehicleId);
     await updateDoc(docRef, {
       status,
-      updatedAt: new Date().toISOString()
+      updatedAt: new Date().toISOString(),
     });
+    const next = getVehicles().map((v) =>
+      v.id === vehicleId ? { ...v, status, updatedAt: new Date().toISOString() } : v
+    );
+    syncVehiclesCache(next, true);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `vehicles/${vehicleId}`);
     throw err;
@@ -4245,14 +4818,17 @@ export async function saveVehiclePrice(vehicleId: string, newPrice: number): Pro
     await mirrorVehicleQuickPatch(vehicleId, { price }, true);
     return;
   }
-  await mirrorVehicleQuickPatch(vehicleId, { price }, false).catch(() => {});
   try {
     const { doc, updateDoc } = await loadFirestore();
     const docRef = doc(db, 'vehicles', vehicleId);
     await updateDoc(docRef, {
       price,
-      updatedAt: new Date().toISOString()
+      updatedAt: new Date().toISOString(),
     });
+    const next = getVehicles().map((v) =>
+      v.id === vehicleId ? { ...v, price, updatedAt: new Date().toISOString() } : v
+    );
+    syncVehiclesCache(next, true);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `vehicles/${vehicleId}`);
     throw err;
@@ -4266,21 +4842,28 @@ export async function saveVehicleFeatured(vehicleId: string, isFeatured: boolean
     await mirrorVehicleQuickPatch(vehicleId, { isFeatured }, true);
     return;
   }
-  await mirrorVehicleQuickPatch(vehicleId, { isFeatured }, false).catch(() => {});
   try {
     const { doc, updateDoc } = await loadFirestore();
     const docRef = doc(db, 'vehicles', vehicleId);
     await updateDoc(docRef, {
       isFeatured,
-      updatedAt: new Date().toISOString()
+      updatedAt: new Date().toISOString(),
     });
+    const next = getVehicles().map((v) =>
+      v.id === vehicleId ? { ...v, isFeatured, updatedAt: new Date().toISOString() } : v
+    );
+    syncVehiclesCache(next, true);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `vehicles/${vehicleId}`);
     throw err;
   }
 }
 
-export async function saveVehicleSlideshow(vehicleId: string, inSlideshow: boolean, slideshowOrder?: number): Promise<void> {
+export async function saveVehicleSlideshow(
+  vehicleId: string,
+  inSlideshow: boolean,
+  slideshowOrder?: number
+): Promise<void> {
   const patch = typeof slideshowOrder === 'number' ? { inSlideshow, slideshowOrder } : { inSlideshow };
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
@@ -4288,18 +4871,21 @@ export async function saveVehicleSlideshow(vehicleId: string, inSlideshow: boole
     await mirrorVehicleQuickPatch(vehicleId, patch, true);
     return;
   }
-  await mirrorVehicleQuickPatch(vehicleId, patch, false).catch(() => {});
   try {
     const { doc, updateDoc } = await loadFirestore();
     const docRef = doc(db, 'vehicles', vehicleId);
     const updates: any = {
       inSlideshow,
-      updatedAt: new Date().toISOString()
+      updatedAt: new Date().toISOString(),
     };
     if (typeof slideshowOrder === 'number') {
       updates.slideshowOrder = slideshowOrder;
     }
     await updateDoc(docRef, updates);
+    const next = getVehicles().map((v) =>
+      v.id === vehicleId ? { ...v, ...patch, updatedAt: updates.updatedAt } : v
+    );
+    syncVehiclesCache(next, true);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `vehicles/${vehicleId}`);
     throw err;
@@ -4307,97 +4893,11 @@ export async function saveVehicleSlideshow(vehicleId: string, inSlideshow: boole
 }
 
 export async function saveLeadStatus(leadId: string, status: LeadStatus): Promise<void> {
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabase = isSupabaseClientConfigured();
-  const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
-  const { getActiveAdminBearerToken } = await loadAdminAuth();
-  const bearerToken = await getActiveAdminBearerToken();
-
-  if (useSupabase || !auth.currentUser) {
-    if (!bearerToken) return;
-    const res = await fetch('/api/leads/status', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${bearerToken}`,
-      },
-      body: JSON.stringify({ id: leadId, status }),
-    });
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData?.error || 'Failed to update lead status.');
-    }
-    return;
-  }
-
-  if (bearerToken) {
-    fetch('/api/leads/status', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${bearerToken}`,
-      },
-      body: JSON.stringify({ id: leadId, status }),
-    }).catch(() => {});
-  }
-  try {
-    const { doc, updateDoc } = await loadFirestore();
-    const docRef = doc(db, 'leads', leadId);
-    await updateDoc(docRef, {
-      status,
-      updatedAt: new Date().toISOString()
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `leads/${leadId}`);
-    throw err;
-  }
+  await saveLeadDetails(leadId, { status });
 }
 
 export async function saveInquiryStatus(inquiryId: string, status: LeadStatus): Promise<void> {
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabase = isSupabaseClientConfigured();
-  const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
-  const { getActiveAdminBearerToken } = await loadAdminAuth();
-  const bearerToken = await getActiveAdminBearerToken();
-
-  if (useSupabase || !auth.currentUser) {
-    if (!bearerToken) return;
-    const res = await fetch('/api/inquiries/status', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${bearerToken}`,
-      },
-      body: JSON.stringify({ id: inquiryId, status }),
-    });
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      throw new Error(errData?.error || 'Failed to update inquiry status.');
-    }
-    return;
-  }
-
-  if (bearerToken) {
-    fetch('/api/inquiries/status', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${bearerToken}`,
-      },
-      body: JSON.stringify({ id: inquiryId, status }),
-    }).catch(() => {});
-  }
-  try {
-    const { doc, updateDoc } = await loadFirestore();
-    const docRef = doc(db, 'inquiries', inquiryId);
-    await updateDoc(docRef, {
-      status,
-      updatedAt: new Date().toISOString()
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `inquiries/${inquiryId}`);
-    throw err;
-  }
+  await saveInquiryDetails(inquiryId, { status });
 }
 
 // ============================================================================

@@ -29,7 +29,6 @@ import {
   saveVehicleFeatured,
   saveVehicleSlideshow,
   deleteVehicleFromFirestore,
-  deleteVehicle,
   deleteVehicleSupabaseAssets,
   deleteVehicleCloudinaryAssets,
   getVehicleShareUrl,
@@ -247,7 +246,6 @@ export default function AdminInventoryTab({
         details: `Deleted listing "${car.year} ${car.make} ${car.model}" (${car.id}).${cleanupSummary}`,
       });
       setVehicles((prev) => prev.filter((v) => v.id !== car.id));
-      deleteVehicle(car.id);
       setConfirmDeleteCar(null);
       showFeedback(`Listing "${car.make} ${car.model}" deleted from database.${cleanupSummary}`);
     } catch (err: any) {

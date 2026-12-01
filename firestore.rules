@@ -194,6 +194,11 @@ service cloud.firestore {
       allow write: if isAdmin();
     }
 
+    match /settings/website_content {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
     // Private Administrative & Analytics Settings
     match /settings/analytics {
       allow read, write: if isAdmin();

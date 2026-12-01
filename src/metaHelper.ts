@@ -6,6 +6,13 @@ export interface ImageDimensionsInfo {
   type?: string;
 }
 
+export interface DynamicSeoOverrides {
+  siteTitle?: string;
+  homeMetaDescription?: string;
+  defaultOgImageUrl?: string;
+  businessName?: string;
+}
+
 export interface PageMetadata {
   title: string;
   description: string;
@@ -760,20 +767,26 @@ export function generateVehicleMetadata(
 export function generateTabMetadata(
   tab: string,
   _baseUrl = DEFAULT_BASE_URL,
-  _requestUrl?: string
+  _requestUrl?: string,
+  seoOverrides?: DynamicSeoOverrides
 ): PageMetadata {
   const cleanBase = DEFAULT_BASE_URL;
   const cleanTab = (tab || 'home').toLowerCase().replace(/^\/+/, '').replace(/\/+$/, '');
+  const brandSiteName = (seoOverrides?.businessName || DEFAULT_SITE_NAME).trim() || DEFAULT_SITE_NAME;
+  const customOgImage =
+    seoOverrides?.defaultOgImageUrl && /^https?:\/\//i.test(seoOverrides.defaultOgImageUrl.trim())
+      ? seoOverrides.defaultOgImageUrl.trim()
+      : DEFAULT_BRAND_IMAGE;
 
   const baseBrandImageFields = {
-    image: DEFAULT_BRAND_IMAGE,
-    imageSecureUrl: DEFAULT_BRAND_IMAGE,
+    image: customOgImage,
+    imageSecureUrl: customOgImage.startsWith('https://') ? customOgImage : DEFAULT_BRAND_IMAGE,
     imageType: DEFAULT_BRAND_IMAGE_TYPE,
     imageWidth: DEFAULT_BRAND_IMAGE_WIDTH,
     imageHeight: DEFAULT_BRAND_IMAGE_HEIGHT,
-    imageAlt: DEFAULT_BRAND_IMAGE_ALT,
-    twitterImage: DEFAULT_BRAND_IMAGE,
-    twitterImageAlt: DEFAULT_BRAND_IMAGE_ALT,
+    imageAlt: `${brandSiteName} — Trusted Vehicle Consultant`,
+    twitterImage: customOgImage,
+    twitterImageAlt: `${brandSiteName} — Trusted Vehicle Consultant`,
   };
 
   switch (cleanTab) {
@@ -913,8 +926,10 @@ export function generateTabMetadata(
 
     case 'home':
     default: {
-      const title = 'Jite Auto Deals | Trusted Vehicle Consultant';
+      const title =
+        (seoOverrides?.siteTitle || '').trim() || `${brandSiteName} | Trusted Vehicle Consultant`;
       const description =
+        (seoOverrides?.homeMetaDescription || '').trim() ||
         'Buying a car in Nigeria shouldn’t feel like a gamble. Avoid untrusted sellers, hidden faults and costly mistakes. Jite Auto Deals helps you find, source and choose the right vehicle with greater confidence.';
       const canonicalUrl = `${cleanBase}/`;
       return {
@@ -923,7 +938,7 @@ export function generateTabMetadata(
         ...baseBrandImageFields,
         url: canonicalUrl,
         type: 'website',
-        siteName: DEFAULT_SITE_NAME,
+        siteName: brandSiteName,
         locale: DEFAULT_LOCALE,
         twitterCard: 'summary_large_image',
         twitterTitle: title,
@@ -943,7 +958,8 @@ export function resolveRouteMetadata(
   urlOrPath: string,
   vehicles: Vehicle[],
   _customBaseUrl?: string,
-  imageDimensions?: ImageDimensionsInfo
+  imageDimensions?: ImageDimensionsInfo,
+  seoOverrides?: DynamicSeoOverrides
 ): PageMetadata {
   let parsedUrl: URL;
   try {
@@ -959,21 +975,21 @@ export function resolveRouteMetadata(
       return generateVehicleMetadata(matched, DEFAULT_BASE_URL, parsedUrl.toString(), imageDimensions);
     }
     // If vehicle cannot be resolved, do not generate misleading vehicle metadata
-    return generateTabMetadata('home', DEFAULT_BASE_URL);
+    return generateTabMetadata('home', DEFAULT_BASE_URL, parsedUrl.toString(), seoOverrides);
   }
 
   const searchParams = parsedUrl.searchParams;
   const tabQuery = searchParams.get('tab');
   if (tabQuery) {
-    return generateTabMetadata(tabQuery, DEFAULT_BASE_URL, parsedUrl.toString());
+    return generateTabMetadata(tabQuery, DEFAULT_BASE_URL, parsedUrl.toString(), seoOverrides);
   }
 
   const cleanPath = parsedUrl.pathname.replace(/^\/+/, '').replace(/\/+$/, '').toLowerCase();
   if (cleanPath) {
-    return generateTabMetadata(cleanPath, DEFAULT_BASE_URL, parsedUrl.toString());
+    return generateTabMetadata(cleanPath, DEFAULT_BASE_URL, parsedUrl.toString(), seoOverrides);
   }
 
-  return generateTabMetadata('home', DEFAULT_BASE_URL, parsedUrl.toString());
+  return generateTabMetadata('home', DEFAULT_BASE_URL, parsedUrl.toString(), seoOverrides);
 }
 
 // ============================================================================
@@ -1404,6 +1420,71 @@ export async function fetchSingleVehicleFromFirestoreRest(
   return findVehicleInList(combined, cleanId) || null;
 }
 
+let seoOverridesCache: DynamicSeoOverrides | null = null;
+let seoOverridesCacheTime = 0;
+
+async function fetchPublicSeoSettingsFromRest(): Promise<DynamicSeoOverrides> {
+  const now = Date.now();
+  if (seoOverridesCache && now - seoOverridesCacheTime < FIRESTORE_CACHE_TTL_MS) {
+    return seoOverridesCache;
+  }
+
+  const overrides: DynamicSeoOverrides = {};
+  const fetchDoc = async (docPath: string) => {
+    const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents/${docPath}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 2500);
+    try {
+      const res = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!res.ok) return null;
+      return await res.json();
+    } catch {
+      clearTimeout(timeout);
+      return null;
+    }
+  };
+
+  try {
+    const [bizDoc, contentDoc] = await Promise.all([
+      fetchDoc('settings/business'),
+      fetchDoc('settings/website_content'),
+    ]);
+    const bizName = bizDoc?.fields?.businessName?.stringValue;
+    if (typeof bizName === 'string' && bizName.trim()) {
+      overrides.businessName = bizName.trim();
+    }
+    const seoMap = contentDoc?.fields?.seo?.mapValue?.fields;
+    if (seoMap) {
+      if (typeof seoMap.siteTitle?.stringValue === 'string' && seoMap.siteTitle.stringValue.trim()) {
+        overrides.siteTitle = seoMap.siteTitle.stringValue.trim();
+      }
+      if (
+        typeof seoMap.homeMetaDescription?.stringValue === 'string' &&
+        seoMap.homeMetaDescription.stringValue.trim()
+      ) {
+        overrides.homeMetaDescription = seoMap.homeMetaDescription.stringValue.trim();
+      }
+      if (
+        typeof seoMap.defaultOgImageUrl?.stringValue === 'string' &&
+        seoMap.defaultOgImageUrl.stringValue.trim()
+      ) {
+        overrides.defaultOgImageUrl = seoMap.defaultOgImageUrl.stringValue.trim();
+      }
+    }
+  } catch {
+    // Non-blocking fallback
+  }
+
+  seoOverridesCache = overrides;
+  seoOverridesCacheTime = now;
+  return overrides;
+}
+
 /**
  * Server-side route metadata resolver that queries live Cloud Firestore using targeted queries
  * and resolves Open Graph metadata for individual vehicle pages.
@@ -1412,7 +1493,10 @@ export async function resolveServerRouteMetadata(
   urlOrPath: string,
   fallbackVehicles: Vehicle[] = []
 ): Promise<PageMetadata> {
-  const vehicleIdentifier = extractVehicleIdentifierFromUrl(urlOrPath);
+  const [vehicleIdentifier, seoOverrides] = await Promise.all([
+    Promise.resolve(extractVehicleIdentifierFromUrl(urlOrPath)),
+    fetchPublicSeoSettingsFromRest().catch(() => ({} as DynamicSeoOverrides)),
+  ]);
 
   if (vehicleIdentifier) {
     const cleanId = safeDecodeURIComponent(vehicleIdentifier)
@@ -1438,11 +1522,12 @@ export async function resolveServerRouteMetadata(
       }
 
       // Vehicle does not exist -> return clean Not Found metadata without crashing
-      const homeMeta = generateTabMetadata('home', DEFAULT_BASE_URL);
+      const homeMeta = generateTabMetadata('home', DEFAULT_BASE_URL, urlOrPath, seoOverrides);
+      const siteName = seoOverrides.businessName || DEFAULT_SITE_NAME;
       return {
         ...homeMeta,
-        title: `Vehicle Not Found | ${DEFAULT_SITE_NAME}`,
-        twitterTitle: `Vehicle Not Found | ${DEFAULT_SITE_NAME}`,
+        title: `Vehicle Not Found | ${siteName}`,
+        twitterTitle: `Vehicle Not Found | ${siteName}`,
         url: `${DEFAULT_BASE_URL}/vehicles/${encodeURIComponent(cleanId)}`,
         canonicalUrl: `${DEFAULT_BASE_URL}/vehicles/${encodeURIComponent(cleanId)}`,
         vehicle: null,
@@ -1450,7 +1535,7 @@ export async function resolveServerRouteMetadata(
         vehicleLookupStatus: 'not_found',
       };
     } catch {
-      const homeMeta = generateTabMetadata('home', DEFAULT_BASE_URL);
+      const homeMeta = generateTabMetadata('home', DEFAULT_BASE_URL, urlOrPath, seoOverrides);
       return {
         ...homeMeta,
         vehicle: null,
@@ -1460,7 +1545,7 @@ export async function resolveServerRouteMetadata(
     }
   }
 
-  return resolveRouteMetadata(urlOrPath, fallbackVehicles, DEFAULT_BASE_URL);
+  return resolveRouteMetadata(urlOrPath, fallbackVehicles, DEFAULT_BASE_URL, undefined, seoOverrides);
 }
 
 /**

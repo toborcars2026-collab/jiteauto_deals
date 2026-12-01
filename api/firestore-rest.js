@@ -220,6 +220,43 @@ export async function firestoreDeleteDocument(docPath, idToken) {
   return { ok: true };
 }
 
+export async function firestoreCommitWrites(writes, idToken = '') {
+  const { projectId, databaseId } = loadFirebaseRuntimeConfig();
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents:commit`;
+  const headers = {
+    'Content-Type': 'application/json',
+  };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+
+  const docPrefix = `projects/${projectId}/databases/${databaseId}/documents`;
+  const formattedWrites = writes.map((w) => {
+    const cleanData = { ...(w.data || {}) };
+    delete cleanData._docId;
+    return {
+      update: {
+        name: `${docPrefix}/${encodeDocPath(w.docPath)}`,
+        fields: toFirestoreFields(cleanData),
+      },
+      ...(w.exists === false ? { currentDocument: { exists: false } } : {}),
+    };
+  });
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ writes: formattedWrites }),
+  });
+
+  if (!res.ok) {
+    const errJson = await res.json().catch(() => ({}));
+    const msg = errJson?.error?.message || `Firestore commit failed (${res.status})`;
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
+  }
+  return await res.json();
+}
+
 export async function firestoreQueryCollection(
   collectionId,
   { idToken = '', orderByField = '', orderDirection = 'DESCENDING', limitCount = 0 } = {}
@@ -322,6 +359,44 @@ export async function firebaseAuthSignInWithPassword(email, password) {
     uid: data.localId,
     email: data.email || String(email).trim(),
     displayName: data.displayName || '',
+  };
+}
+
+export async function firebaseAuthSignUp(email, password, displayName = '') {
+  const { apiKey } = loadFirebaseRuntimeConfig();
+  if (!apiKey) {
+    throw new Error('Firebase API key not available.');
+  }
+
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: String(email).trim(),
+        password: String(password),
+        ...(displayName ? { displayName: String(displayName).trim() } : {}),
+        returnSecureToken: true,
+      }),
+    }
+  );
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.idToken) {
+    const code = data?.error?.message || 'SIGNUP_FAILED';
+    const err = new Error(code);
+    err.code = code;
+    throw err;
+  }
+
+  return {
+    idToken: data.idToken,
+    refreshToken: data.refreshToken,
+    expiresAt: Date.now() + (Number(data.expiresIn) || 3600) * 1000,
+    uid: data.localId,
+    email: data.email || String(email).trim(),
+    displayName: data.displayName || String(displayName || '').trim(),
   };
 }
 

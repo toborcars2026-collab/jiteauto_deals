@@ -7,8 +7,10 @@ import {
   firestorePatchDocument,
   firestoreCreateDocument,
   firestoreDeleteDocument,
+  firestoreCommitWrites,
   firestoreQueryCollection,
   firebaseAuthSignInWithPassword,
+  firebaseAuthSignUp,
   firebaseAuthUpdateAccount,
   firebaseAuthRefreshToken,
   firebaseAuthSendPasswordReset,
@@ -25,6 +27,7 @@ const AUTH_STORE_FILE = path.join(DATA_DIR, 'admin_auth.json');
 const TMP_AUTH_STORE_FILE = '/tmp/jite_admin_auth.json';
 
 const SESSION_COOKIE_NAME = 'jite_admin_session';
+const FB_REFRESH_COOKIE_NAME = 'jite_admin_fb_rt';
 const SESSION_TTL_SECONDS = 8 * 60 * 60; // 8 hours
 const SESSION_REFRESH_GRACE_SECONDS = 7 * 24 * 60 * 60; // 7 days signature-verified refresh window
 
@@ -700,38 +703,39 @@ function appendSetCookieHeader(res, cookieStr) {
   }
 }
 
-function setAdminSessionCookie(req, res, token, maxAgeSec = SESSION_TTL_SECONDS) {
-  if (!token || !res?.setHeader) return;
+function buildCookieAttrs(req, name, value, maxAgeSec) {
   const secure = isSecureRequest(req);
   const fetchSite = String(req?.headers?.['sec-fetch-site'] || '').toLowerCase();
   const isCrossSite = fetchSite === 'cross-site';
   const attrs = [
-    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    `${name}=${value ? encodeURIComponent(value) : ''}`,
     'Path=/',
     'HttpOnly',
-    `Max-Age=${Math.max(60, Math.floor(maxAgeSec))}`,
+    `Max-Age=${Math.max(0, Math.floor(maxAgeSec))}`,
     secure && isCrossSite ? 'SameSite=None' : 'SameSite=Lax',
   ];
   if (secure) attrs.push('Secure');
   if (secure && isCrossSite) attrs.push('Partitioned');
-  appendSetCookieHeader(res, attrs.join('; '));
+  return attrs.join('; ');
+}
+
+function setAdminSessionCookie(req, res, token, maxAgeSec = SESSION_TTL_SECONDS) {
+  if (!token || !res?.setHeader) return;
+  appendSetCookieHeader(res, buildCookieAttrs(req, SESSION_COOKIE_NAME, token, Math.max(60, maxAgeSec)));
+}
+
+function setFirebaseRefreshCookie(req, res, fbRefreshToken) {
+  if (!fbRefreshToken || !res?.setHeader) return;
+  appendSetCookieHeader(
+    res,
+    buildCookieAttrs(req, FB_REFRESH_COOKIE_NAME, fbRefreshToken, SESSION_REFRESH_GRACE_SECONDS)
+  );
 }
 
 function clearAdminSessionCookie(req, res) {
   if (!res?.setHeader) return;
-  const secure = isSecureRequest(req);
-  const fetchSite = String(req?.headers?.['sec-fetch-site'] || '').toLowerCase();
-  const isCrossSite = fetchSite === 'cross-site';
-  const attrs = [
-    `${SESSION_COOKIE_NAME}=`,
-    'Path=/',
-    'HttpOnly',
-    'Max-Age=0',
-    secure && isCrossSite ? 'SameSite=None' : 'SameSite=Lax',
-  ];
-  if (secure) attrs.push('Secure');
-  if (secure && isCrossSite) attrs.push('Partitioned');
-  appendSetCookieHeader(res, attrs.join('; '));
+  appendSetCookieHeader(res, buildCookieAttrs(req, SESSION_COOKIE_NAME, '', 0));
+  appendSetCookieHeader(res, buildCookieAttrs(req, FB_REFRESH_COOKIE_NAME, '', 0));
 }
 
 export function extractBearerToken(req) {
@@ -900,6 +904,95 @@ async function writeFirestoreAuditSafe(idToken, { action, actorUid, actorEmail, 
   }
 }
 
+async function obtainFirebaseAdminSession(email, password, fullName = 'Primary Administrator') {
+  const cleanEmail = String(email || '').trim();
+  const rawPassword = String(password || '');
+  if (!cleanEmail || !rawPassword) return null;
+
+  const { apiKey } = loadFirebaseRuntimeConfig();
+  if (!apiKey) return null;
+
+  let fbAuth = null;
+  try {
+    fbAuth = await firebaseAuthSignInWithPassword(cleanEmail, rawPassword);
+  } catch (err) {
+    const code = String(err?.code || err?.message || '');
+    if (code.includes('EMAIL_NOT_FOUND')) {
+      try {
+        fbAuth = await firebaseAuthSignUp(cleanEmail, rawPassword, fullName);
+      } catch {
+        return null;
+      }
+    } else {
+      return null;
+    }
+  }
+
+  if (!fbAuth?.idToken || !fbAuth?.uid) return null;
+
+  let fsAuth = await checkFirestoreAdminAuthorization(fbAuth.idToken, {
+    uid: fbAuth.uid,
+    email: fbAuth.email || cleanEmail,
+    emailVerified: true,
+    isCustomAdminClaim: false,
+  }).catch(() => ({ authorized: false }));
+
+  if (!fsAuth.authorized) {
+    try {
+      const bootstrapDoc = await firestoreGetDocument('settings/admin_bootstrap', fbAuth.idToken).catch(
+        () => null
+      );
+      if (!bootstrapDoc) {
+        const nowIso = new Date().toISOString();
+        await firestoreCommitWrites(
+          [
+            {
+              docPath: `admins/${fbAuth.uid}`,
+              exists: false,
+              data: {
+                uid: fbAuth.uid,
+                email: fbAuth.email || cleanEmail,
+                displayName: String(fullName || 'Primary Administrator').slice(0, 120),
+                role: 'owner',
+                authMethods: ['password'],
+                active: true,
+                inactivityTimeoutMinutes: 30,
+                lastLoginAt: nowIso,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              },
+            },
+            {
+              docPath: 'settings/admin_bootstrap',
+              exists: false,
+              data: {
+                setupCompleted: true,
+                setupCompletedAt: nowIso,
+                updatedAt: nowIso,
+                primaryAdminUid: fbAuth.uid,
+              },
+            },
+          ],
+          fbAuth.idToken
+        );
+        fsAuth = { authorized: true, role: 'owner' };
+      }
+    } catch {
+      // Non-blocking: admin_bootstrap may already be claimed by an earlier UID
+    }
+  }
+
+  return {
+    idToken: fbAuth.idToken,
+    refreshToken: fbAuth.refreshToken,
+    expiresAt: fbAuth.expiresAt,
+    uid: fbAuth.uid,
+    email: fbAuth.email || cleanEmail,
+    authorized: Boolean(fsAuth.authorized),
+    role: fsAuth.role || 'owner',
+  };
+}
+
 export default async function handler(req, res) {
   setSecurityHeaders(req, res);
 
@@ -1009,10 +1102,15 @@ export default async function handler(req, res) {
       const salt = crypto.randomBytes(16).toString('hex');
       const passwordHash = hashPasswordScrypt(password, salt);
       const nowIso = new Date().toISOString();
+      const fbSession = await obtainFirebaseAdminSession(email, password, fullName).catch(() => null);
+      const resolvedUid = fbSession?.uid || 'server_admin_owner';
+      const firebaseSynced = Boolean(fbSession?.idToken && fbSession?.authorized);
 
       writeServerCredentialStore({
+        primaryAdminUid: resolvedUid,
         inactivityTimeoutMinutes: 30,
         credentials: {
+          firebaseUid: fbSession?.uid || undefined,
           fullName,
           email,
           emailLower: email.toLowerCase(),
@@ -1025,12 +1123,12 @@ export default async function handler(req, res) {
       });
 
       const signed = signServerSessionToken({
-        sub: 'server_admin_owner',
+        sub: resolvedUid,
         email,
         fullName,
         role: 'owner',
         envManaged: false,
-        firebaseSynced: false,
+        firebaseSynced,
       });
 
       pushSecurityEvent({
@@ -1042,19 +1140,23 @@ export default async function handler(req, res) {
       });
 
       setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
+      if (fbSession?.refreshToken) setFirebaseRefreshCookie(req, res, fbSession.refreshToken);
       res.statusCode = 200;
       res.end(
         JSON.stringify({
           success: true,
           token: signed.token,
           expiresAt: signed.expiresAt,
+          ...(fbSession?.idToken ? { firebaseIdToken: fbSession.idToken } : {}),
+          ...(fbSession?.refreshToken ? { firebaseRefreshToken: fbSession.refreshToken } : {}),
+          ...(fbSession?.expiresAt ? { firebaseExpiresAt: fbSession.expiresAt } : {}),
           admin: {
             uid: signed.payload.sub,
             email,
             displayName: fullName,
             role: 'owner',
             authMode: 'server-credentials',
-            firebaseSynced: false,
+            firebaseSynced,
             envManaged: false,
             inactivityTimeoutMinutes: 30,
           },
@@ -1118,13 +1220,34 @@ export default async function handler(req, res) {
         })
       ) {
         clearRateLimit(clientIp);
+        const displayName = stored.credentials.fullName || 'Primary Administrator';
+        const fbSession = await obtainFirebaseAdminSession(
+          stored.credentials.email,
+          password,
+          displayName
+        ).catch(() => null);
+        const resolvedUid =
+          fbSession?.uid || stored.credentials.firebaseUid || stored.primaryAdminUid || 'server_admin_owner';
+        const firebaseSynced = Boolean(fbSession?.idToken && fbSession?.authorized);
+
+        if (fbSession?.uid && stored.credentials.firebaseUid !== fbSession.uid) {
+          writeServerCredentialStore({
+            primaryAdminUid: fbSession.uid,
+            inactivityTimeoutMinutes: stored.inactivityTimeoutMinutes || 30,
+            credentials: {
+              ...stored.credentials,
+              firebaseUid: fbSession.uid,
+            },
+          });
+        }
+
         const signed = signServerSessionToken({
-          sub: stored.credentials.firebaseUid || stored.primaryAdminUid || 'server_admin_owner',
+          sub: resolvedUid,
           email: stored.credentials.email,
-          fullName: stored.credentials.fullName || 'Primary Administrator',
+          fullName: displayName,
           role: 'owner',
           envManaged: false,
-          firebaseSynced: false,
+          firebaseSynced,
         });
 
         pushSecurityEvent({
@@ -1135,29 +1258,45 @@ export default async function handler(req, res) {
           details: 'Administrator signed in via server credentials store.',
         });
 
-        await writeSupabaseAuditSafe({
-          action: 'LOGIN_SUCCESS',
-          actorUid: signed.payload.sub,
-          actorEmail: stored.credentials.email,
-          status: 'success',
-          details: 'Administrator signed in with Email and Password.',
-          authMethod: 'password',
-        });
+        await Promise.allSettled([
+          writeSupabaseAuditSafe({
+            action: 'LOGIN_SUCCESS',
+            actorUid: signed.payload.sub,
+            actorEmail: stored.credentials.email,
+            status: 'success',
+            details: 'Administrator signed in with Email and Password.',
+            authMethod: 'password',
+          }),
+          fbSession?.idToken
+            ? writeFirestoreAuditSafe(fbSession.idToken, {
+                action: 'LOGIN_SUCCESS',
+                actorUid: resolvedUid,
+                actorEmail: stored.credentials.email,
+                status: 'success',
+                details: 'Administrator signed in with Email and Password.',
+                authMethod: 'password',
+              })
+            : Promise.resolve(),
+        ]);
 
         setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
+        if (fbSession?.refreshToken) setFirebaseRefreshCookie(req, res, fbSession.refreshToken);
         res.statusCode = 200;
         res.end(
           JSON.stringify({
             success: true,
             token: signed.token,
             expiresAt: signed.expiresAt,
+            ...(fbSession?.idToken ? { firebaseIdToken: fbSession.idToken } : {}),
+            ...(fbSession?.refreshToken ? { firebaseRefreshToken: fbSession.refreshToken } : {}),
+            ...(fbSession?.expiresAt ? { firebaseExpiresAt: fbSession.expiresAt } : {}),
             admin: {
               uid: signed.payload.sub,
               email: stored.credentials.email,
-              displayName: stored.credentials.fullName || 'Primary Administrator',
+              displayName,
               role: 'owner',
               authMode: 'server-credentials',
-              firebaseSynced: false,
+              firebaseSynced,
               envManaged: false,
               inactivityTimeoutMinutes: stored.inactivityTimeoutMinutes || 30,
             },
@@ -1169,13 +1308,21 @@ export default async function handler(req, res) {
       // Step B: Verify against ADMIN_EMAIL + ADMIN_PASSWORD (or ADMIN_PASSWORD_HASH) env variables
       if (!hasDashboardOverride && envCfg && verifyPasswordWithResolvedConfig(email, password, envCfg)) {
         clearRateLimit(clientIp);
+        const fbSession = await obtainFirebaseAdminSession(
+          envCfg.email,
+          password,
+          envCfg.fullName
+        ).catch(() => null);
+        const resolvedUid = fbSession?.uid || 'server_admin_owner';
+        const firebaseSynced = Boolean(fbSession?.idToken && fbSession?.authorized);
+
         const signed = signServerSessionToken({
-          sub: 'server_admin_owner',
+          sub: resolvedUid,
           email: envCfg.email,
           fullName: envCfg.fullName,
           role: 'owner',
           envManaged: true,
-          firebaseSynced: false,
+          firebaseSynced,
         });
 
         pushSecurityEvent({
@@ -1186,29 +1333,45 @@ export default async function handler(req, res) {
           details: 'Administrator signed in with environment variables (ADMIN_EMAIL / ADMIN_PASSWORD).',
         });
 
-        await writeSupabaseAuditSafe({
-          action: 'LOGIN_SUCCESS',
-          actorUid: signed.payload.sub,
-          actorEmail: envCfg.email,
-          status: 'success',
-          details: 'Administrator signed in with configured server environment variables.',
-          authMethod: 'password',
-        });
+        await Promise.allSettled([
+          writeSupabaseAuditSafe({
+            action: 'LOGIN_SUCCESS',
+            actorUid: signed.payload.sub,
+            actorEmail: envCfg.email,
+            status: 'success',
+            details: 'Administrator signed in with configured server environment variables.',
+            authMethod: 'password',
+          }),
+          fbSession?.idToken
+            ? writeFirestoreAuditSafe(fbSession.idToken, {
+                action: 'LOGIN_SUCCESS',
+                actorUid: resolvedUid,
+                actorEmail: envCfg.email,
+                status: 'success',
+                details: 'Administrator signed in with configured server environment variables.',
+                authMethod: 'password',
+              })
+            : Promise.resolve(),
+        ]);
 
         setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
+        if (fbSession?.refreshToken) setFirebaseRefreshCookie(req, res, fbSession.refreshToken);
         res.statusCode = 200;
         res.end(
           JSON.stringify({
             success: true,
             token: signed.token,
             expiresAt: signed.expiresAt,
+            ...(fbSession?.idToken ? { firebaseIdToken: fbSession.idToken } : {}),
+            ...(fbSession?.refreshToken ? { firebaseRefreshToken: fbSession.refreshToken } : {}),
+            ...(fbSession?.expiresAt ? { firebaseExpiresAt: fbSession.expiresAt } : {}),
             admin: {
               uid: signed.payload.sub,
               email: envCfg.email,
               displayName: envCfg.fullName,
               role: 'owner',
               authMode: 'server-credentials',
-              firebaseSynced: false,
+              firebaseSynced,
               envManaged: true,
               inactivityTimeoutMinutes: 30,
             },
@@ -1270,13 +1433,16 @@ export default async function handler(req, res) {
     // ------------------------------------------------------------------------
     if (action === 'refresh' && req.method === 'POST') {
       const body = await readJsonBody(req);
-      const refreshToken = String(body?.refreshToken || '').trim();
+      const refreshToken =
+        String(body?.refreshToken || '').trim() ||
+        extractCookieToken(req, FB_REFRESH_COOKIE_NAME) ||
+        '';
       const candidateServerToken =
         extractBearerToken(req) ||
         (typeof body?.token === 'string' && body.token.startsWith('srv.') ? body.token.trim() : '') ||
         extractCookieToken(req, SESSION_COOKIE_NAME);
 
-      if (candidateServerToken && candidateServerToken.startsWith('srv.') && !refreshToken) {
+      if (candidateServerToken && candidateServerToken.startsWith('srv.')) {
         const verified = verifyServerSessionToken(candidateServerToken, {
           allowExpiredGraceSeconds: SESSION_REFRESH_GRACE_SECONDS,
         });
@@ -1300,22 +1466,46 @@ export default async function handler(req, res) {
           return;
         }
 
+        let refreshedFb = null;
+        if (refreshToken) {
+          try {
+            const r = await firebaseAuthRefreshToken(refreshToken);
+            const dec = await verifyFirebaseIdToken(r.idToken);
+            const fsAuth = await checkFirestoreAdminAuthorization(r.idToken, dec);
+            if (fsAuth.authorized) {
+              refreshedFb = {
+                idToken: r.idToken,
+                refreshToken: r.refreshToken,
+                expiresAt: r.expiresAt,
+                uid: dec.uid,
+                role: fsAuth.role || verified.role || 'owner',
+              };
+            }
+          } catch {
+            // Non-blocking if only srv token stays valid
+          }
+        }
+
         const signed = signServerSessionToken({
-          sub: verified.sub || 'server_admin_owner',
+          sub: refreshedFb?.uid || verified.sub || 'server_admin_owner',
           email: cfg.email || verified.email,
           fullName: cfg.fullName || verified.fullName || 'Primary Administrator',
-          role: verified.role || 'owner',
+          role: refreshedFb?.role || verified.role || 'owner',
           envManaged: Boolean(cfg.envManaged ?? verified.envManaged),
-          firebaseSynced: Boolean(verified.firebaseSynced),
+          firebaseSynced: Boolean(refreshedFb || verified.firebaseSynced),
         });
 
         setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
+        if (refreshedFb?.refreshToken) setFirebaseRefreshCookie(req, res, refreshedFb.refreshToken);
         res.statusCode = 200;
         res.end(
           JSON.stringify({
             success: true,
             token: signed.token,
             expiresAt: signed.expiresAt,
+            ...(refreshedFb?.idToken ? { firebaseIdToken: refreshedFb.idToken } : {}),
+            ...(refreshedFb?.refreshToken ? { firebaseRefreshToken: refreshedFb.refreshToken } : {}),
+            ...(refreshedFb?.expiresAt ? { firebaseExpiresAt: refreshedFb.expiresAt } : {}),
             admin: {
               uid: signed.payload.sub,
               email: signed.payload.email,
@@ -1367,6 +1557,19 @@ export default async function handler(req, res) {
             firebaseIdToken: refreshed.idToken,
             firebaseRefreshToken: refreshed.refreshToken,
             firebaseExpiresAt: refreshed.expiresAt,
+            admin: {
+              uid: decoded.uid,
+              email: fsAuth.profile?.email || decoded.email,
+              displayName: resolvedName,
+              role: fsAuth.role || 'owner',
+              authMode: 'server-credentials',
+              firebaseSynced: true,
+              envManaged: false,
+              inactivityTimeoutMinutes:
+                typeof fsAuth.profile?.inactivityTimeoutMinutes === 'number'
+                  ? fsAuth.profile.inactivityTimeoutMinutes
+                  : 30,
+            },
           })
         );
       } catch (err) {
@@ -1432,16 +1635,18 @@ export default async function handler(req, res) {
         }
 
         let verified = verifyPasswordWithResolvedConfig(currentEmail, currentPassword, cfg);
-        if (!verified && currentEmail && activeFirebaseIdToken) {
-          try {
-            const reauth = await firebaseAuthSignInWithPassword(currentEmail, currentPassword);
-            activeFirebaseIdToken = reauth.idToken;
-            activeFirebaseRefreshToken = reauth.refreshToken;
-            activeFirebaseExpiresAt = reauth.expiresAt;
-            activeUid = reauth.uid || activeUid;
+        if (!activeFirebaseIdToken && currentEmail && currentPassword) {
+          const fbReauth = await obtainFirebaseAdminSession(
+            currentEmail,
+            currentPassword,
+            adminCheck.fullName || cfg.fullName
+          ).catch(() => null);
+          if (fbReauth?.idToken) {
+            activeFirebaseIdToken = fbReauth.idToken;
+            activeFirebaseRefreshToken = fbReauth.refreshToken || activeFirebaseRefreshToken;
+            activeFirebaseExpiresAt = fbReauth.expiresAt || 0;
+            activeUid = fbReauth.uid || activeUid;
             verified = true;
-          } catch {
-            verified = false;
           }
         }
 
@@ -1454,6 +1659,16 @@ export default async function handler(req, res) {
             })
           );
           return;
+        }
+      } else if (!activeFirebaseIdToken && activeFirebaseRefreshToken) {
+        try {
+          const r = await firebaseAuthRefreshToken(activeFirebaseRefreshToken);
+          activeFirebaseIdToken = r.idToken;
+          activeFirebaseRefreshToken = r.refreshToken || activeFirebaseRefreshToken;
+          activeFirebaseExpiresAt = r.expiresAt;
+          activeUid = r.uid || activeUid;
+        } catch {
+          // Non-blocking
         }
       }
 
@@ -1648,6 +1863,7 @@ export default async function handler(req, res) {
       });
 
       setAdminSessionCookie(req, res, refreshed.token, SESSION_TTL_SECONDS);
+      if (activeFirebaseRefreshToken) setFirebaseRefreshCookie(req, res, activeFirebaseRefreshToken);
       res.statusCode = 200;
       res.end(
         JSON.stringify({

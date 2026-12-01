@@ -115,6 +115,10 @@
       "destination": "/api/data?resource=business-settings"
     },
     {
+      "source": "/api/website-content",
+      "destination": "/api/data?resource=website-content"
+    },
+    {
       "source": "/api/editorial-posts",
       "destination": "/api/data?resource=editorial-posts"
     },
@@ -125,6 +129,14 @@
     {
       "source": "/api/analytics",
       "destination": "/api/data?resource=analytics"
+    },
+    {
+      "source": "/api/backup/:action",
+      "destination": "/api/data?resource=backup&action=:action"
+    },
+    {
+      "source": "/api/backup",
+      "destination": "/api/data?resource=backup"
     },
     {
       "source": "/api/cloudinary-sign",

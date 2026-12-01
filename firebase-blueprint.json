@@ -43,6 +43,7 @@
         "id": { "type": "string" },
         "name": { "type": "string" },
         "phone": { "type": "string" },
+        "email": { "type": "string" },
         "vehicleType": { "type": "string" },
         "budget": { "type": "number" },
         "brand": { "type": "string" },
@@ -54,8 +55,11 @@
         "sourceUrl": { "type": "string" },
         "sourceImage": { "type": "string" },
         "createdAt": { "type": "string" },
-        "status": { "type": "string", "enum": ["New", "Contacted", "In Progress", "Completed", "Closed"] },
-        "notes": { "type": "string" }
+        "updatedAt": { "type": "string" },
+        "status": { "type": "string", "enum": ["New", "Contacted", "In Progress", "Converted", "Completed", "Closed"] },
+        "notes": { "type": "string" },
+        "followUpNotes": { "type": "string" },
+        "assignedAdmin": { "type": "string" }
       },
       "required": ["name", "phone"]
     },
@@ -67,6 +71,7 @@
         "id": { "type": "string" },
         "name": { "type": "string" },
         "phone": { "type": "string" },
+        "email": { "type": "string" },
         "vehicleId": { "type": "string" },
         "vehicleName": { "type": "string" },
         "budget": { "type": "number" },
@@ -75,7 +80,11 @@
         "preferredContact": { "type": "string" },
         "message": { "type": "string" },
         "createdAt": { "type": "string" },
-        "status": { "type": "string", "enum": ["New", "Contacted", "In Progress", "Completed", "Closed"] },
+        "updatedAt": { "type": "string" },
+        "status": { "type": "string", "enum": ["New", "Contacted", "In Progress", "Converted", "Completed", "Closed"] },
+        "notes": { "type": "string" },
+        "followUpNotes": { "type": "string" },
+        "assignedAdmin": { "type": "string" },
         "preferredDate": { "type": "string" },
         "preferredTime": { "type": "string" },
         "type": { "type": "string" },
@@ -97,6 +106,9 @@
         "whatsAppNumber": { "type": "string" },
         "email": { "type": "string" },
         "address": { "type": "string" },
+        "businessHours": { "type": "string" },
+        "secondaryLocations": { "type": "string" },
+        "warrantyNote": { "type": "string" },
         "instagramUrl": { "type": "string" },
         "tikTokUrl": { "type": "string" },
         "facebookUrl": { "type": "string" },
@@ -105,6 +117,23 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["businessName", "phoneDisplay", "whatsAppNumber"]
+    },
+    "WebsiteContent": {
+      "title": "WebsiteContent",
+      "description": "Centralized CMS content for hero, promotional banner, homepage sections, services, FAQs, about page, navigation, and SEO defaults",
+      "type": "object",
+      "properties": {
+        "promoBanner": { "type": "object" },
+        "hero": { "type": "object" },
+        "sections": { "type": "object" },
+        "howItWorksSteps": { "type": "array" },
+        "paymentOptions": { "type": "array" },
+        "faqs": { "type": "array" },
+        "about": { "type": "object" },
+        "navigation": { "type": "object" },
+        "seo": { "type": "object" },
+        "updatedAt": { "type": "string" }
+      }
     },
     "EditorialSettings": {
       "title": "EditorialSettings",
@@ -196,6 +225,10 @@
     "/settings/editorial": {
       "schema": { "$ref": "#/entities/EditorialSettings" },
       "description": "Published editorial guides and automotive walkarounds"
+    },
+    "/settings/website_content": {
+      "schema": { "$ref": "#/entities/WebsiteContent" },
+      "description": "Authoritative CMS content for storefront sections, FAQs, promotions, about, and SEO"
     },
     "/settings/admin_bootstrap": {
       "schema": { "$ref": "#/entities/AdminBootstrap" },
