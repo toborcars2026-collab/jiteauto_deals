@@ -47,7 +47,7 @@ export const DEFAULT_BRAND_IMAGE_ALT = 'Jite Auto Deals — Trusted Vehicle Cons
 
 export const DEFAULT_SITE_NAME = 'Jite Auto Deals';
 export const DEFAULT_LOCALE = 'en_NG';
-export const DEFAULT_BASE_URL = 'https://jiteautodeals.com.ng';
+export const DEFAULT_BASE_URL = 'https://www.jiteautodeals.com.ng';
 
 export const FIREBASE_PROJECT_ID = 'gen-lang-client-0327661147';
 export const FIRESTORE_DATABASE_ID = 'ai-studio-jiteautodeals-74aa2960-b1e2-41ac-9714-42ee44c5712a';

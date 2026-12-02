@@ -346,7 +346,7 @@ async function startServer() {
       p.startsWith("/@") ||
       p.startsWith("/src/") ||
       p.startsWith("/node_modules/") ||
-      /\.(js|ts|tsx|jsx|css|png|jpg|jpeg|gif|svg|ico|webp|woff|woff2|ttf|eot|json|map)$/i.test(p)
+      /\.(js|ts|tsx|jsx|css|png|jpg|jpeg|gif|svg|ico|webp|woff|woff2|ttf|eot|json|map|txt|xml)$/i.test(p)
     ) {
       return next();
     }

@@ -15,7 +15,7 @@ const DEFAULT_BRAND_IMAGE_HEIGHT = 630;
 const DEFAULT_BRAND_IMAGE_ALT = 'Jite Auto Deals — Trusted Vehicle Consultant in Nigeria';
 const DEFAULT_SITE_NAME = 'Jite Auto Deals';
 const DEFAULT_LOCALE = 'en_NG';
-const DEFAULT_BASE_URL = 'https://jiteautodeals.com.ng';
+const DEFAULT_BASE_URL = 'https://www.jiteautodeals.com.ng';
 const DEFAULT_HOME_DESCRIPTION =
   'Buying a car in Nigeria shouldn’t feel like a gamble. Avoid untrusted sellers, hidden faults and costly mistakes. Jite Auto Deals helps you find, source and choose the right vehicle with greater confidence.';
 
@@ -1103,7 +1103,7 @@ async function loadBaseHtml(req) {
   } catch {}
 
   // 2. Fetch deployed static /index.html from Vercel CDN edge bypassing cache
-  const rawHost = req.headers['x-forwarded-host'] || req.headers.host || 'jiteautodeals.com.ng';
+  const rawHost = req.headers['x-forwarded-host'] || req.headers.host || 'www.jiteautodeals.com.ng';
   const host = String(Array.isArray(rawHost) ? rawHost[0] : rawHost).split(',')[0].trim();
   const rawProto = req.headers['x-forwarded-proto'] || 'https';
   const proto = String(Array.isArray(rawProto) ? rawProto[0] : rawProto).split(',')[0].trim();
@@ -1146,13 +1146,11 @@ async function loadBaseHtml(req) {
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
     <title>Jite Auto Deals | Trusted Vehicle Consultant</title>
-    <link rel="icon" type="image/x-icon" href="/favicon.ico?v=2" />
-    <link rel="shortcut icon" href="/favicon.ico?v=2" />
-    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=2" />
-    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png?v=2" />
-    <link rel="icon" type="image/png" sizes="256x256" href="/favicon.png?v=2" />
-    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=2" />
-    <link rel="manifest" href="/manifest.json?v=2" />
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="icon" type="image/png" sizes="256x256" href="/favicon.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.json" />
   </head>
   <body>
     <div id="root"></div>
