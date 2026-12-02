@@ -149,8 +149,9 @@ export interface PromoBannerConfig {
   headline: string;
   message: string;
   ctaLabel: string;
-  ctaAction: 'browse' | 'find-car' | 'source-car' | 'how-it-works' | 'about' | 'whatsapp' | 'url';
+  ctaAction: 'browse' | 'find-car' | 'source-car' | 'how-it-works' | 'about' | 'whatsapp' | 'external' | 'url';
   ctaUrl?: string;
+  bannerImageUrl?: string;
   imageUrl?: string;
 }
 
@@ -159,48 +160,52 @@ export interface HeroContentConfig {
   headline: string;
   highlightWord: string;
   subheadline: string;
-  primaryCtaLabel: string;
-  secondaryCtaLabel: string;
+  primaryCtaText: string;
+  secondaryCtaText: string;
+  browseCtaText?: string;
   heroImageUrl?: string;
-  trustMarkers: string[];
+  trustPoint1: string;
+  trustPoint2: string;
+  trustPoint3: string;
 }
 
 export interface WhyChooseUsItem {
   title: string;
   description: string;
+  badge?: string;
 }
 
 export interface HomepageSectionsContent {
   problemEyebrow: string;
   problemHeadline: string;
-  problemBody: string;
+  problemDescription: string;
   solutionEyebrow: string;
   solutionHeadline: string;
-  solutionBody: string;
-  pathsEyebrow: string;
-  pathsHeadline: string;
-  pathsSubheadline: string;
+  solutionDescription: string;
+  threePathsEyebrow: string;
+  threePathsHeadline: string;
+  threePathsSubheadline: string;
   featuredEyebrow: string;
   featuredHeadline: string;
   featuredSubheadline: string;
   featuredEmptyTitle: string;
   featuredEmptyMessage: string;
-  whyChooseUsEyebrow: string;
-  whyChooseUsHeadline: string;
-  whyChooseUsItems: WhyChooseUsItem[];
-  aboutFounderEyebrow: string;
-  aboutFounderHeadline: string;
-  aboutFounderBody: string;
-  aboutFounderQuote: string;
-  faqEyebrow: string;
-  faqHeadline: string;
-  faqSubheadline: string;
+  whyChooseEyebrow: string;
+  whyChooseHeadline: string;
+  whyChooseItems: WhyChooseUsItem[];
+  howItWorksEyebrow: string;
+  howItWorksHeadline: string;
+  howItWorksSubheadline: string;
+  aboutEyebrow: string;
+  aboutHeadline: string;
+  aboutStory: string;
+  aboutCtaText: string;
 }
 
 export interface HowItWorksStepContent {
   stepNumber: string;
   title: string;
-  subtitle: string;
+  subtitle?: string;
   description: string;
   highlight?: string;
 }
@@ -209,7 +214,12 @@ export interface PaymentOptionContent {
   title: string;
   badge?: string;
   description: string;
-  points: string[];
+  points?: string[];
+}
+
+export interface ServicesContentConfig {
+  steps: HowItWorksStepContent[];
+  paymentOptions: PaymentOptionContent[];
 }
 
 export interface FaqItemContent {
@@ -226,15 +236,13 @@ export interface AboutValueItem {
 }
 
 export interface AboutContentConfig {
-  eyebrow: string;
-  headline: string;
-  subheadline: string;
-  storyTitle: string;
-  storyParagraphs: string[];
+  heroHeadline: string;
+  heroSubheadline: string;
   founderName: string;
-  founderRole: string;
-  founderBio: string;
-  founderImageUrl?: string;
+  founderTitle: string;
+  founderPhotoUrl?: string;
+  founderQuote: string;
+  storyParagraphs: string[];
   missionStatement: string;
   values: AboutValueItem[];
 }
@@ -245,9 +253,10 @@ export interface HeaderFooterContentConfig {
   navSourceCarLabel: string;
   navHowItWorksLabel: string;
   navAboutLabel: string;
-  headerCtaLabel: string;
-  footerAboutSummary: string;
-  footerCopyrightPrefix: string;
+  headerPrimaryCta: string;
+  footerBrandSummary: string;
+  footerCtaHeadline: string;
+  footerCtaSubtext: string;
 }
 
 export interface SeoDefaultsConfig {
@@ -260,11 +269,10 @@ export interface WebsiteContent {
   promoBanner: PromoBannerConfig;
   hero: HeroContentConfig;
   sections: HomepageSectionsContent;
-  howItWorksSteps: HowItWorksStepContent[];
-  paymentOptions: PaymentOptionContent[];
+  services: ServicesContentConfig;
   faqs: FaqItemContent[];
   about: AboutContentConfig;
-  navigation: HeaderFooterContentConfig;
+  headerFooter: HeaderFooterContentConfig;
   seo: SeoDefaultsConfig;
   updatedAt?: string;
 }

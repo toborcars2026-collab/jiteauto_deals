@@ -159,21 +159,28 @@ export default function Footer({ onNavigate, onOpenConsultation, businessSetting
                 </div>
                 <div>
                   <span className="text-[10px] text-slate-400 block uppercase font-mono">Operations Hub</span>
-                  <span className="text-slate-200 font-medium">{businessSettings?.address || 'Lagos, Nigeria (Serving Clients Nationwide)'}</span>
+                  <span className="text-slate-200 font-medium">
+                    {!businessSettings?.address ||
+                    businessSettings.address.trim() === 'Lagos, Nigeria (Serving Clients Nationwide)'
+                      ? 'Abuja, Nigeria (Serving Clients Nationwide)'
+                      : businessSettings.address}
+                  </span>
                 </div>
               </div>
             </div>
 
             <div className="pt-2">
-              <button
-                type="button"
+              <a
+                href={whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
                 id="footer_btn_consult"
-                onClick={onOpenConsultation}
+                aria-label="Chat with a Jite Auto Deals consultant on WhatsApp"
                 className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 rounded-xl text-xs font-bold shadow-sm transition-all cursor-pointer select-none"
               >
                 <MessageSquare size={14} />
                 <span>Talk to a Consultant</span>
-              </button>
+              </a>
             </div>
           </div>
         </div>

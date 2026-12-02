@@ -7,6 +7,7 @@ import {
   getBusinessPhoneCallUrl,
   getWhatsAppLink,
   getGeneralConsultationMessage,
+  formatPhoneForDisplay,
 } from '../utils';
 
 interface AboutPageProps {
@@ -30,6 +31,9 @@ export default function AboutPage({
 
   const phoneDisplay = getBusinessPhoneDisplay(businessSettings);
   const phoneCallUrl = getBusinessPhoneCallUrl(businessSettings);
+  const whatsappDisplay = businessSettings?.whatsAppNumber
+    ? formatPhoneForDisplay(businessSettings.whatsAppNumber)
+    : phoneDisplay;
   const whatsappUrl = getWhatsAppLink(getGeneralConsultationMessage(), businessSettings?.whatsAppNumber);
 
   return (
@@ -103,14 +107,16 @@ export default function AboutPage({
                 Purchasing a vehicle in Nigeria is often complicated by lack of clarity, uncertain history, and high-pressure sales pitches. At Jite Auto Deals, I act as your personal vehicle consultant: listening to your budget, inspecting physical cars, and assisting you from initial search to vehicle handover.
               </p>
               <div className="pt-2">
-                <button
-                  type="button"
-                  onClick={onTalkToConsultant}
+                <a
+                  href={whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Chat with a Jite Auto Deals consultant on WhatsApp"
                   className="inline-flex items-center gap-2 px-6 py-3 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-bold rounded-xl shadow-md text-sm transition-all cursor-pointer"
                 >
                   <MessageSquare size={16} />
                   <span>Talk to a Consultant</span>
-                </button>
+                </a>
               </div>
             </div>
           </div>
@@ -173,7 +179,7 @@ export default function AboutPage({
                 <MessageSquare size={14} />
                 <span className="text-emerald-300 group-hover:text-emerald-200 transition-colors">WhatsApp Desk:</span>
               </div>
-              <span className="text-white font-bold text-sm group-hover:text-emerald-300 transition-colors block">0818 082 3197</span>
+              <span className="text-white font-bold text-sm group-hover:text-emerald-300 transition-colors block">{whatsappDisplay}</span>
             </a>
 
             <a
@@ -194,7 +200,13 @@ export default function AboutPage({
                 <MapPin size={14} />
                 <span className="text-slate-400">Primary Locations:</span>
               </div>
-              <span className="text-white font-bold text-sm">{businessSettings?.address || 'Lagos & Abuja, Nigeria'}</span>
+              <span className="text-white font-bold text-sm">
+                {!businessSettings?.address ||
+                businessSettings.address.trim() === 'Lagos, Nigeria (Serving Clients Nationwide)' ||
+                businessSettings.address.trim() === 'Lagos & Abuja, Nigeria'
+                  ? 'Abuja, Nigeria (Serving Clients Nationwide)'
+                  : businessSettings.address}
+              </span>
             </div>
           </div>
 
@@ -207,7 +219,7 @@ export default function AboutPage({
               className="inline-flex items-center justify-center gap-2 px-7 py-4 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-extrabold rounded-xl text-sm transition-all shadow-md cursor-pointer"
             >
               <MessageSquare size={16} />
-              <span>Chat on WhatsApp (0818 082 3197)</span>
+              <span>Chat on WhatsApp ({whatsappDisplay})</span>
             </a>
 
             <button

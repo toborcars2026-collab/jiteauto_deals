@@ -1,10 +1,14 @@
 // Service Worker for Jite Auto Deals PWA (Network-First HTML, Cache-Busting across deployments)
-const CACHE_NAME = 'jite-auto-v4';
+const CACHE_NAME = 'jite-auto-v5';
 const STATIC_ASSETS = [
   '/manifest.json',
+  '/favicon.ico',
+  '/favicon-16x16.png',
+  '/favicon-32x32.png',
   '/favicon.png',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
+  '/pwa-maskable-512x512.png',
   '/apple-touch-icon.png',
 ];
 

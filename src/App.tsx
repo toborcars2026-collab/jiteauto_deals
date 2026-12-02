@@ -539,6 +539,7 @@ export default function App() {
             <AboutFounder
               onReadFullStory={() => handleTabChange('about')}
               onTalkToConsultant={() => handleOpenConsultant(null)}
+              businessSettings={businessSettings}
             />
           </div>
         )}
@@ -599,6 +600,7 @@ export default function App() {
               onTalkToConsultant={() => handleOpenConsultant(null)}
               onBrowseCars={() => handleTabChange('browse')}
               onFindMyCar={() => handleTabChange('find-car')}
+              businessSettings={businessSettings}
             />
           </Suspense>
         )}
@@ -677,6 +679,7 @@ export default function App() {
               setConsultantVehicle(null);
             }}
             vehicle={consultantVehicle}
+            businessSettings={businessSettings}
           />
         </Suspense>
       )}

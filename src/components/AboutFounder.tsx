@@ -2,13 +2,21 @@ import React from 'react';
 import { MessageSquare, Check, ArrowRight } from 'lucide-react';
 import toborPhoto from '../assets/images/tobor_jite_consultant.webp';
 import Reveal from './Reveal';
+import { BusinessSettings } from '../types';
+import { getWhatsAppLink, getGeneralConsultationMessage } from '../utils';
 
 interface AboutFounderProps {
-  onTalkToConsultant: () => void;
+  onTalkToConsultant?: () => void;
   onReadFullStory?: () => void;
+  businessSettings?: BusinessSettings;
 }
 
-export default function AboutFounder({ onTalkToConsultant, onReadFullStory }: AboutFounderProps) {
+export default function AboutFounder({ onReadFullStory, businessSettings }: AboutFounderProps) {
+  const whatsappUrl = getWhatsAppLink(
+    getGeneralConsultationMessage(),
+    businessSettings?.whatsAppNumber
+  );
+
   const highlights = [
     '1-on-1 Buyer Guidance',
     'Physical Inspections Arranged',
@@ -87,16 +95,18 @@ export default function AboutFounder({ onTalkToConsultant, onReadFullStory }: Ab
 
             {/* Action Buttons */}
             <div className="pt-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3 sm:gap-4">
-              <button
-                type="button"
+              <a
+                href={whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
                 id="btn_talk_consultant_founder"
-                onClick={onTalkToConsultant}
+                aria-label="Chat with a Jite Auto Deals consultant on WhatsApp"
                 className="inline-flex items-center justify-center gap-2.5 min-h-[46px] px-7 py-3.5 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-bold rounded-2xl shadow-xl shadow-amber-500/20 text-sm sm:text-base transition-all cursor-pointer select-none group"
               >
                 <MessageSquare size={18} />
                 <span>Talk to a Consultant</span>
                 <ArrowRight size={16} className="group-hover:translate-x-1 transition-transform" />
-              </button>
+              </a>
 
               {onReadFullStory && (
                 <button

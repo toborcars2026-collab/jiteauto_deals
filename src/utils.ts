@@ -3816,7 +3816,7 @@ export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
   phoneCallUrl: 'tel:+2348180823197',
   whatsAppNumber: '2348180823197',
   email: 'toborcars2026@gmail.com',
-  address: 'Lagos, Nigeria (Serving Clients Nationwide)',
+  address: 'Abuja, Nigeria (Serving Clients Nationwide)',
   businessHours: 'Mon – Sat · 8:30 AM – 6:30 PM WAT',
   secondaryLocations: 'Abuja • Port Harcourt • Benin • Nationwide Delivery',
   warrantyNote: 'Pre-purchase diagnostic & paperwork verification included on every sourced vehicle.',

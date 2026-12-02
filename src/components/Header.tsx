@@ -1,7 +1,12 @@
 import React, { useState } from 'react';
 import { Menu, X, Phone, Car, Search, Share2, HelpCircle, UserCheck, MessageSquare } from 'lucide-react';
 import { NavigationTab, BusinessSettings } from '../types';
-import { getBusinessPhoneDisplay, getBusinessPhoneCallUrl } from '../utils';
+import {
+  getBusinessPhoneDisplay,
+  getBusinessPhoneCallUrl,
+  getWhatsAppLink,
+  getGeneralConsultationMessage,
+} from '../utils';
 
 interface HeaderProps {
   currentTab: NavigationTab;
@@ -20,6 +25,10 @@ export default function Header({
 
   const phoneDisplay = getBusinessPhoneDisplay(businessSettings);
   const phoneCallUrl = getBusinessPhoneCallUrl(businessSettings);
+  const whatsAppConsultUrl = getWhatsAppLink(
+    getGeneralConsultationMessage(),
+    businessSettings?.whatsAppNumber
+  );
 
   const navigationItems: { id: NavigationTab; label: string; icon: any }[] = [
     { id: 'home', label: 'Home', icon: Car },
@@ -124,17 +133,17 @@ export default function Header({
               <Phone size={15} />
             </a>
 
-            <button
-              type="button"
+            <a
+              href={whatsAppConsultUrl}
+              target="_blank"
+              rel="noopener noreferrer"
               id="mobile_btn_talk_consultant_quick"
-              onClick={onOpenConsultation}
-              onMouseEnter={handlePrefetchConsultant}
-              onTouchStart={handlePrefetchConsultant}
+              aria-label="Chat with a Jite Auto Deals consultant on WhatsApp"
               className="flex items-center gap-1.5 bg-amber-500 text-slate-950 px-3 min-h-[40px] rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer"
             >
               <MessageSquare size={13} />
               <span>Consult</span>
-            </button>
+            </a>
 
             <button
               type="button"
