@@ -1,5 +1,8 @@
-// Service Worker for Jite Auto Deals PWA (Network-First HTML, Cache-Busting across deployments)
-const CACHE_NAME = 'jite-auto-v6';
+// Service Worker for Jite Auto Deals PWA (Network-First HTML, Cache-Busting across deployments, Bounded CDN Image Cache)
+const CACHE_NAME = 'jite-auto-v7';
+const IMAGE_CACHE_NAME = 'jite-auto-images-v1';
+const MAX_CACHED_VEHICLE_IMAGES = 90;
+
 const STATIC_ASSETS = [
   '/manifest.json',
   '/favicon.ico',
@@ -9,6 +12,31 @@ const STATIC_ASSETS = [
   '/pwa-maskable-512x512.png',
   '/apple-touch-icon.png',
 ];
+
+const VEHICLE_IMAGE_HOSTS = [
+  'res.cloudinary.com',
+  'i.ibb.co',
+  'firebasestorage.googleapis.com',
+];
+
+function isCacheableVehicleImageUrl(url) {
+  if (!url || url.protocol !== 'https:') return false;
+  if (VEHICLE_IMAGE_HOSTS.includes(url.hostname)) return true;
+  if (url.hostname.endsWith('.supabase.co') && url.pathname.includes('/storage/v1/object/')) {
+    return true;
+  }
+  return false;
+}
+
+async function trimImageCache(cache) {
+  try {
+    const keys = await cache.keys();
+    if (keys.length > MAX_CACHED_VEHICLE_IMAGES) {
+      const excess = keys.length - MAX_CACHED_VEHICLE_IMAGES;
+      await Promise.all(keys.slice(0, excess).map((key) => cache.delete(key)));
+    }
+  } catch {}
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -25,7 +53,11 @@ self.addEventListener('activate', (event) => {
     caches
       .keys()
       .then((keys) =>
-        Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key)))
+        Promise.all(
+          keys
+            .filter((key) => key !== CACHE_NAME && key !== IMAGE_CACHE_NAME)
+            .map((key) => caches.delete(key))
+        )
       )
       .then(() => self.clients.claim())
   );
@@ -37,12 +69,37 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  // Never cache API, Firestore, Firebase Auth, or service worker script requests
-  if (
-    url.origin !== self.location.origin ||
-    url.pathname.startsWith('/api/') ||
-    url.pathname === '/sw.js'
-  ) {
+  // Bounded Cache-First runtime caching for approved external vehicle image CDNs
+  if (url.origin !== self.location.origin) {
+    if (isCacheableVehicleImageUrl(url) && (req.destination === 'image' || !req.destination)) {
+      event.respondWith(
+        caches.open(IMAGE_CACHE_NAME).then((cache) =>
+          cache.match(req).then((cachedResponse) => {
+            if (cachedResponse) {
+              return cachedResponse;
+            }
+            return fetch(req).then((networkResponse) => {
+              if (
+                networkResponse &&
+                (networkResponse.status === 200 || networkResponse.type === 'opaque')
+              ) {
+                const copy = networkResponse.clone();
+                cache
+                  .put(req, copy)
+                  .then(() => trimImageCache(cache))
+                  .catch(() => {});
+              }
+              return networkResponse;
+            });
+          })
+        )
+      );
+    }
+    return;
+  }
+
+  // Never cache API or service worker script requests
+  if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js') {
     return;
   }
 

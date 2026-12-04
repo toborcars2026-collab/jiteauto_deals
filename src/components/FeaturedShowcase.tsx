@@ -5,6 +5,8 @@ import { Vehicle } from '../types';
 import {
   formatCurrency,
   getOptimizedImageUrl,
+  getVehicleDetailSrcSet,
+  getLqipImageUrl,
   getSlideshowVehicles,
   isVehicleActive,
 } from '../utils';
@@ -125,17 +127,35 @@ export default function FeaturedShowcase({
                       subtitle={activeVehicle.location || 'Nigeria'}
                     />
                   ) : (
-                    <img
-                      src={primaryPhoto}
-                      alt={`${activeVehicle.year} ${activeVehicle.make} ${activeVehicle.model}`}
-                      referrerPolicy="no-referrer"
-                      loading="eager"
-                      decoding="async"
-                      onError={() =>
-                        setImgFailedMap((prev) => ({ ...prev, [activeVehicle.id]: true }))
-                      }
-                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.02]"
-                    />
+                    <>
+                      {getLqipImageUrl(rawPhoto) && (
+                        <img
+                          src={getLqipImageUrl(rawPhoto)!}
+                          alt=""
+                          aria-hidden="true"
+                          width={800}
+                          height={600}
+                          decoding="async"
+                          className="w-full h-full object-cover scale-105 blur-md pointer-events-none select-none"
+                          referrerPolicy="no-referrer"
+                        />
+                      )}
+                      <img
+                        src={primaryPhoto}
+                        srcSet={getVehicleDetailSrcSet(rawPhoto)}
+                        sizes="(max-width: 1024px) 92vw, 680px"
+                        width={800}
+                        height={600}
+                        alt={`${activeVehicle.year} ${activeVehicle.make} ${activeVehicle.model}`}
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        decoding="async"
+                        onError={() =>
+                          setImgFailedMap((prev) => ({ ...prev, [activeVehicle.id]: true }))
+                        }
+                        className="relative z-[1] w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.02]"
+                      />
+                    </>
                   )}
                 </motion.div>
               </AnimatePresence>

@@ -4,7 +4,7 @@ import { Vehicle } from '../../types';
 import { recordAdminAuditLog } from '../../services/adminAudit';
 import {
   saveVehicleSlideshow,
-  getImageUrl,
+  getOptimizedImageUrl,
   formatCurrency,
   getSlideshowVehicles,
 } from '../../utils';
@@ -131,8 +131,12 @@ export default function AdminSlideshowTab({ vehicles, setVehicles }: AdminSlides
               >
                 <div className="relative h-20 w-full overflow-hidden">
                   <img
-                    src={getImageUrl(slide.images[0])}
+                    src={getOptimizedImageUrl(slide.images[0], 'thumb')}
                     alt={slide.model}
+                    width={160}
+                    height={80}
+                    loading="lazy"
+                    decoding="async"
                     className="h-full w-full object-cover group-hover:scale-105 transition-transform"
                     style={{ imageRendering: '-webkit-optimize-contrast' }}
                     referrerPolicy="no-referrer"
@@ -182,8 +186,12 @@ export default function AdminSlideshowTab({ vehicles, setVehicles }: AdminSlides
 
                   <div className="h-14 w-20 rounded-lg overflow-hidden bg-slate-900 shrink-0 border border-slate-200">
                     <img
-                      src={getImageUrl(car.images[0])}
+                      src={getOptimizedImageUrl(car.images[0], 'thumb')}
                       alt={car.model}
+                      width={80}
+                      height={56}
+                      loading="lazy"
+                      decoding="async"
                       className="h-full w-full object-cover"
                       style={{ imageRendering: '-webkit-optimize-contrast' }}
                       referrerPolicy="no-referrer"

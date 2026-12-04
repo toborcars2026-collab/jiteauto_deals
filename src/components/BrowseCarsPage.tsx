@@ -715,12 +715,13 @@ export default function BrowseCarsPage({
         {filteredVehicles.length > 0 ? (
           <>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8 mt-6">
-              {filteredVehicles.slice(0, visibleLimit).map((vehicle) => (
+              {filteredVehicles.slice(0, visibleLimit).map((vehicle, idx) => (
                 <VehicleCard
                   key={vehicle.id}
                   vehicle={vehicle}
                   onViewDetails={onViewDetails}
                   onBookInspection={onBookInspection}
+                  priority={idx < 2}
                 />
               ))}
             </div>

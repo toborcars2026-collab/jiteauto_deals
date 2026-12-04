@@ -29,6 +29,7 @@ import {
   getSlideshowVehicles,
   getOptimizedImageUrl,
   getVehicleCardSrcSet,
+  getVehicleDetailSrcSet,
 } from './utils';
 import { generateVehicleMetadata, generateTabMetadata, updateClientMeta } from './metaHelper';
 
@@ -61,8 +62,15 @@ const initialMatchedVehicle =
   initialServerData?.vehicle ||
   (initialRoute.slugOrId ? findVehicleBySlugOrId(initialVehiclesList, initialRoute.slugOrId) || null : null);
 
+const DETAIL_PRELOAD_SIZES = '(max-width: 640px) 92vw, (max-width: 1024px) 90vw, 560px';
+
 if (initialMatchedVehicle?.images?.[0]) {
-  preloadPrimaryImage(initialMatchedVehicle.images[0]);
+  const rawDetailImg = initialMatchedVehicle.images[0];
+  preloadPrimaryImage(
+    getOptimizedImageUrl(rawDetailImg, 'detail'),
+    getVehicleDetailSrcSet(rawDetailImg),
+    DETAIL_PRELOAD_SIZES
+  );
 } else {
   // Preload primary hero slideshow vehicle image eagerly with responsive srcSet
   const initialHeroVehicles = getSlideshowVehicles(initialVehiclesList);
@@ -71,7 +79,7 @@ if (initialMatchedVehicle?.images?.[0]) {
     preloadPrimaryImage(
       getOptimizedImageUrl(rawHeroImg, 'card'),
       getVehicleCardSrcSet(rawHeroImg),
-      '(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 560px'
+      '(max-width: 640px) 92vw, (max-width: 1024px) 48vw, 560px'
     );
   }
 }
@@ -158,7 +166,14 @@ export default function App() {
   // Open Vehicle Details Modal (pushes history state for seamless Back button)
   const handleViewDetails = (vehicle: Vehicle) => {
     const slug = getVehicleSlug(vehicle);
-    preloadPrimaryImage(vehicle.images?.[0]);
+    const primaryImg = vehicle.images?.[0];
+    if (primaryImg) {
+      preloadPrimaryImage(
+        getOptimizedImageUrl(primaryImg, 'detail'),
+        getVehicleDetailSrcSet(primaryImg),
+        DETAIL_PRELOAD_SIZES
+      );
+    }
 
     const newState: AppHistoryState = {
       tab: currentTab,
@@ -311,7 +326,14 @@ export default function App() {
     // Priority 1: If user requested a direct vehicle link, resolve that single vehicle immediately
     if (route.slugOrId) {
       if (initialMatchedVehicle) {
-        preloadPrimaryImage(initialMatchedVehicle.images?.[0]);
+        const primaryImg = initialMatchedVehicle.images?.[0];
+        if (primaryImg) {
+          preloadPrimaryImage(
+            getOptimizedImageUrl(primaryImg, 'detail'),
+            getVehicleDetailSrcSet(primaryImg),
+            DETAIL_PRELOAD_SIZES
+          );
+        }
         const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
         const meta = generateVehicleMetadata(
           initialMatchedVehicle,
@@ -325,7 +347,14 @@ export default function App() {
         fetchSingleVehicle(route.slugOrId)
           .then((matched) => {
             if (matched) {
-              preloadPrimaryImage(matched.images?.[0]);
+              const primaryImg = matched.images?.[0];
+              if (primaryImg) {
+                preloadPrimaryImage(
+                  getOptimizedImageUrl(primaryImg, 'detail'),
+                  getVehicleDetailSrcSet(primaryImg),
+                  DETAIL_PRELOAD_SIZES
+                );
+              }
               if (route.qualify) {
                 setInspectionVehicle(matched);
                 setIsInspectionOpen(true);
@@ -366,7 +395,14 @@ export default function App() {
           if (route.slugOrId) {
             const matched = findVehicleBySlugOrId(loadedVehicles, route.slugOrId);
             if (matched) {
-              preloadPrimaryImage(matched.images?.[0]);
+              const primaryImg = matched.images?.[0];
+              if (primaryImg) {
+                preloadPrimaryImage(
+                  getOptimizedImageUrl(primaryImg, 'detail'),
+                  getVehicleDetailSrcSet(primaryImg),
+                  DETAIL_PRELOAD_SIZES
+                );
+              }
               if (route.qualify) {
                 setInspectionVehicle((prev) => prev || matched);
               } else {

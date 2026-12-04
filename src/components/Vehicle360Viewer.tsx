@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { RotateCw, ChevronLeft, ChevronRight } from 'lucide-react';
-import { getOptimizedImageUrl } from '../utils';
+import { getOptimizedImageUrl, isConstrainedNetworkClient } from '../utils';
 import { FALLBACK_VEHICLE_IMAGE } from '../assets/visuals';
 
 interface Vehicle360ViewerProps {
@@ -17,15 +17,25 @@ export default function Vehicle360Viewer({ frames, vehicleName }: Vehicle360View
   const isDraggingRef = useRef(false);
   const lastXRef = useRef(0);
   const containerRef = useRef<HTMLDivElement>(null);
+  const warmedRef = useRef<Set<string>>(new Set());
 
   const count = frames.length;
 
+  // Warm only immediate neighboring angles around active frame (low RAM/bandwidth impact)
   useEffect(() => {
-    frames.slice(0, 24).forEach((src) => {
-      const img = new Image();
-      img.src = getOptimizedImageUrl(src, 'detail');
+    if (count <= 1 || isConstrainedNetworkClient()) return;
+    const neighborOffsets = [-2, -1, 1, 2];
+    neighborOffsets.forEach((offset) => {
+      const idx = (frameIndex + offset + count) % count;
+      const url = getOptimizedImageUrl(frames[idx], 'detail');
+      if (url && !warmedRef.current.has(url)) {
+        warmedRef.current.add(url);
+        const img = new Image();
+        img.decoding = 'async';
+        img.src = url;
+      }
     });
-  }, [frames]);
+  }, [frames, frameIndex, count]);
 
   const stepFrame = (delta: number) => {
     setFrameIndex((prev) => (prev + delta + count) % count);

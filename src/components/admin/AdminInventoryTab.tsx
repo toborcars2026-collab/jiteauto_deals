@@ -408,6 +408,10 @@ export default function AdminInventoryTab({
                     <img
                       src={getOptimizedImageUrl(car.images[0], 'thumb')}
                       alt={car.model}
+                      width={128}
+                      height={96}
+                      loading="lazy"
+                      decoding="async"
                       className="h-full w-full object-cover"
                       style={{ imageRendering: '-webkit-optimize-contrast' }}
                       referrerPolicy="no-referrer"

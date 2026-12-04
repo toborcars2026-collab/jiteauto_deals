@@ -5,6 +5,10 @@ export interface AdaptiveMotionState {
   reducedMotion: boolean;
   /** True when device has save-data, slow network, low core count, or mobile viewport */
   lowPowerMode: boolean;
+  /** True when save-data or slow cellular network (slow-2g, 2g, 3g) is active */
+  slowNetwork: boolean;
+  /** True when user or browser explicitly requested Data Saver mode */
+  saveData: boolean;
   /** Safe to enable subtle parallax / entrance choreography */
   enableCinematicMotion: boolean;
   /** Preferred image quality preset for listing views */
@@ -54,6 +58,8 @@ function evaluateDeviceCapabilities(): AdaptiveMotionState {
     return {
       reducedMotion: false,
       lowPowerMode: false,
+      slowNetwork: false,
+      saveData: false,
       enableCinematicMotion: true,
       imagePreset: 'card',
       isMobileViewport: false,
@@ -68,19 +74,22 @@ function evaluateDeviceCapabilities(): AdaptiveMotionState {
   const conn = (navigator as any)?.connection;
   const saveData = Boolean(conn?.saveData);
   const effectiveType = typeof conn?.effectiveType === 'string' ? conn.effectiveType : '';
-  const slowConnection = effectiveType === 'slow-2g' || effectiveType === '2g';
+  const ultraSlowConnection = effectiveType === 'slow-2g' || effectiveType === '2g';
+  const slowNetwork = saveData || ultraSlowConnection || effectiveType === '3g';
 
   const cores = typeof navigator?.hardwareConcurrency === 'number' ? navigator.hardwareConcurrency : 8;
   const deviceMemory = typeof (navigator as any)?.deviceMemory === 'number' ? (navigator as any).deviceMemory : 8;
   const lowHardware = cores <= 2 || deviceMemory <= 2;
 
-  const lowPowerMode = reducedMotion || saveData || slowConnection || lowHardware;
+  const lowPowerMode = reducedMotion || saveData || ultraSlowConnection || lowHardware;
 
   return {
     reducedMotion,
     lowPowerMode,
-    enableCinematicMotion: !reducedMotion && !saveData && !slowConnection,
-    imagePreset: saveData || slowConnection ? 'thumb' : 'card',
+    slowNetwork,
+    saveData,
+    enableCinematicMotion: !reducedMotion && !saveData && !ultraSlowConnection,
+    imagePreset: saveData || ultraSlowConnection ? 'thumb' : 'card',
     isMobileViewport,
   };
 }

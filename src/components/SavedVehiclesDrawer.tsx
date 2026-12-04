@@ -12,7 +12,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { Vehicle, BusinessSettings } from '../types';
-import { formatCurrency, getImageUrl, getWhatsAppLink, safeOpenWhatsApp } from '../utils';
+import { formatCurrency, getOptimizedImageUrl, getWhatsAppLink, safeOpenWhatsApp } from '../utils';
 import { toggleSavedVehicle } from '../services/savedVehicles';
 import { trackFunnelEvent } from '../services/aiConsultantAnalytics';
 
@@ -129,8 +129,13 @@ export default function SavedVehiclesDrawer({
                     }}
                   >
                     <img
-                      src={getImageUrl(car.images?.[0])}
+                      src={getOptimizedImageUrl(car.images?.[0], 'thumb')}
                       alt={`${car.year} ${car.make} ${car.model}`}
+                      width={96}
+                      height={80}
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                     />
                     <div className="absolute bottom-1 left-1 bg-slate-950/80 text-amber-400 text-[9px] font-mono px-1 rounded">

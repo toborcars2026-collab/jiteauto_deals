@@ -1,7 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { MapPin, ArrowUpRight, CalendarCheck } from 'lucide-react';
 import { Vehicle } from '../types';
-import { formatCurrency, getOptimizedImageUrl, getVehicleCardSrcSet } from '../utils';
+import { formatCurrency, getOptimizedImageUrl, getVehicleCardSrcSet, getLqipImageUrl } from '../utils';
 import { FALLBACK_VEHICLE_IMAGE } from '../assets/visuals';
 import VehicleImageFallback from './VehicleImageFallback';
 import { useAdaptiveMotion } from '../hooks/useAdaptiveMotion';
@@ -11,16 +11,19 @@ interface VehicleCardProps {
   vehicle: Vehicle;
   onViewDetails: (vehicle: Vehicle) => void;
   onBookInspection: (vehicle: Vehicle) => void;
+  priority?: boolean;
 }
 
 export default function VehicleCard({
   vehicle,
   onViewDetails,
   onBookInspection,
+  priority = false,
 }: VehicleCardProps) {
   const { imagePreset } = useAdaptiveMotion();
   const [currentImgIdx, setCurrentImgIdx] = useState(0);
   const [imgErrored, setImgErrored] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
   const dragOccurredRef = useRef(false);
   const touchStartXRef = useRef(0);
   const touchStartYRef = useRef(0);
@@ -33,6 +36,7 @@ export default function VehicleCard({
   const activeImageRaw = images[currentImgIdx] || FALLBACK_VEHICLE_IMAGE;
   const activeImageUrl = getOptimizedImageUrl(activeImageRaw, imagePreset);
   const activeSrcSet = getVehicleCardSrcSet(activeImageRaw);
+  const activeLqipUrl = !imgLoaded ? getLqipImageUrl(activeImageRaw) : null;
 
   const isSold = vehicle.status === 'Sold';
   const isReserved = vehicle.status === 'Reserved';
@@ -51,6 +55,7 @@ export default function VehicleCard({
     if (Math.abs(deltaX) > 35 && Math.abs(deltaX) > Math.abs(deltaY)) {
       dragOccurredRef.current = true;
       setImgErrored(false);
+      setImgLoaded(false);
       if (deltaX < 0) {
         setCurrentImgIdx((prev) => (prev + 1) % images.length);
       } else {
@@ -85,28 +90,44 @@ export default function VehicleCard({
             />
           </div>
         ) : (
-          <img
-            key={currentImgIdx}
-            src={activeImageUrl}
-            srcSet={activeSrcSet}
-            sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 420px"
-            alt={`${vehicle.year} ${vehicle.make} ${vehicle.model}`}
-            width={480}
-            height={300}
-            loading="lazy"
-            decoding="async"
-            className={`h-full w-full object-cover cursor-pointer transition-transform duration-500 ${
-              isSold ? 'grayscale-[35%]' : 'group-hover:scale-[1.03]'
-            }`}
-            onClick={() => {
-              if (!dragOccurredRef.current) {
-                onViewDetails(vehicle);
-              }
-              dragOccurredRef.current = false;
-            }}
-            onError={() => setImgErrored(true)}
-            referrerPolicy="no-referrer"
-          />
+          <>
+            {activeLqipUrl && (
+              <img
+                src={activeLqipUrl}
+                alt=""
+                aria-hidden="true"
+                width={480}
+                height={300}
+                decoding="async"
+                className="absolute inset-0 h-full w-full object-cover scale-105 blur-md pointer-events-none select-none"
+                referrerPolicy="no-referrer"
+              />
+            )}
+            <img
+              key={currentImgIdx}
+              src={activeImageUrl}
+              srcSet={activeSrcSet}
+              sizes="(max-width: 640px) 92vw, (max-width: 1024px) 46vw, 400px"
+              alt={`${vehicle.year} ${vehicle.make} ${vehicle.model}`}
+              width={480}
+              height={300}
+              loading={priority && currentImgIdx === 0 ? 'eager' : 'lazy'}
+              fetchPriority={priority && currentImgIdx === 0 ? 'high' : 'low'}
+              decoding="async"
+              className={`relative z-[1] h-full w-full object-cover cursor-pointer transition-transform duration-500 ${
+                isSold ? 'grayscale-[35%]' : 'group-hover:scale-[1.03]'
+              }`}
+              onLoad={() => setImgLoaded(true)}
+              onClick={() => {
+                if (!dragOccurredRef.current) {
+                  onViewDetails(vehicle);
+                }
+                dragOccurredRef.current = false;
+              }}
+              onError={() => setImgErrored(true)}
+              referrerPolicy="no-referrer"
+            />
+          </>
         )}
 
         {/* Contrast Scrim */}
@@ -143,6 +164,7 @@ export default function VehicleCard({
                 onClick={(e) => {
                   e.stopPropagation();
                   setImgErrored(false);
+                  setImgLoaded(false);
                   setCurrentImgIdx(idx);
                 }}
                 className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${

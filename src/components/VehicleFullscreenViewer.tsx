@@ -3,6 +3,7 @@ import { X, ChevronLeft, ChevronRight, ArrowLeft, ZoomIn, ZoomOut, RotateCcw } f
 import { Vehicle } from '../types';
 import { getOptimizedImageUrl } from '../utils';
 import { FALLBACK_VEHICLE_IMAGE } from '../assets/visuals';
+import { useAdaptiveMotion } from '../hooks/useAdaptiveMotion';
 
 interface VehicleFullscreenViewerProps {
   vehicle: Vehicle;
@@ -21,11 +22,12 @@ export default function VehicleFullscreenViewer({
   onClose,
   onIndexChange,
 }: VehicleFullscreenViewerProps) {
+  const { saveData, slowNetwork } = useAdaptiveMotion();
   // Zoom & Pan state
   const [scale, setScale] = useState(1);
   const [position, setPosition] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
-  const [highResLoaded, setHighResLoaded] = useState(false);
+  const [readyHighResUrl, setReadyHighResUrl] = useState<string | null>(null);
 
   // References
   const containerRef = useRef<HTMLDivElement>(null);
@@ -51,7 +53,7 @@ export default function VehicleFullscreenViewer({
   const goToIndex = useCallback(
     (newIndex: number) => {
       resetZoom();
-      setHighResLoaded(false);
+      setReadyHighResUrl(null);
       onIndexChange(newIndex);
     },
     [onIndexChange, resetZoom]
@@ -112,19 +114,45 @@ export default function VehicleFullscreenViewer({
     }
   }, [currentIndex, isOpen]);
 
-  // Intelligently preload next and previous high-resolution images in background
+  // Silently pre-decode current high-res fullscreen photo (atomic swap with zero flicker),
+  // and gently warm ONLY the next slide's 'detail' version when not on constrained data.
+  const isZoomedIn = scale > 1.05;
   useEffect(() => {
-    if (!isOpen || images.length <= 1) return;
+    if (!isOpen) return;
+    let cancelled = false;
+    const activeRaw = images[currentIndex] || images[0] || FALLBACK_VEHICLE_IMAGE;
+    const targetDetailUrl = getOptimizedImageUrl(activeRaw, 'detail');
+    const targetHighResUrl = getOptimizedImageUrl(activeRaw, 'fullscreen');
 
-    const nextIdx = (currentIndex + 1) % images.length;
-    const prevIdx = (currentIndex - 1 + images.length) % images.length;
+    setReadyHighResUrl((prev) => (prev === targetHighResUrl ? prev : null));
 
-    const imgNext = new Image();
-    imgNext.src = getOptimizedImageUrl(images[nextIdx], 'fullscreen');
+    if (targetHighResUrl && targetHighResUrl !== targetDetailUrl && (!saveData || isZoomedIn)) {
+      const hiImg = new Image();
+      hiImg.decoding = 'async';
+      hiImg.onload = () => {
+        if (!cancelled) {
+          setReadyHighResUrl(targetHighResUrl);
+        }
+      };
+      hiImg.src = targetHighResUrl;
+    }
 
-    const imgPrev = new Image();
-    imgPrev.src = getOptimizedImageUrl(images[prevIdx], 'fullscreen');
-  }, [currentIndex, images, isOpen]);
+    let neighborTimer: number | undefined;
+    if (images.length > 1 && !saveData && !slowNetwork) {
+      neighborTimer = window.setTimeout(() => {
+        if (cancelled) return;
+        const nextIdx = (currentIndex + 1) % images.length;
+        const nextImg = new Image();
+        nextImg.decoding = 'async';
+        nextImg.src = getOptimizedImageUrl(images[nextIdx], 'detail');
+      }, 220);
+    }
+
+    return () => {
+      cancelled = true;
+      if (neighborTimer) window.clearTimeout(neighborTimer);
+    };
+  }, [currentIndex, images, isOpen, saveData, slowNetwork, isZoomedIn]);
 
   // Clamping helper for natural panning boundaries
   const clampPosition = useCallback(
@@ -423,11 +451,11 @@ export default function VehicleFullscreenViewer({
       >
         <img
           ref={imageRef}
-          src={highResLoaded ? highResUrl : detailUrl}
+          src={readyHighResUrl === highResUrl ? highResUrl : detailUrl}
           alt={`${vehicle.year} ${vehicle.make} ${vehicle.model} - view ${currentIndex + 1}`}
           loading="eager"
           decoding="async"
-          onLoad={() => setHighResLoaded(true)}
+          referrerPolicy="no-referrer"
           onError={(e) => {
             const target = e.currentTarget as HTMLImageElement;
             if (target.src !== FALLBACK_VEHICLE_IMAGE) {
@@ -511,9 +539,13 @@ export default function VehicleFullscreenViewer({
                   <img
                     src={getOptimizedImageUrl(img, 'thumb')}
                     alt=""
+                    width={80}
+                    height={56}
                     className="h-full w-full object-cover"
-                    loading="eager"
+                    loading={idx < 6 || Math.abs(idx - currentIndex) <= 3 ? 'eager' : 'lazy'}
+                    fetchPriority="low"
                     decoding="async"
+                    referrerPolicy="no-referrer"
                   />
                 </button>
               );

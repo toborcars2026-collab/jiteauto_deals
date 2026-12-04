@@ -744,33 +744,101 @@ export function getImageUrl(url: string | undefined | null): string {
   return normalized;
 }
 
-function buildCloudinaryUrl(url: string, width: number, quality = 'auto:good'): string {
-  // Inject Cloudinary responsive delivery transforms cleanly
+export function isConstrainedNetworkClient(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const conn = (navigator as any)?.connection;
+  if (!conn) return false;
+  if (conn.saveData) return true;
+  const eff = typeof conn.effectiveType === 'string' ? conn.effectiveType : '';
+  return eff === 'slow-2g' || eff === '2g' || eff === '3g';
+}
+
+function buildCloudinaryUrl(
+  url: string,
+  width: number,
+  quality = 'auto:good',
+  extraTransform?: string
+): string {
+  // Inject Cloudinary responsive delivery transforms cleanly without duplicate transform chains
   const uploadToken = '/image/upload/';
   const idx = url.indexOf(uploadToken);
   if (idx === -1) return url;
   const prefix = url.slice(0, idx + uploadToken.length);
-  const rest = url.slice(idx + uploadToken.length);
-  const firstSegment = rest.split('/')[0] || '';
-  if (firstSegment && !firstSegment.startsWith('v') && firstSegment.includes(',')) {
-    // If width transform already present, preserve custom crop/size; otherwise prepend width limit
-    if (/\bw_\d+/i.test(firstSegment) || /\bc_fill\b/i.test(firstSegment)) {
-      return url;
-    }
-    return `${prefix}c_limit,w_${width}/${rest}`;
+  const rest = url.slice(idx + uploadToken.length).replace(/^\/+/, '');
+  const segments = rest.split('/');
+  const firstSegment = segments[0] || '';
+
+  // Preserve explicit fixed aspect/fill banners (e.g., OG social cards c_fill,w_1200,h_630)
+  if (
+    firstSegment &&
+    !/^v\d+$/.test(firstSegment) &&
+    /\bc_(fill|crop|thumb|pad|lfill)\b/i.test(firstSegment) &&
+    /\bh_\d+/i.test(firstSegment) &&
+    !extraTransform
+  ) {
+    return url;
   }
-  return `${prefix}c_limit,w_${width},q_${quality},f_auto/${rest}`;
+
+  // Strip existing optimization-only transform segments (e.g. f_auto,q_auto) so width/quality are unified
+  while (
+    segments.length > 1 &&
+    !/^v\d+$/.test(segments[0]) &&
+    (segments[0].includes(',') || /^(c|w|h|q|f|dpr|e|fl)_/.test(segments[0]))
+  ) {
+    segments.shift();
+  }
+
+  const cleanRest = segments.join('/');
+  const transformParts = [`c_limit`, `w_${width}`, `q_${quality}`, `f_auto`];
+  if (extraTransform) {
+    transformParts.push(extraTransform);
+  }
+  return `${prefix}${transformParts.join(',')}/${cleanRest}`;
 }
 
-export function getOptimizedImageUrl(url: string | undefined | null, preset: 'card' | 'thumb' | 'detail' | 'fullscreen' | string = 'card'): string {
+export function getLqipImageUrl(url: string | undefined | null): string | null {
+  if (!url || typeof url !== 'string') return null;
+  const base = getImageUrl(url);
+  if (base && base.includes('res.cloudinary.com') && base.includes('/image/upload/')) {
+    return buildCloudinaryUrl(base, 48, 'auto:low', 'e_blur:350');
+  }
+  return null;
+}
+
+export function getOptimizedImageUrl(
+  url: string | undefined | null,
+  preset: 'lqip' | 'card' | 'thumb' | 'detail' | 'fullscreen' | string = 'card'
+): string {
   const base = getImageUrl(url);
   if (!base) return FALLBACK_VEHICLE_IMAGE;
 
   if (base.includes('res.cloudinary.com') && base.includes('/image/upload/')) {
-    if (preset === 'thumb') return buildCloudinaryUrl(base, 480, 'auto:eco');
-    if (preset === 'card') return buildCloudinaryUrl(base, 800, 'auto:good');
-    if (preset === 'detail') return buildCloudinaryUrl(base, 1400, 'auto:good');
-    if (preset === 'fullscreen') return buildCloudinaryUrl(base, 2200, 'auto:best');
+    const constrained = isConstrainedNetworkClient();
+    const isNarrowMobile = typeof window !== 'undefined' && window.innerWidth > 0 && window.innerWidth < 520;
+
+    if (preset === 'lqip') return buildCloudinaryUrl(base, 48, 'auto:low', 'e_blur:350');
+    if (preset === 'thumb') return buildCloudinaryUrl(base, constrained ? 200 : 280, 'auto:eco');
+    if (preset === 'card') {
+      return buildCloudinaryUrl(
+        base,
+        constrained ? 540 : 720,
+        constrained ? 'auto:eco' : 'auto:good'
+      );
+    }
+    if (preset === 'detail') {
+      return buildCloudinaryUrl(
+        base,
+        constrained ? 720 : isNarrowMobile ? 840 : 1080,
+        constrained ? 'auto:eco' : 'auto:good'
+      );
+    }
+    if (preset === 'fullscreen') {
+      return buildCloudinaryUrl(
+        base,
+        constrained ? 1400 : 1920,
+        constrained ? 'auto:good' : 'auto:best'
+      );
+    }
   }
 
   return base;
@@ -780,7 +848,10 @@ export function getVehicleCardSrcSet(url: string | undefined | null): string | u
   const base = getImageUrl(url);
   if (!base) return undefined;
   if (base.includes('res.cloudinary.com') && base.includes('/image/upload/')) {
-    return `${buildCloudinaryUrl(base, 480, 'auto:eco')} 480w, ${buildCloudinaryUrl(base, 800, 'auto:good')} 800w, ${buildCloudinaryUrl(base, 1200, 'auto:good')} 1200w`;
+    if (isConstrainedNetworkClient()) {
+      return `${buildCloudinaryUrl(base, 360, 'auto:eco')} 360w, ${buildCloudinaryUrl(base, 540, 'auto:eco')} 540w, ${buildCloudinaryUrl(base, 720, 'auto:good')} 720w`;
+    }
+    return `${buildCloudinaryUrl(base, 400, 'auto:eco')} 400w, ${buildCloudinaryUrl(base, 640, 'auto:good')} 640w, ${buildCloudinaryUrl(base, 960, 'auto:good')} 960w`;
   }
   return undefined;
 }
@@ -789,7 +860,10 @@ export function getVehicleDetailSrcSet(url: string | undefined | null): string |
   const base = getImageUrl(url);
   if (!base) return undefined;
   if (base.includes('res.cloudinary.com') && base.includes('/image/upload/')) {
-    return `${buildCloudinaryUrl(base, 800, 'auto:good')} 800w, ${buildCloudinaryUrl(base, 1400, 'auto:good')} 1400w, ${buildCloudinaryUrl(base, 2000, 'auto:best')} 2000w`;
+    if (isConstrainedNetworkClient()) {
+      return `${buildCloudinaryUrl(base, 480, 'auto:eco')} 480w, ${buildCloudinaryUrl(base, 720, 'auto:good')} 720w, ${buildCloudinaryUrl(base, 960, 'auto:good')} 960w`;
+    }
+    return `${buildCloudinaryUrl(base, 540, 'auto:eco')} 540w, ${buildCloudinaryUrl(base, 800, 'auto:good')} 800w, ${buildCloudinaryUrl(base, 1200, 'auto:good')} 1200w, ${buildCloudinaryUrl(base, 1600, 'auto:good')} 1600w`;
   }
   return undefined;
 }
@@ -1197,14 +1271,21 @@ export function preloadPrimaryImage(
 ): void {
   if (!rawUrl || typeof document === 'undefined') return;
   const url = getImageUrl(rawUrl);
-  if (!url) return;
+  if (!url || url === FALLBACK_VEHICLE_IMAGE) return;
 
   const existing = document.querySelector(`link[rel="preload"][href="${CSS.escape(url)}"]`);
   if (!existing) {
+    // Prevent stale link accumulation across vehicle modals (keep max 3 dynamic preloads)
+    const previousDynamic = document.querySelectorAll('link[data-jite-preload="1"]');
+    if (previousDynamic.length >= 3) {
+      previousDynamic[0].remove();
+    }
+
     const link = document.createElement('link');
     link.rel = 'preload';
     link.as = 'image';
     link.href = url;
+    link.setAttribute('data-jite-preload', '1');
     if (srcSet) link.imageSrcset = srcSet;
     if (sizes) link.imageSizes = sizes;
     link.fetchPriority = 'high';
@@ -1478,11 +1559,11 @@ export async function optimizeVehicleImage(
   file: File | Blob,
   maxWidth = 1920,
   maxHeight = 1920,
-  quality = 0.82
+  quality = 0.84
 ): Promise<OptimizedImageResult> {
   const originalSize = file.size || 0;
 
-  // Detect WebP support in canvas
+  // Detect WebP support in canvas (fallback cleanly to JPEG on older WebViews)
   let targetMimeType = 'image/webp';
   if (typeof document !== 'undefined') {
     try {
@@ -1492,53 +1573,87 @@ export async function optimizeVehicleImage(
       if (!testCanvas.toDataURL('image/webp').startsWith('data:image/webp')) {
         targetMimeType = 'image/jpeg';
       }
+      testCanvas.width = 0;
+      testCanvas.height = 0;
     } catch {
       targetMimeType = 'image/jpeg';
     }
   }
 
-  // If already compact (< 250KB) and in standard web format, avoid unnecessary re-compression
-  if (
+  // Only bypass encoding if file is ALREADY a compact modern format (WebP/AVIF <= 180KB);
+  // oversize-dimension JPEGs/PNGs still go through bitmap inspection and smart resize/WebP conversion.
+  const isAlreadyModernCompact =
     originalSize > 0 &&
-    originalSize <= 250 * 1024 &&
-    (file.type === 'image/webp' ||
-      file.type === 'image/jpeg' ||
-      file.type === 'image/png' ||
-      file.type === 'image/avif')
-  ) {
-    return {
-      blob: file,
-      mimeType: file.type || targetMimeType,
-      originalSize,
-      optimizedSize: originalSize,
-      width: 0,
-      height: 0,
-      isOptimized: true,
-    };
+    originalSize <= 180 * 1024 &&
+    (file.type === 'image/webp' || file.type === 'image/avif');
+
+  if (isAlreadyModernCompact) {
+    let knownWidth = 0;
+    let knownHeight = 0;
+    if (typeof createImageBitmap !== 'undefined') {
+      try {
+        const probe = await createImageBitmap(file);
+        knownWidth = probe.width || 0;
+        knownHeight = probe.height || 0;
+        probe.close();
+      } catch {}
+    }
+    if (knownWidth <= maxWidth && knownHeight <= maxHeight) {
+      return {
+        blob: file,
+        mimeType: file.type,
+        originalSize,
+        optimizedSize: originalSize,
+        width: knownWidth,
+        height: knownHeight,
+        isOptimized: true,
+      };
+    }
   }
+
+  const computeTargetDimensions = (srcW: number, srcH: number) => {
+    let width = srcW;
+    let height = srcH;
+    if (width > maxWidth || height > maxHeight) {
+      if (width / maxWidth > height / maxHeight) {
+        height = Math.max(1, Math.round((height * maxWidth) / width));
+        width = maxWidth;
+      } else {
+        width = Math.max(1, Math.round((width * maxHeight) / height));
+        height = maxHeight;
+      }
+    }
+    return { width, height, needsResize: width !== srcW || height !== srcH };
+  };
 
   try {
     // =========================================================================
-    // STAGE 1: Fast off-thread createImageBitmap (Android Chrome / Modern Browsers)
+    // STAGE 1: Fast off-thread createImageBitmap with low-RAM GPU texture cleanup
     // =========================================================================
     if (typeof createImageBitmap !== 'undefined') {
       try {
-        // Support EXIF orientation auto-rotation
         const bitmap = await (createImageBitmap as any)(file, { imageOrientation: 'from-image' }).catch(() =>
           createImageBitmap(file)
         );
 
-        let { width, height } = bitmap;
+        const srcW = bitmap.width || 0;
+        const srcH = bitmap.height || 0;
 
-        if (width > 0 && height > 0) {
-          if (width > maxWidth || height > maxHeight) {
-            if (width / maxWidth > height / maxHeight) {
-              height = Math.round((height * maxWidth) / width);
-              width = maxWidth;
-            } else {
-              width = Math.round((width * maxHeight) / height);
-              height = maxHeight;
-            }
+        if (srcW > 0 && srcH > 0) {
+          const { width, height, needsResize } = computeTargetDimensions(srcW, srcH);
+
+          // If original is already compact web JPEG (<= 180KB) within max bounds, skip lossy re-encode
+          if (!needsResize && originalSize > 0 && originalSize <= 180 * 1024 && file.type === 'image/jpeg') {
+            bitmap.close();
+            return {
+              blob: file,
+              mimeType: 'image/jpeg',
+              originalSize,
+              optimizedSize: originalSize,
+              width: srcW,
+              height: srcH,
+              isOptimized: true,
+            };
           }
 
           const canvas = document.createElement('canvas');
@@ -1555,8 +1670,11 @@ export async function optimizeVehicleImage(
             const blob = await new Promise<Blob | null>((resolve) =>
               canvas.toBlob(resolve, targetMimeType, quality)
             );
+            // Release backing memory immediately for entry-level Android devices
+            canvas.width = 0;
+            canvas.height = 0;
 
-            if (blob && blob.size > 0 && blob.size < (originalSize || Infinity)) {
+            if (blob && blob.size > 0 && (needsResize || blob.size < (originalSize || Infinity))) {
               return {
                 blob,
                 mimeType: targetMimeType,
@@ -1611,23 +1729,29 @@ export async function optimizeVehicleImage(
         img.onload = () => {
           clearTimeout(timeout);
           try {
-            let width = img.naturalWidth || img.width;
-            let height = img.naturalHeight || img.height;
+            const srcW = img.naturalWidth || img.width;
+            const srcH = img.naturalHeight || img.height;
 
-            if (!width || !height) {
+            if (!srcW || !srcH) {
               cleanup();
               resolve(null);
               return;
             }
 
-            if (width > maxWidth || height > maxHeight) {
-              if (width / maxWidth > height / maxHeight) {
-                height = Math.round((height * maxWidth) / width);
-                width = maxWidth;
-              } else {
-                width = Math.round((width * maxHeight) / height);
-                height = maxHeight;
-              }
+            const { width, height, needsResize } = computeTargetDimensions(srcW, srcH);
+
+            if (!needsResize && originalSize > 0 && originalSize <= 180 * 1024 && file.type === 'image/jpeg') {
+              cleanup();
+              resolve({
+                blob: file,
+                mimeType: 'image/jpeg',
+                originalSize,
+                optimizedSize: originalSize,
+                width: srcW,
+                height: srcH,
+                isOptimized: true,
+              });
+              return;
             }
 
             const canvas = document.createElement('canvas');
@@ -1647,8 +1771,10 @@ export async function optimizeVehicleImage(
 
             canvas.toBlob(
               (blob) => {
+                canvas.width = 0;
+                canvas.height = 0;
                 cleanup();
-                if (blob && blob.size > 0 && blob.size < (originalSize || Infinity)) {
+                if (blob && blob.size > 0 && (needsResize || blob.size < (originalSize || Infinity))) {
                   resolve({
                     blob,
                     mimeType: targetMimeType,
@@ -2741,7 +2867,7 @@ export async function uploadVehicleImageWithRecovery(params: {
   await notifyAdminActivityPulse();
   onProgress?.(4, 0, file.size, 'Optimizing photograph...', 'optimizing');
 
-  const optimizedResult = await optimizeVehicleImage(file, 2048, 2048, 0.86);
+  const optimizedResult = await optimizeVehicleImage(file, 1920, 1920, 0.84);
   if (aborted) throw new Error('Upload cancelled.');
 
   if (optimizedResult.blob.size > 15 * 1024 * 1024) {

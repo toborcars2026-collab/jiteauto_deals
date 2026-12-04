@@ -1,7 +1,14 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { ChevronLeft, ChevronRight, Car, MessageSquare, Check, MapPin, ArrowRight } from 'lucide-react';
 import { Vehicle } from '../types';
-import { formatCurrency, getOptimizedImageUrl, getVehicleCardSrcSet, getSlideshowVehicles } from '../utils';
+import {
+  formatCurrency,
+  getOptimizedImageUrl,
+  getVehicleCardSrcSet,
+  getLqipImageUrl,
+  getSlideshowVehicles,
+  isConstrainedNetworkClient,
+} from '../utils';
 import { HERO_SHOWROOM_BACKDROP, FALLBACK_VEHICLE_IMAGE } from '../assets/visuals';
 import { useAdaptiveMotion } from '../hooks/useAdaptiveMotion';
 import VehicleImageFallback from './VehicleImageFallback';
@@ -78,9 +85,9 @@ export default function Hero({
     }
   }, [count]);
 
-  // Defer preloading strictly to the next upcoming slide during browser idle time
+  // Defer preloading strictly to the next upcoming slide during browser idle time (skip on Save-Data / 2G-3G)
   useEffect(() => {
-    if (count <= 1) return;
+    if (count <= 1 || isConstrainedNetworkClient()) return;
     const nextIdx = (activeVehicleIndex + 1) % count;
     const raw = slideshowVehicles[nextIdx]?.images?.[0];
     if (!raw) return;
@@ -464,23 +471,37 @@ export default function Hero({
                               subtitle={veh.location || 'Nigeria'}
                             />
                           ) : (
-                            <img
-                              src={imageSrc}
-                              srcSet={getVehicleCardSrcSet(veh.images?.[0])}
-                              sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 560px"
-                              width={640}
-                              height={440}
-                              alt={`${veh.year} ${veh.make} ${veh.model}`}
-                              referrerPolicy="no-referrer"
-                              loading={idx === trackIndex || idx === trackIndex + 1 ? 'eager' : 'lazy'}
-                              fetchPriority={idx === trackIndex ? 'high' : 'low'}
-                              decoding="async"
-                              onError={() =>
-                                setFailedImages((prev) => ({ ...prev, [slideKey]: true }))
-                              }
-                              className="w-full h-full object-cover select-none pointer-events-none"
-                              draggable={false}
-                            />
+                            <>
+                              {getLqipImageUrl(veh.images?.[0]) && (
+                                <img
+                                  src={getLqipImageUrl(veh.images?.[0])!}
+                                  alt=""
+                                  aria-hidden="true"
+                                  width={640}
+                                  height={440}
+                                  decoding="async"
+                                  className="absolute inset-0 w-full h-full object-cover scale-105 blur-md select-none pointer-events-none"
+                                  referrerPolicy="no-referrer"
+                                />
+                              )}
+                              <img
+                                src={imageSrc}
+                                srcSet={getVehicleCardSrcSet(veh.images?.[0])}
+                                sizes="(max-width: 640px) 92vw, (max-width: 1024px) 48vw, 560px"
+                                width={640}
+                                height={440}
+                                alt={`${veh.year} ${veh.make} ${veh.model}`}
+                                referrerPolicy="no-referrer"
+                                loading={idx === trackIndex || idx === trackIndex + 1 ? 'eager' : 'lazy'}
+                                fetchPriority={idx === trackIndex ? 'high' : 'low'}
+                                decoding="async"
+                                onError={() =>
+                                  setFailedImages((prev) => ({ ...prev, [slideKey]: true }))
+                                }
+                                className="relative z-[1] w-full h-full object-cover select-none pointer-events-none"
+                                draggable={false}
+                              />
+                            </>
                           )}
 
                           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-slate-950/20 pointer-events-none" />

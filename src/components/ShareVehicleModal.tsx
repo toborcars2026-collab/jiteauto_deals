@@ -19,7 +19,7 @@ import {
   getVehicleShareUrl,
   getVehicleSocialShareLinks,
   isVehicleActive,
-  getImageUrl,
+  getOptimizedImageUrl,
   safeOpenWhatsApp
 } from '../utils';
 
@@ -146,8 +146,12 @@ export default function ShareVehicleModal({ vehicle, isOpen, onClose }: ShareVeh
             {/* Vehicle Summary Preview Card */}
             <div className="flex gap-3.5 p-3.5 rounded-2xl bg-slate-50 border border-slate-200/70">
               <img
-                src={getImageUrl(vehicle.images && vehicle.images[0])}
+                src={getOptimizedImageUrl(vehicle.images && vehicle.images[0], 'thumb')}
                 alt={shareDetails.title}
+                width={96}
+                height={96}
+                loading="lazy"
+                decoding="async"
                 className="w-20 h-20 sm:w-24 sm:h-24 object-cover rounded-xl shrink-0 bg-slate-200"
                 referrerPolicy="no-referrer"
               />

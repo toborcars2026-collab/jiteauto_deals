@@ -1,7 +1,7 @@
 import React from 'react';
 import { X, Trash2, MessageSquare, Check, Car, ChevronRight, HelpCircle, ArrowRight } from 'lucide-react';
 import { Vehicle, BusinessSettings } from '../types';
-import { formatCurrency, getImageUrl, getWhatsAppLink, safeOpenWhatsApp } from '../utils';
+import { formatCurrency, getOptimizedImageUrl, getVehicleCardSrcSet, getWhatsAppLink, safeOpenWhatsApp } from '../utils';
 import { trackFunnelEvent, trackVehicleEnquiryStats } from '../services/aiConsultantAnalytics';
 
 interface CompareVehiclesModalProps {
@@ -168,7 +168,14 @@ export default function CompareVehiclesModal({
                     {/* Image & Remove */}
                     <div className="relative aspect-[16/10] bg-slate-900">
                       <img
-                        src={getImageUrl(v.images?.[0])}
+                        src={getOptimizedImageUrl(v.images?.[0], 'card')}
+                        srcSet={getVehicleCardSrcSet(v.images?.[0])}
+                        sizes="(max-width: 640px) 92vw, 320px"
+                        width={480}
+                        height={300}
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
                         alt={`${v.year} ${v.make} ${v.model}`}
                         className="w-full h-full object-cover cursor-pointer"
                         onClick={() => {

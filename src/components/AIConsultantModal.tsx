@@ -23,7 +23,8 @@ import { Vehicle, AIConsultantMessage, BusinessSettings } from '../types';
 import { FALLBACK_VEHICLE_IMAGE } from '../assets/visuals';
 import {
   formatCurrency,
-  getImageUrl,
+  getOptimizedImageUrl,
+  getVehicleCardSrcSet,
   getWhatsAppLink,
   safeOpenWhatsApp,
   saveLead,
@@ -408,7 +409,13 @@ You can also start an immediate WhatsApp chat below:`,
                         >
                           <div className="relative aspect-[16/10] w-full bg-slate-900 overflow-hidden">
                             <img
-                              src={getImageUrl(car.images?.[0])}
+                              src={getOptimizedImageUrl(car.images?.[0], 'card')}
+                              srcSet={getVehicleCardSrcSet(car.images?.[0])}
+                              sizes="(max-width: 640px) 86vw, 280px"
+                              width={480}
+                              height={300}
+                              loading="lazy"
+                              decoding="async"
                               alt={`${car.year} ${car.make} ${car.model}`}
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
                               onError={(e) => {

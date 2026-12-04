@@ -8,7 +8,7 @@ import {
   getWhatsAppLink,
   safeOpenWhatsApp,
   saveInquiry,
-  getImageUrl,
+  getOptimizedImageUrl,
 } from '../utils';
 
 interface InspectionBookingModalProps {
@@ -60,7 +60,7 @@ export default function InspectionBookingModal({
   const vehicleTitle = `${vehicle.year} ${vehicle.make} ${vehicle.model}`.trim();
   const vehiclePriceFormatted = formatCurrency(vehicle.price);
   const vehicleLocation = vehicle.location || 'Abuja';
-  const vehicleThumb = vehicle.images && vehicle.images.length > 0 ? getImageUrl(vehicle.images[0]) : null;
+  const vehicleThumb = vehicle.images && vehicle.images.length > 0 ? getOptimizedImageUrl(vehicle.images[0], 'thumb') : null;
 
   const effectiveTime = isCustomTimeActive ? customTime.trim() : preferredTime.trim();
 
@@ -181,8 +181,12 @@ export default function InspectionBookingModal({
                 <img
                   src={vehicleThumb}
                   alt={vehicleTitle}
+                  width={72}
+                  height={72}
                   className="w-16 h-16 sm:w-18 sm:h-18 rounded-xl object-cover shrink-0 border border-slate-200 bg-slate-200"
                   loading="eager"
+                  decoding="async"
+                  referrerPolicy="no-referrer"
                   onError={(e) => {
                     e.currentTarget.style.display = 'none';
                   }}

@@ -63,6 +63,7 @@ export default function FeaturedVehicles({
                 vehicle={vehicle}
                 onViewDetails={onViewDetails}
                 onBookInspection={onBookInspection}
+                priority={idx < 2}
               />
             </Reveal>
           ))}
