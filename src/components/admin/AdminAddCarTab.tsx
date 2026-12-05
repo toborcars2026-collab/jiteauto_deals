@@ -26,6 +26,8 @@ import {
   Image as ImageIcon,
 } from 'lucide-react';
 import { auth } from '../../firebase';
+import { isSupabaseClientConfigured } from '../../lib/supabase';
+import { ensureAdminSessionReady } from '../../services/adminAuth';
 import { Vehicle, VehicleImageRecord } from '../../types';
 import { recordAdminAuditLog } from '../../services/adminAudit';
 import {
@@ -324,6 +326,13 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
   photoCardsRef.current = photoCards;
   const draftVehicleIdRef = useRef<string>(draftVehicleId);
   draftVehicleIdRef.current = draftVehicleId;
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   // Lightbox Preview inside Editor
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
@@ -979,9 +988,42 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
       return;
     }
 
-    if (activeCount > 0) {
+    const hasInFlightUploads = (cards: PhotoCardItem[]) =>
+      cards.some((p) =>
+        ['waiting', 'optimizing', 'signing', 'uploading', 'retrying'].includes(p.status)
+      );
+
+    if (hasInFlightUploads(photoCardsRef.current)) {
+      setIsPublishing(true);
+      while (isMountedRef.current && hasInFlightUploads(photoCardsRef.current)) {
+        const liveCards = photoCardsRef.current;
+        const currentFailed = liveCards.filter((p) => p.status === 'error').length;
+        if (currentFailed > 0) {
+          setIsPublishing(false);
+          setPublishStatusText('');
+          setErrorMsg(
+            `${currentFailed} photograph${currentFailed > 1 ? 's' : ''} failed to upload. Please click "Retry Photo" or remove failed items before publishing.`
+          );
+          return;
+        }
+        const remaining = liveCards.filter((p) =>
+          ['waiting', 'optimizing', 'signing', 'uploading', 'retrying'].includes(p.status)
+        ).length;
+        setPublishStatusText(
+          `Finishing upload of ${remaining} remaining photograph${remaining > 1 ? 's' : ''} before publishing...`
+        );
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      if (!isMountedRef.current) return;
+    }
+
+    const liveCards = photoCardsRef.current;
+    const postUploadFailed = liveCards.filter((p) => p.status === 'error').length;
+    if (postUploadFailed > 0) {
+      setIsPublishing(false);
+      setPublishStatusText('');
       setErrorMsg(
-        `Please wait for the remaining ${activeCount} photograph${activeCount > 1 ? 's' : ''} to finish uploading.`
+        `${postUploadFailed} photograph${postUploadFailed > 1 ? 's' : ''} failed to upload. Please click "Retry Photo" or remove failed items before publishing.`
       );
       return;
     }
@@ -990,7 +1032,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
     const finalImageMetadata: VehicleImageRecord[] = [];
     const targetId = carData.id || draftVehicleId;
 
-    photoCards.forEach((card, idx) => {
+    liveCards.forEach((card, idx) => {
       const url = card.uploadedUrl || (card.isExistingUrl ? card.previewUrl : '');
       if (!url) return;
       finalImageUrls.push(url);
@@ -1012,14 +1054,29 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
     });
 
     if (finalImageUrls.length === 0) {
+      setIsPublishing(false);
+      setPublishStatusText('');
       setErrorMsg('No completed image URLs available to publish. Please upload at least one photograph.');
       return;
     }
 
     setIsPublishing(true);
-    setPublishStatusText('Saving vehicle record & photo metadata to database...');
+    setPublishStatusText('Verifying secure administrator database session...');
 
     try {
+      const readiness = await ensureAdminSessionReady({
+        requireCloudDbToken: !isSupabaseClientConfigured(),
+      });
+      if (!readiness.ready) {
+        setErrorMsg(
+          readiness.error ||
+            'Action Required: Cloud database session token missing. Please sign in again.'
+        );
+        return;
+      }
+
+      setPublishStatusText('Saving vehicle record & photo metadata to database...');
+
       const payload: Vehicle = normalizeVehicleData({
         id: targetId,
         make,

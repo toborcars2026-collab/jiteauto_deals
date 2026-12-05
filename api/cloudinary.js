@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { verifyRequestAdmin } from './admin-auth.js';
+import { verifyRequestAdmin, syncRefreshedCookies } from './admin-auth.js';
 import { readStore } from './data.js';
 import { firestoreQueryCollection } from './firestore-rest.js';
 import { applyCorsHeaders } from '../lib/cors.js';
@@ -20,7 +20,7 @@ function setHeaders(req, res) {
   applyCorsHeaders(req, res, {
     isPrivate: true,
     methods: 'GET, POST, OPTIONS',
-    allowHeaders: 'Content-Type, Authorization, x-firebase-id-token, x-supabase-access-token',
+    allowHeaders: 'Content-Type, Authorization, X-Requested-With, x-firebase-id-token, x-firebase-refresh-token, x-supabase-access-token',
     extraNoSniff: true,
   });
 }
@@ -138,6 +138,7 @@ export default async function handler(req, res) {
     );
     return;
   }
+  syncRefreshedCookies(req, res, adminCheck);
 
   const urlObj = new URL(req.url || '/', 'http://localhost');
   const action = String(req.query?.action || urlObj.searchParams.get('action') || 'status')

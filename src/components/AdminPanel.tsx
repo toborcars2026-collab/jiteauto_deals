@@ -29,11 +29,13 @@ import {
   Bell,
 } from 'lucide-react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
-import { auth } from '../firebase';
+import { auth, waitForFirebaseAuthReady } from '../firebase';
+import { isSupabaseClientConfigured } from '../lib/supabase';
 import {
   getAdminAuthStatus,
   getCurrentServerAdminSession,
   restoreServerAdminSession,
+  ensureAdminSessionReady,
   verifyCurrentAdminSession,
   syncAdminProfileInFirestore,
   signInAdminWithEmailPassword,
@@ -134,6 +136,7 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
   const [authError, setAuthError] = useState<string | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
   const [dashboardBanner, setDashboardBanner] = useState<string | null>(null);
+  const [cloudSyncWarning, setCloudSyncWarning] = useState<string | null>(null);
 
   // Command Centre Workspace State
   const [activeTab, setActiveTab] = useState<AdminSectionTab>('overview');
@@ -193,8 +196,17 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
       }
     });
 
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    const unsubscribe = onAuthStateChanged(auth, async (observedUser) => {
       if (!mounted) return;
+
+      let user = observedUser;
+      if (!user) {
+        const hydratedUser = await waitForFirebaseAuthReady();
+        if (!mounted) return;
+        if (hydratedUser) {
+          user = hydratedUser;
+        }
+      }
 
       let srvSession = getCurrentServerAdminSession();
       if (!user) {
@@ -212,6 +224,7 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
             if (!mounted) return;
             setCurrentAdminUser(null);
             setAdminProfile(null);
+            setCloudSyncWarning(null);
             setIsAuthenticated(false);
             setIsVerifyingSession(false);
             setAuthError('Your administrator session timed out due to inactivity. Please sign in again.');
@@ -224,6 +237,15 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
           setTimeoutMinutes(activeTimeout);
           touchAdminActivity(activeTimeout);
           lastActivityRef.current = Date.now();
+          if (!isSupabaseClientConfigured() && !srvSession.firebaseIdToken) {
+            setCloudSyncWarning(
+              srvSession.firebaseSyncCode === 'FIREBASE_PASSWORD_MISMATCH'
+                ? 'Your dashboard password differs from your Cloud Firestore administrator password. Update your password under Security & Account or sign in with Google before publishing vehicles.'
+                : 'Cloud Firestore session token could not be synced automatically. Please verify your password under Security & Account or sign in with Google.'
+            );
+          } else {
+            setCloudSyncWarning(null);
+          }
           setIsAuthenticated(true);
           setIsVerifyingSession(false);
           return;
@@ -231,6 +253,7 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
 
         setCurrentAdminUser(null);
         setAdminProfile(null);
+        setCloudSyncWarning(null);
         setIsAuthenticated(false);
         setIsVerifyingSession(false);
         return;
@@ -246,6 +269,7 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
         if (!mounted) return;
         setCurrentAdminUser(null);
         setAdminProfile(null);
+        setCloudSyncWarning(null);
         setIsAuthenticated(false);
         setIsVerifyingSession(false);
         setAuthError('Your administrator session timed out due to inactivity. Please sign in again.');
@@ -256,11 +280,22 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
       if (!mounted) return;
 
       if (verification.authorized) {
-        const profile = await syncAdminProfileInFirestore(user);
+        const syncedProfile = await syncAdminProfileInFirestore(user).catch(() => null);
         if (!mounted) return;
-        const activeTimeout = profile?.inactivityTimeoutMinutes || 30;
+        const resolvedProfile: AdminProfile = syncedProfile || {
+          uid: verification.uid || user.uid,
+          email: verification.email || user.email || '',
+          displayName: user.displayName || 'Administrator',
+          role: verification.role || 'admin',
+          authMethods: user.providerData?.map((p) => p.providerId).filter(Boolean) || ['google.com'],
+          active: true,
+          inactivityTimeoutMinutes: 30,
+          authMode: 'google-firebase',
+        };
+        const activeTimeout = resolvedProfile.inactivityTimeoutMinutes || 30;
         setCurrentAdminUser(user);
-        setAdminProfile(profile);
+        setAdminProfile(resolvedProfile);
+        setCloudSyncWarning(null);
         setTimeoutMinutes(activeTimeout);
         touchAdminActivity(activeTimeout);
         lastActivityRef.current = Date.now();
@@ -272,6 +307,7 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
         if (!mounted) return;
         setCurrentAdminUser(null);
         setAdminProfile(null);
+        setCloudSyncWarning(null);
         setIsAuthenticated(false);
         setIsVerifyingSession(false);
       }
@@ -407,6 +443,47 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
     };
   }, [isAuthenticated, timeoutMinutes, handleSignOut]);
 
+  // 4. Proactive Background Token Keep-Alive & Tab-Focus Session Renewal
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
+    const refreshSessionTokens = async (silent = false) => {
+      if (isAdminSessionTimedOut(timeoutMinutes)) return;
+      try {
+        if (auth.currentUser) {
+          await auth.currentUser.getIdToken(false).catch(() => auth.currentUser?.getIdToken(true));
+          setCloudSyncWarning(null);
+        } else {
+          const readiness = await ensureAdminSessionReady({
+            requireCloudDbToken: !isSupabaseClientConfigured(),
+            forceRefresh: false,
+            silent,
+          });
+          if (readiness.ready) {
+            setCloudSyncWarning(null);
+          }
+        }
+      } catch {
+        // Non-blocking background refresh
+      }
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      refreshSessionTokens(false);
+    };
+
+    const keepAliveInterval = window.setInterval(() => refreshSessionTokens(true), 20 * 60 * 1000);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    return () => {
+      window.clearInterval(keepAliveInterval);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [isAuthenticated, timeoutMinutes]);
+
   // Handlers
   const handleEmailPasswordSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -428,6 +505,15 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
       setTimeoutMinutes(mins);
       touchAdminActivity(mins);
       setPasswordInput('');
+      if (!isSupabaseClientConfigured() && !res.serverSession.firebaseIdToken) {
+        setCloudSyncWarning(
+          res.serverSession.firebaseSyncCode === 'FIREBASE_PASSWORD_MISMATCH'
+            ? 'Your dashboard password differs from your Cloud Firestore administrator password. Update your password under Security & Account or sign in with Google before publishing vehicles.'
+            : 'Cloud Firestore session token could not be synced automatically. Open Security & Account or sign in with Google to enable publishing.'
+        );
+      } else {
+        setCloudSyncWarning(null);
+      }
       setDashboardBanner(AUTH_MESSAGES.LOGIN_WELCOME);
       setIsAuthenticated(true);
       lastActivityRef.current = Date.now();
@@ -1212,6 +1298,32 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                 className="px-3 py-2 bg-white border border-amber-300 text-amber-950 rounded-xl font-bold text-xs cursor-pointer"
               >
                 Sign Out
+              </button>
+            </div>
+          </div>
+        )}
+
+        {cloudSyncWarning && (
+          <div className="mx-4 sm:mx-8 mt-4 p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert size={18} className="text-amber-600 shrink-0 mt-0.5" />
+              <span>{cloudSyncWarning}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setActiveTab('security')}
+                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl font-bold text-xs cursor-pointer"
+              >
+                Open Security & Account
+              </button>
+              <button
+                type="button"
+                onClick={() => setCloudSyncWarning(null)}
+                aria-label="Dismiss cloud sync warning"
+                className="text-amber-700 hover:text-amber-950 p-1 cursor-pointer"
+              >
+                <X size={15} />
               </button>
             </div>
           </div>

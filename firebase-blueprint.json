@@ -158,8 +158,12 @@
         "active": { "type": "boolean" },
         "inactivityTimeoutMinutes": { "type": "number" },
         "lastLoginAt": { "type": "string" },
+        "authorizedAt": { "type": "string" },
         "createdAt": { "type": "string" },
-        "updatedAt": { "type": "string" }
+        "updatedAt": { "type": "string" },
+        "authMode": { "type": "string", "enum": ["server-credentials", "google-firebase"] },
+        "firebaseSynced": { "type": "boolean" },
+        "envManaged": { "type": "boolean" }
       },
       "required": ["uid", "email", "role", "active"]
     },
@@ -170,7 +174,10 @@
       "properties": {
         "setupCompleted": { "type": "boolean" },
         "setupCompletedAt": { "type": "string" },
-        "updatedAt": { "type": "string" }
+        "updatedAt": { "type": "string" },
+        "primaryAdminUid": { "type": "string" },
+        "dashboardOverride": { "type": "boolean" },
+        "passwordUpdatedAt": { "type": "string" }
       },
       "required": ["setupCompleted"]
     },

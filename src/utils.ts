@@ -1889,8 +1889,9 @@ export async function uploadVehicleImageFile(
 
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const useSupabaseStorage = isSupabaseClientConfigured();
-  const { auth, storage } = await loadFirebaseCore();
-  const isStorageReady = !useSupabaseStorage && auth.currentUser ? await isFirebaseStorageReachable() : false;
+  const { auth, storage, waitForFirebaseAuthReady } = await loadFirebaseCore();
+  const readyUser = await waitForFirebaseAuthReady();
+  const isStorageReady = !useSupabaseStorage && (readyUser || auth.currentUser) ? await isFirebaseStorageReachable() : false;
 
   if (isStorageReady) {
     try {
@@ -1927,61 +1928,67 @@ export async function uploadVehicleImageFile(
   }
 
   const base64Data = await readBlobAsDataUrl(uploadBlob);
-  const { getActiveAdminBearerToken } = await loadAdminAuth();
-  const bearerToken = await getActiveAdminBearerToken();
+  const sendXhrUpload = async (forceRefresh: boolean) => {
+    const authHeaders = await getAdminAuthHeaders(forceRefresh);
+    return new Promise<{ status: number; statusText: string; data: any }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/upload-vehicle-image', true);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader('Content-Type', 'application/json');
+      Object.entries(authHeaders).forEach(([k, v]) => {
+        xhr.setRequestHeader(k, v);
+      });
 
-  return new Promise<string>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/upload-vehicle-image', true);
-    xhr.setRequestHeader('Content-Type', 'application/json');
-    if (bearerToken) {
-      xhr.setRequestHeader('Authorization', `Bearer ${bearerToken}`);
-    }
-
-    if (xhr.upload && onProgress) {
-      xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable && e.total > 0) {
-          const rawPercent = Math.round((e.loaded / e.total) * 100);
-          onProgress(
-            Math.min(99, Math.max(10, rawPercent)),
-            e.loaded,
-            e.total,
-            optimizedResult.statusNote
-          );
-        }
-      };
-    }
-
-    xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) {
-        try {
-          const res = JSON.parse(xhr.responseText);
-          if (res.url) {
-            if (onProgress) onProgress(100, uploadBlob.size, uploadBlob.size);
-            resolve(res.url);
-          } else {
-            reject(new Error('Server did not return a valid photo URL'));
+      if (xhr.upload && onProgress) {
+        xhr.upload.onprogress = (e) => {
+          if (e.lengthComputable && e.total > 0) {
+            const rawPercent = Math.round((e.loaded / e.total) * 100);
+            onProgress(
+              Math.min(99, Math.max(10, rawPercent)),
+              e.loaded,
+              e.total,
+              optimizedResult.statusNote
+            );
           }
-        } catch (e: any) {
-          reject(new Error('Invalid response from upload server: ' + e.message));
-        }
-      } else {
-        reject(new Error(`Upload failed with HTTP ${xhr.status}: ${xhr.statusText}`));
+        };
       }
-    };
 
-    xhr.onerror = () => reject(new Error('Network error during photo upload. Please check your connection.'));
-    xhr.ontimeout = () => reject(new Error('Upload timed out. Please retry.'));
-    xhr.timeout = 45000;
+      xhr.onload = () => {
+        let parsed: any = {};
+        try {
+          parsed = JSON.parse(xhr.responseText);
+        } catch {}
+        resolve({ status: xhr.status, statusText: xhr.statusText, data: parsed });
+      };
 
-    xhr.send(
-      JSON.stringify({
-        vehicleId: cleanId,
-        base64Data,
-        filename: `img_${index + 1}.${fileExt}`,
-      })
-    );
-  });
+      xhr.onerror = () => reject(new Error('Network error during photo upload. Please check your connection.'));
+      xhr.ontimeout = () => reject(new Error('Upload timed out. Please retry.'));
+      xhr.timeout = 45000;
+
+      xhr.send(
+        JSON.stringify({
+          vehicleId: cleanId,
+          base64Data,
+          filename: `img_${index + 1}.${fileExt}`,
+        })
+      );
+    });
+  };
+
+  let uploadRes = await sendXhrUpload(false);
+  if (uploadRes.status === 401) {
+    uploadRes = await sendXhrUpload(true);
+  }
+  if (uploadRes.status >= 200 && uploadRes.status < 300) {
+    if (uploadRes.data?.url) {
+      if (onProgress) onProgress(100, uploadBlob.size, uploadBlob.size);
+      return uploadRes.data.url;
+    }
+    throw new Error('Server did not return a valid photo URL');
+  }
+  throw new Error(
+    uploadRes.data?.error || `Upload failed with HTTP ${uploadRes.status}: ${uploadRes.statusText}`
+  );
 }
 
 export interface SupabaseStorageStatus {
@@ -2366,11 +2373,39 @@ async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<string,
   return buildAdminAuthHeaders(forceRefresh);
 }
 
+function isFirebaseTokenExpiredError(error: unknown): boolean {
+  const code = String((error as any)?.code || '').toLowerCase();
+  const msg = String((error as any)?.message || error || '').toLowerCase();
+  return (
+    code.includes('unauthenticated') ||
+    code.includes('token-expired') ||
+    msg.includes('unauthenticated') ||
+    msg.includes('token-expired') ||
+    msg.includes('id-token-expired') ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('invalid authentication credentials')
+  );
+}
+
+async function ensureSessionBeforeWrite(requireCloudDbToken: boolean): Promise<void> {
+  const { ensureAdminSessionReady } = await loadAdminAuth();
+  const readiness = await ensureAdminSessionReady({ requireCloudDbToken });
+  if (!readiness.ready) {
+    throw new Error(
+      readiness.error || 'Action Required: Cloud database session token missing. Please sign in again.'
+    );
+  }
+}
+
 export async function fetchWithAdminAuth(
   input: RequestInfo | URL,
   init: RequestInit = {}
 ): Promise<Response> {
-  const authHeaders = await getAdminAuthHeaders(false);
+  let authHeaders = await getAdminAuthHeaders(false);
+  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
+    authHeaders = await getAdminAuthHeaders(true);
+  }
+
   const firstHeaders = new Headers(init.headers || {});
   Object.entries(authHeaders).forEach(([k, v]) => {
     if (!firstHeaders.has(k)) firstHeaders.set(k, v);
@@ -3028,12 +3063,10 @@ export async function deleteVehicleCloudinaryAssets(params: {
   skippedShared: string[];
   notConfigured?: boolean;
 }> {
-  const headers = await getAdminAuthHeaders();
-  const res = await fetch('/api/cloudinary?action=delete', {
+  const res = await fetchWithAdminAuth('/api/cloudinary?action=delete', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...headers,
     },
     body: JSON.stringify(params),
   });
@@ -3059,8 +3092,9 @@ export async function uploadVehicleImageDataUrl(
 
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const useSupabaseStorage = isSupabaseClientConfigured();
-  const { auth, storage } = await loadFirebaseCore();
-  const isStorageReady = !useSupabaseStorage ? await isFirebaseStorageReachable() : false;
+  const { auth, storage, waitForFirebaseAuthReady } = await loadFirebaseCore();
+  const readyUser = await waitForFirebaseAuthReady();
+  const isStorageReady = !useSupabaseStorage && (readyUser || auth.currentUser) ? await isFirebaseStorageReachable() : false;
 
   if (isStorageReady) {
     try {
@@ -3079,17 +3113,10 @@ export async function uploadVehicleImageDataUrl(
     }
   }
 
-  const { getActiveAdminBearerToken } = await loadAdminAuth();
-  const bearerToken =
-    (await getActiveAdminBearerToken()) ||
-    (!useSupabaseStorage && auth.currentUser
-      ? await auth.currentUser.getIdToken().catch(() => null)
-      : null);
-  const response = await fetch('/api/upload-vehicle-image', {
+  const response = await fetchWithAdminAuth('/api/upload-vehicle-image', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      ...(bearerToken ? { Authorization: `Bearer ${bearerToken}` } : {}),
     },
     body: JSON.stringify({
       vehicleId: cleanId,
@@ -3099,7 +3126,8 @@ export async function uploadVehicleImageDataUrl(
   });
 
   if (!response.ok) {
-    throw new Error(`Failed to upload photo ${index + 1}`);
+    const errData = await response.json().catch(() => ({}));
+    throw new Error(errData?.error || `Failed to upload photo ${index + 1}`);
   }
 
   const data = await response.json();
@@ -3163,9 +3191,11 @@ export async function saveVehicleToFirestore(vehicle: Vehicle): Promise<Vehicle>
   const useSupabase = isSupabaseClientConfigured();
 
   if (!useSupabase) {
-    const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
-    if (auth.currentUser) {
-      try {
+    const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+      await loadFirebaseCore();
+    const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
+    if (currentUser) {
+      const executeFirestoreSave = async () => {
         const { doc, setDoc, getDoc } = await loadFirestore();
         const docRef = doc(db, 'vehicles', normalized.id);
         const payload = cleanFirestoreData(normalized);
@@ -3185,17 +3215,27 @@ export async function saveVehicleToFirestore(vehicle: Vehicle): Promise<Vehicle>
         current.unshift(confirmedData);
         syncVehiclesCache(current, true);
         return confirmedData;
+      };
+
+      try {
+        return await executeFirestoreSave();
       } catch (error) {
+        if (isFirebaseTokenExpiredError(error)) {
+          try {
+            await currentUser.getIdToken(true);
+            return await executeFirestoreSave();
+          } catch (retryError) {
+            console.error('[Firestore] Save Vehicle Retry Error:', retryError);
+            handleFirestoreError(retryError, OperationType.WRITE, `vehicles/${normalized.id}`);
+          }
+        }
         console.error('[Firestore] Save Vehicle Error:', error);
         handleFirestoreError(error, OperationType.WRITE, `vehicles/${normalized.id}`);
       }
     }
   }
 
-  const authHeaders = await getAdminAuthHeaders();
-  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
-    throw new Error('Administrator session expired. Please sign in again to publish vehicles.');
-  }
+  await ensureSessionBeforeWrite(!useSupabase);
 
   const res = await fetchWithAdminAuth('/api/vehicles/upsert', {
     method: 'POST',
@@ -3245,15 +3285,29 @@ export async function deleteVehicleFromFirestore(id: string): Promise<void> {
   const useSupabase = isSupabaseClientConfigured();
 
   if (!useSupabase) {
-    const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
-    if (auth.currentUser) {
-      try {
+    const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+      await loadFirebaseCore();
+    const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
+    if (currentUser) {
+      const executeDelete = async () => {
         const { doc, deleteDoc } = await loadFirestore();
-        const docRef = doc(db, 'vehicles', id);
-        await deleteDoc(docRef);
+        await deleteDoc(doc(db, 'vehicles', id));
+      };
+      try {
+        await executeDelete();
       } catch (error) {
-        handleFirestoreError(error, OperationType.DELETE, `vehicles/${id}`);
-        throw error;
+        if (isFirebaseTokenExpiredError(error)) {
+          try {
+            await currentUser.getIdToken(true);
+            await executeDelete();
+          } catch (retryError) {
+            handleFirestoreError(retryError, OperationType.DELETE, `vehicles/${id}`);
+            throw retryError;
+          }
+        } else {
+          handleFirestoreError(error, OperationType.DELETE, `vehicles/${id}`);
+          throw error;
+        }
       }
       const current = getVehicles().filter((v) => v.id !== id);
       syncVehiclesCache(current, true);
@@ -3261,10 +3315,8 @@ export async function deleteVehicleFromFirestore(id: string): Promise<void> {
     }
   }
 
-  const authHeaders = await getAdminAuthHeaders();
-  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
-    throw new Error('Administrator session expired. Please sign in again to delete vehicles.');
-  }
+  await ensureSessionBeforeWrite(!useSupabase);
+
   const res = await fetchWithAdminAuth(`/api/vehicles/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
@@ -3402,9 +3454,10 @@ export function subscribeToLeads(onUpdate: (leads: Lead[]) => void): () => void 
 export async function fetchLeads(): Promise<Lead[]> {
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const useSupabase = isSupabaseClientConfigured();
-  const { auth, db } = await loadFirebaseCore();
+  const { auth, db, waitForFirebaseAuthReady } = await loadFirebaseCore();
+  const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
 
-  if (useSupabase || !auth.currentUser) {
+  if (useSupabase || !currentUser) {
     const authHeaders = await getAdminAuthHeaders().catch(() => ({} as Record<string, string>));
     if (authHeaders['Authorization'] || authHeaders['x-firebase-id-token']) {
       try {
@@ -3559,17 +3612,33 @@ export async function saveLeadDetails(leadId: string, updates: Partial<Lead>): P
 
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const useSupabase = isSupabaseClientConfigured();
-  const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
+  const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+    await loadFirebaseCore();
+  const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
 
-  if (!useSupabase && auth.currentUser) {
-    try {
+  if (!useSupabase && currentUser) {
+    const executeUpdate = async () => {
       const { doc, updateDoc } = await loadFirestore();
       await updateDoc(doc(db, 'leads', leadId), payload);
+    };
+    try {
+      await executeUpdate();
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `leads/${leadId}`);
-      throw err;
+      if (isFirebaseTokenExpiredError(err)) {
+        try {
+          await currentUser.getIdToken(true);
+          await executeUpdate();
+        } catch (retryErr) {
+          handleFirestoreError(retryErr, OperationType.UPDATE, `leads/${leadId}`);
+          throw retryErr;
+        }
+      } else {
+        handleFirestoreError(err, OperationType.UPDATE, `leads/${leadId}`);
+        throw err;
+      }
     }
   } else {
+    await ensureSessionBeforeWrite(!useSupabase);
     const res = await fetchWithAdminAuth('/api/leads/update', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3591,17 +3660,33 @@ export async function saveLeadDetails(leadId: string, updates: Partial<Lead>): P
 export async function deleteLeadFromDatabase(leadId: string): Promise<Lead[]> {
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const useSupabase = isSupabaseClientConfigured();
-  const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
+  const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+    await loadFirebaseCore();
+  const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
 
-  if (!useSupabase && auth.currentUser) {
-    try {
+  if (!useSupabase && currentUser) {
+    const executeDelete = async () => {
       const { doc, deleteDoc } = await loadFirestore();
       await deleteDoc(doc(db, 'leads', leadId));
+    };
+    try {
+      await executeDelete();
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `leads/${leadId}`);
-      throw err;
+      if (isFirebaseTokenExpiredError(err)) {
+        try {
+          await currentUser.getIdToken(true);
+          await executeDelete();
+        } catch (retryErr) {
+          handleFirestoreError(retryErr, OperationType.DELETE, `leads/${leadId}`);
+          throw retryErr;
+        }
+      } else {
+        handleFirestoreError(err, OperationType.DELETE, `leads/${leadId}`);
+        throw err;
+      }
     }
   } else {
+    await ensureSessionBeforeWrite(!useSupabase);
     const res = await fetchWithAdminAuth(`/api/leads/${encodeURIComponent(leadId)}`, {
       method: 'DELETE',
     });
@@ -3713,9 +3798,10 @@ export function subscribeToInquiries(onUpdate: (inquiries: Inquiry[]) => void): 
 export async function fetchInquiries(): Promise<Inquiry[]> {
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const useSupabase = isSupabaseClientConfigured();
-  const { auth, db } = await loadFirebaseCore();
+  const { auth, db, waitForFirebaseAuthReady } = await loadFirebaseCore();
+  const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
 
-  if (useSupabase || !auth.currentUser) {
+  if (useSupabase || !currentUser) {
     const authHeaders = await getAdminAuthHeaders().catch(() => ({} as Record<string, string>));
     if (authHeaders['Authorization'] || authHeaders['x-firebase-id-token']) {
       try {
@@ -3855,17 +3941,33 @@ export async function saveInquiryDetails(
 
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const useSupabase = isSupabaseClientConfigured();
-  const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
+  const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+    await loadFirebaseCore();
+  const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
 
-  if (!useSupabase && auth.currentUser) {
-    try {
+  if (!useSupabase && currentUser) {
+    const executeUpdate = async () => {
       const { doc, updateDoc } = await loadFirestore();
       await updateDoc(doc(db, 'inquiries', inquiryId), payload);
+    };
+    try {
+      await executeUpdate();
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `inquiries/${inquiryId}`);
-      throw err;
+      if (isFirebaseTokenExpiredError(err)) {
+        try {
+          await currentUser.getIdToken(true);
+          await executeUpdate();
+        } catch (retryErr) {
+          handleFirestoreError(retryErr, OperationType.UPDATE, `inquiries/${inquiryId}`);
+          throw retryErr;
+        }
+      } else {
+        handleFirestoreError(err, OperationType.UPDATE, `inquiries/${inquiryId}`);
+        throw err;
+      }
     }
   } else {
+    await ensureSessionBeforeWrite(!useSupabase);
     const res = await fetchWithAdminAuth('/api/inquiries/update', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3887,17 +3989,33 @@ export async function saveInquiryDetails(
 export async function deleteInquiryFromDatabase(inquiryId: string): Promise<Inquiry[]> {
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const useSupabase = isSupabaseClientConfigured();
-  const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
+  const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+    await loadFirebaseCore();
+  const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
 
-  if (!useSupabase && auth.currentUser) {
-    try {
+  if (!useSupabase && currentUser) {
+    const executeDelete = async () => {
       const { doc, deleteDoc } = await loadFirestore();
       await deleteDoc(doc(db, 'inquiries', inquiryId));
+    };
+    try {
+      await executeDelete();
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `inquiries/${inquiryId}`);
-      throw err;
+      if (isFirebaseTokenExpiredError(err)) {
+        try {
+          await currentUser.getIdToken(true);
+          await executeDelete();
+        } catch (retryErr) {
+          handleFirestoreError(retryErr, OperationType.DELETE, `inquiries/${inquiryId}`);
+          throw retryErr;
+        }
+      } else {
+        handleFirestoreError(err, OperationType.DELETE, `inquiries/${inquiryId}`);
+        throw err;
+      }
     }
   } else {
+    await ensureSessionBeforeWrite(!useSupabase);
     const res = await fetchWithAdminAuth(`/api/inquiries/${encodeURIComponent(inquiryId)}`, {
       method: 'DELETE',
     });
@@ -4116,9 +4234,11 @@ export async function saveBusinessSettingsToFirestore(settings: Partial<Business
   const useSupabase = isSupabaseClientConfigured();
 
   if (!useSupabase) {
-    const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
-    if (auth.currentUser) {
-      try {
+    const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+      await loadFirebaseCore();
+    const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
+    if (currentUser) {
+      const executeWrite = async () => {
         const { doc, setDoc } = await loadFirestore();
         const docRef = doc(db, 'settings', 'business');
         const payload = cleanFirestoreData(updated);
@@ -4126,18 +4246,28 @@ export async function saveBusinessSettingsToFirestore(settings: Partial<Business
         try {
           localStorage.setItem(SETTINGS_KEY, JSON.stringify(updated));
         } catch {}
+      };
+      try {
+        await executeWrite();
       } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, 'settings/business');
-        throw error;
+        if (isFirebaseTokenExpiredError(error)) {
+          try {
+            await currentUser.getIdToken(true);
+            await executeWrite();
+          } catch (retryError) {
+            handleFirestoreError(retryError, OperationType.WRITE, 'settings/business');
+            throw retryError;
+          }
+        } else {
+          handleFirestoreError(error, OperationType.WRITE, 'settings/business');
+          throw error;
+        }
       }
       return updated;
     }
   }
 
-  const authHeaders = await getAdminAuthHeaders();
-  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
-    throw new Error('Administrator session expired. Please sign in again.');
-  }
+  await ensureSessionBeforeWrite(!useSupabase);
 
   const res = await fetchWithAdminAuth('/api/business-settings', {
     method: 'POST',
@@ -4555,9 +4685,11 @@ export async function saveWebsiteContentToFirestore(
   const useSupabase = isSupabaseClientConfigured();
 
   if (!useSupabase) {
-    const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
-    if (auth.currentUser) {
-      try {
+    const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+      await loadFirebaseCore();
+    const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
+    if (currentUser) {
+      const executeWrite = async () => {
         const { doc, setDoc } = await loadFirestore();
         const docRef = doc(db, 'settings', 'website_content');
         await setDoc(docRef, cleanFirestoreData(merged), { merge: true });
@@ -4565,17 +4697,26 @@ export async function saveWebsiteContentToFirestore(
           localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(merged));
         } catch {}
         return merged;
+      };
+      try {
+        return await executeWrite();
       } catch (error) {
+        if (isFirebaseTokenExpiredError(error)) {
+          try {
+            await currentUser.getIdToken(true);
+            return await executeWrite();
+          } catch (retryError) {
+            handleFirestoreError(retryError, OperationType.WRITE, 'settings/website_content');
+            throw retryError;
+          }
+        }
         handleFirestoreError(error, OperationType.WRITE, 'settings/website_content');
         throw error;
       }
     }
   }
 
-  const authHeaders = await getAdminAuthHeaders();
-  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
-    throw new Error('Administrator session expired. Please sign in again.');
-  }
+  await ensureSessionBeforeWrite(!useSupabase);
 
   const res = await fetchWithAdminAuth('/api/website-content', {
     method: 'POST',
@@ -4825,9 +4966,11 @@ export async function saveEditorialPostsToFirestore(posts: EditorialPost[]): Pro
   const useSupabase = isSupabaseClientConfigured();
 
   if (!useSupabase) {
-    const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
-    if (auth.currentUser) {
-      try {
+    const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+      await loadFirebaseCore();
+    const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
+    if (currentUser) {
+      const executeWrite = async () => {
         const { doc, setDoc } = await loadFirestore();
         const docRef = doc(db, 'settings', 'editorial');
         await setDoc(
@@ -4842,17 +4985,26 @@ export async function saveEditorialPostsToFirestore(posts: EditorialPost[]): Pro
           localStorage.setItem(EDITORIAL_KEY, JSON.stringify(sanitized));
         } catch {}
         return sanitized;
+      };
+      try {
+        return await executeWrite();
       } catch (error) {
+        if (isFirebaseTokenExpiredError(error)) {
+          try {
+            await currentUser.getIdToken(true);
+            return await executeWrite();
+          } catch (retryError) {
+            handleFirestoreError(retryError, OperationType.WRITE, 'settings/editorial');
+            throw retryError;
+          }
+        }
         handleFirestoreError(error, OperationType.WRITE, 'settings/editorial');
         throw error;
       }
     }
   }
 
-  const authHeaders = await getAdminAuthHeaders();
-  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
-    throw new Error('Administrator session expired. Please sign in again.');
-  }
+  await ensureSessionBeforeWrite(!useSupabase);
 
   const res = await fetchWithAdminAuth('/api/editorial-posts', {
     method: 'POST',
@@ -4889,12 +5041,16 @@ async function mirrorVehicleQuickPatch(
     updatedAt: new Date().toISOString(),
   });
 
-  const authHeaders = await getAdminAuthHeaders();
-  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
-    if (requireBackendSuccess) {
-      throw new Error('Administrator session expired. Please sign in again.');
+  const { isSupabaseClientConfigured } = await loadSupabaseCore();
+  const useSupabase = isSupabaseClientConfigured();
+
+  if (requireBackendSuccess) {
+    await ensureSessionBeforeWrite(!useSupabase);
+  } else {
+    const authHeaders = await getAdminAuthHeaders();
+    if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
+      return;
     }
-    return;
   }
 
   const res = await fetchWithAdminAuth('/api/vehicles/upsert', {
@@ -4914,12 +5070,14 @@ async function mirrorVehicleQuickPatch(
 
 export async function saveVehicleStatus(vehicleId: string, status: VehicleStatus): Promise<void> {
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
-  if (isSupabaseClientConfigured() || !auth.currentUser) {
+  const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+    await loadFirebaseCore();
+  const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
+  if (isSupabaseClientConfigured() || !currentUser) {
     await mirrorVehicleQuickPatch(vehicleId, { status }, true);
     return;
   }
-  try {
+  const executeUpdate = async () => {
     const { doc, updateDoc } = await loadFirestore();
     const docRef = doc(db, 'vehicles', vehicleId);
     await updateDoc(docRef, {
@@ -4930,7 +5088,20 @@ export async function saveVehicleStatus(vehicleId: string, status: VehicleStatus
       v.id === vehicleId ? { ...v, status, updatedAt: new Date().toISOString() } : v
     );
     syncVehiclesCache(next, true);
+  };
+  try {
+    await executeUpdate();
   } catch (err) {
+    if (isFirebaseTokenExpiredError(err)) {
+      try {
+        await currentUser.getIdToken(true);
+        await executeUpdate();
+        return;
+      } catch (retryErr) {
+        handleFirestoreError(retryErr, OperationType.UPDATE, `vehicles/${vehicleId}`);
+        throw retryErr;
+      }
+    }
     handleFirestoreError(err, OperationType.UPDATE, `vehicles/${vehicleId}`);
     throw err;
   }
@@ -4939,12 +5110,14 @@ export async function saveVehicleStatus(vehicleId: string, status: VehicleStatus
 export async function saveVehiclePrice(vehicleId: string, newPrice: number): Promise<void> {
   const price = Number(newPrice) || 0;
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
-  if (isSupabaseClientConfigured() || !auth.currentUser) {
+  const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+    await loadFirebaseCore();
+  const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
+  if (isSupabaseClientConfigured() || !currentUser) {
     await mirrorVehicleQuickPatch(vehicleId, { price }, true);
     return;
   }
-  try {
+  const executeUpdate = async () => {
     const { doc, updateDoc } = await loadFirestore();
     const docRef = doc(db, 'vehicles', vehicleId);
     await updateDoc(docRef, {
@@ -4955,7 +5128,20 @@ export async function saveVehiclePrice(vehicleId: string, newPrice: number): Pro
       v.id === vehicleId ? { ...v, price, updatedAt: new Date().toISOString() } : v
     );
     syncVehiclesCache(next, true);
+  };
+  try {
+    await executeUpdate();
   } catch (err) {
+    if (isFirebaseTokenExpiredError(err)) {
+      try {
+        await currentUser.getIdToken(true);
+        await executeUpdate();
+        return;
+      } catch (retryErr) {
+        handleFirestoreError(retryErr, OperationType.UPDATE, `vehicles/${vehicleId}`);
+        throw retryErr;
+      }
+    }
     handleFirestoreError(err, OperationType.UPDATE, `vehicles/${vehicleId}`);
     throw err;
   }
@@ -4963,12 +5149,14 @@ export async function saveVehiclePrice(vehicleId: string, newPrice: number): Pro
 
 export async function saveVehicleFeatured(vehicleId: string, isFeatured: boolean): Promise<void> {
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
-  if (isSupabaseClientConfigured() || !auth.currentUser) {
+  const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+    await loadFirebaseCore();
+  const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
+  if (isSupabaseClientConfigured() || !currentUser) {
     await mirrorVehicleQuickPatch(vehicleId, { isFeatured }, true);
     return;
   }
-  try {
+  const executeUpdate = async () => {
     const { doc, updateDoc } = await loadFirestore();
     const docRef = doc(db, 'vehicles', vehicleId);
     await updateDoc(docRef, {
@@ -4979,7 +5167,20 @@ export async function saveVehicleFeatured(vehicleId: string, isFeatured: boolean
       v.id === vehicleId ? { ...v, isFeatured, updatedAt: new Date().toISOString() } : v
     );
     syncVehiclesCache(next, true);
+  };
+  try {
+    await executeUpdate();
   } catch (err) {
+    if (isFirebaseTokenExpiredError(err)) {
+      try {
+        await currentUser.getIdToken(true);
+        await executeUpdate();
+        return;
+      } catch (retryErr) {
+        handleFirestoreError(retryErr, OperationType.UPDATE, `vehicles/${vehicleId}`);
+        throw retryErr;
+      }
+    }
     handleFirestoreError(err, OperationType.UPDATE, `vehicles/${vehicleId}`);
     throw err;
   }
@@ -4992,12 +5193,14 @@ export async function saveVehicleSlideshow(
 ): Promise<void> {
   const patch = typeof slideshowOrder === 'number' ? { inSlideshow, slideshowOrder } : { inSlideshow };
   const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const { auth, db, OperationType, handleFirestoreError } = await loadFirebaseCore();
-  if (isSupabaseClientConfigured() || !auth.currentUser) {
+  const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+    await loadFirebaseCore();
+  const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
+  if (isSupabaseClientConfigured() || !currentUser) {
     await mirrorVehicleQuickPatch(vehicleId, patch, true);
     return;
   }
-  try {
+  const executeUpdate = async () => {
     const { doc, updateDoc } = await loadFirestore();
     const docRef = doc(db, 'vehicles', vehicleId);
     const updates: any = {
@@ -5012,7 +5215,20 @@ export async function saveVehicleSlideshow(
       v.id === vehicleId ? { ...v, ...patch, updatedAt: updates.updatedAt } : v
     );
     syncVehiclesCache(next, true);
+  };
+  try {
+    await executeUpdate();
   } catch (err) {
+    if (isFirebaseTokenExpiredError(err)) {
+      try {
+        await currentUser.getIdToken(true);
+        await executeUpdate();
+        return;
+      } catch (retryErr) {
+        handleFirestoreError(retryErr, OperationType.UPDATE, `vehicles/${vehicleId}`);
+        throw retryErr;
+      }
+    }
     handleFirestoreError(err, OperationType.UPDATE, `vehicles/${vehicleId}`);
     throw err;
   }

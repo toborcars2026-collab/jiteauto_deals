@@ -8,10 +8,10 @@ import {
   serverTimestamp,
   Timestamp,
 } from 'firebase/firestore';
-import { auth, db } from '../firebase';
+import { auth, db, waitForFirebaseAuthReady } from '../firebase';
 import { isSupabaseClientConfigured } from '../lib/supabase';
 import { AdminAuditLogEntry } from '../types';
-import { getActiveAdminBearerToken } from './adminAuth';
+import { getAdminAuthHeaders } from './adminAuth';
 
 export interface RecordAuditInput {
   action: string;
@@ -25,7 +25,8 @@ export interface RecordAuditInput {
  * (either via verified backend endpoint or Firebase Web SDK when active).
  */
 export async function recordAdminAuditLog(input: RecordAuditInput): Promise<void> {
-  const user = !isSupabaseClientConfigured() ? auth.currentUser : null;
+  const readyUser = await waitForFirebaseAuthReady();
+  const user = !isSupabaseClientConfigured() ? readyUser || auth.currentUser : null;
   if (user) {
     try {
       await addDoc(collection(db, 'admin_audit_logs'), {
@@ -44,13 +45,14 @@ export async function recordAdminAuditLog(input: RecordAuditInput): Promise<void
   }
 
   try {
-    const token = await getActiveAdminBearerToken();
-    if (!token) return;
+    const authHeaders = await getAdminAuthHeaders();
+    if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) return;
     await fetch('/api/admin-auth?action=record-audit', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
+        ...authHeaders,
       },
       body: JSON.stringify({
         action: input.action.slice(0, 100),
@@ -69,8 +71,9 @@ export async function recordAdminAuditLog(input: RecordAuditInput): Promise<void
  */
 export async function fetchAdminAuditLogs(maxEntries = 50): Promise<AdminAuditLogEntry[]> {
   const results: AdminAuditLogEntry[] = [];
+  const readyUser = await waitForFirebaseAuthReady();
 
-  if (!isSupabaseClientConfigured() && auth.currentUser) {
+  if (!isSupabaseClientConfigured() && readyUser) {
     try {
       const q = query(
         collection(db, 'admin_audit_logs'),
@@ -104,11 +107,12 @@ export async function fetchAdminAuditLogs(maxEntries = 50): Promise<AdminAuditLo
     }
 
     try {
-      const token = await getActiveAdminBearerToken();
-      if (token) {
+      const authHeaders = await getAdminAuthHeaders();
+      if (authHeaders['Authorization'] || authHeaders['x-firebase-id-token']) {
         const res = await fetch('/api/admin-auth?action=security-events', {
           method: 'GET',
-          headers: { Authorization: `Bearer ${token}` },
+          credentials: 'same-origin',
+          headers: authHeaders,
           cache: 'no-store',
         });
         if (res.ok) {
@@ -138,11 +142,12 @@ export async function fetchAdminAuditLogs(maxEntries = 50): Promise<AdminAuditLo
   }
 
   try {
-    const token = await getActiveAdminBearerToken();
-    if (token) {
+    const authHeaders = await getAdminAuthHeaders();
+    if (authHeaders['Authorization'] || authHeaders['x-firebase-id-token']) {
       const res = await fetch(`/api/admin-auth?action=audit-logs&limit=${maxEntries}`, {
         method: 'GET',
-        headers: { Authorization: `Bearer ${token}` },
+        credentials: 'same-origin',
+        headers: authHeaders,
         cache: 'no-store',
       });
       if (res.ok) {

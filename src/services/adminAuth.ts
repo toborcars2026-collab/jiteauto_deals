@@ -29,6 +29,7 @@ import {
 import {
   auth,
   authPersistenceReady,
+  waitForFirebaseAuthReady,
   db,
   OperationType,
   handleFirestoreError,
@@ -56,7 +57,16 @@ export interface ServerAdminSession {
   firebaseIdToken?: string;
   firebaseRefreshToken?: string;
   firebaseExpiresAt?: number;
+  firebaseSyncCode?: string;
   profile: AdminProfile;
+}
+
+export interface AdminSessionReadiness {
+  ready: boolean;
+  mode: 'firebase' | 'server-credentials' | 'none';
+  hasCloudDbToken: boolean;
+  firebaseSyncCode?: string;
+  error?: string;
 }
 
 export interface AdminVerificationResult {
@@ -147,17 +157,20 @@ export function getCurrentServerAdminSession(): ServerAdminSession | null {
 export async function refreshActiveServerSession(options?: {
   force?: boolean;
   allowCookieRestore?: boolean;
+  silent?: boolean;
 }): Promise<ServerAdminSession | null> {
   const srv = activeServerSession;
   const bufferMs = 15 * 60 * 1000;
   const fbBufferMs = 4 * 60 * 1000;
+  const requireCloudDbToken = !isSupabaseClientConfigured();
 
   if (!options?.force && srv) {
     const srvFresh = !srv.expiresAt || Date.now() < srv.expiresAt - bufferMs;
-    const fbFresh =
-      !srv.firebaseIdToken ||
-      !srv.firebaseExpiresAt ||
-      Date.now() < srv.firebaseExpiresAt - fbBufferMs;
+    const fbFresh = requireCloudDbToken
+      ? srv.firebaseIdToken
+        ? Boolean(srv.firebaseExpiresAt && Date.now() < srv.firebaseExpiresAt - fbBufferMs)
+        : Boolean(srv.firebaseSyncCode)
+      : !srv.firebaseIdToken || !srv.firebaseExpiresAt || Date.now() < srv.firebaseExpiresAt - fbBufferMs;
     if (srvFresh && fbFresh) {
       return srv;
     }
@@ -180,6 +193,9 @@ export async function refreshActiveServerSession(options?: {
       };
       if (srv?.token) {
         headers['Authorization'] = `Bearer ${srv.token}`;
+      }
+      if (srv?.firebaseRefreshToken) {
+        headers['x-firebase-refresh-token'] = srv.firebaseRefreshToken;
       }
 
       const res = await fetch('/api/admin-auth?action=refresh', {
@@ -210,13 +226,20 @@ export async function refreshActiveServerSession(options?: {
           firebaseExpiresAt: data.firebaseExpiresAt
             ? Number(data.firebaseExpiresAt)
             : srv?.firebaseExpiresAt,
+          firebaseSyncCode: data.firebaseSyncCode
+            ? String(data.firebaseSyncCode)
+            : data.firebaseIdToken
+            ? undefined
+            : srv?.firebaseSyncCode,
           profile: nextProfile,
         };
 
         activeServerSession = nextSession;
-        touchAdminActivity(nextProfile.inactivityTimeoutMinutes);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('jite-admin-activity'));
+        if (!options?.silent) {
+          touchAdminActivity(nextProfile.inactivityTimeoutMinutes);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('jite-admin-activity'));
+          }
         }
         return nextSession;
       }
@@ -248,13 +271,19 @@ export async function restoreServerAdminSession(): Promise<ServerAdminSession | 
 }
 
 export async function getActiveAdminBearerToken(forceRefresh = false): Promise<string | null> {
+  await waitForFirebaseAuthReady();
+  const requireCloudDbToken = !isSupabaseClientConfigured();
+
   if (activeServerSession) {
+    const fbTokenMissingOrExpiring =
+      (requireCloudDbToken && !activeServerSession.firebaseIdToken && !activeServerSession.firebaseSyncCode) ||
+      (Boolean(activeServerSession.firebaseExpiresAt) &&
+        Date.now() >= (activeServerSession.firebaseExpiresAt || 0) - 4 * 60 * 1000);
+
     const needsRefresh =
       forceRefresh ||
       (activeServerSession.expiresAt > 0 && Date.now() >= activeServerSession.expiresAt - 15 * 60 * 1000) ||
-      (Boolean(activeServerSession.firebaseRefreshToken) &&
-        Boolean(activeServerSession.firebaseExpiresAt) &&
-        Date.now() >= (activeServerSession.firebaseExpiresAt || 0) - 4 * 60 * 1000);
+      fbTokenMissingOrExpiring;
 
     if (needsRefresh) {
       const refreshed = await refreshActiveServerSession({
@@ -295,6 +324,8 @@ export async function getActiveAdminBearerToken(forceRefresh = false): Promise<s
 }
 
 export async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
+  await waitForFirebaseAuthReady();
+  const requireCloudDbToken = !isSupabaseClientConfigured();
   const headers: Record<string, string> = {
     'X-Requested-With': 'JiteAdmin',
   };
@@ -311,14 +342,16 @@ export async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<
     } catch {
       // Keep activeServerSession.firebaseIdToken if available
     }
-  } else if (
-    (!fbToken ||
-      (activeServerSession?.firebaseExpiresAt &&
-        Date.now() >= activeServerSession.firebaseExpiresAt - 60 * 1000)) &&
-    activeServerSession?.firebaseRefreshToken
-  ) {
-    const refreshed = await refreshActiveServerSession({ force: true, allowCookieRestore: true });
-    fbToken = refreshed?.firebaseIdToken || fbToken;
+  } else if (activeServerSession) {
+    const fbMissingOrStale =
+      (requireCloudDbToken && !fbToken && !activeServerSession.firebaseSyncCode) ||
+      (Boolean(activeServerSession.firebaseExpiresAt) &&
+        Date.now() >= (activeServerSession.firebaseExpiresAt || 0) - 60 * 1000) ||
+      forceRefresh;
+    if (fbMissingOrStale) {
+      const refreshed = await refreshActiveServerSession({ force: true, allowCookieRestore: true });
+      fbToken = refreshed?.firebaseIdToken || fbToken;
+    }
   }
 
   if (fbToken && !fbToken.startsWith('srv.')) {
@@ -326,6 +359,112 @@ export async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<
   }
 
   return headers;
+}
+
+export async function ensureAdminSessionReady(options?: {
+  requireCloudDbToken?: boolean;
+  forceRefresh?: boolean;
+  silent?: boolean;
+}): Promise<AdminSessionReadiness> {
+  const requireCloudDbToken = options?.requireCloudDbToken ?? !isSupabaseClientConfigured();
+  const forceRefresh = Boolean(options?.forceRefresh);
+  const silent = Boolean(options?.silent);
+
+  const user = await waitForFirebaseAuthReady();
+  if (user) {
+    try {
+      const idToken = await user.getIdToken(forceRefresh);
+      if (idToken) {
+        return {
+          ready: true,
+          mode: 'firebase',
+          hasCloudDbToken: true,
+        };
+      }
+    } catch (err: any) {
+      try {
+        const retryToken = await user.getIdToken(true);
+        if (retryToken) {
+          return {
+            ready: true,
+            mode: 'firebase',
+            hasCloudDbToken: true,
+          };
+        }
+      } catch {
+        // Fall through
+      }
+      if (!activeServerSession) {
+        return {
+          ready: false,
+          mode: 'none',
+          hasCloudDbToken: false,
+          error: err?.message || 'Your Google administrator session expired. Please sign in again.',
+        };
+      }
+    }
+  }
+
+  if (!activeServerSession && !isAdminSessionTimedOut(30)) {
+    await restoreServerAdminSession();
+  }
+
+  if (activeServerSession) {
+    const needsRefresh =
+      forceRefresh ||
+      (activeServerSession.expiresAt > 0 && Date.now() >= activeServerSession.expiresAt - 5 * 60 * 1000) ||
+      (requireCloudDbToken &&
+        (!activeServerSession.firebaseIdToken ||
+          !activeServerSession.firebaseExpiresAt ||
+          Date.now() >= activeServerSession.firebaseExpiresAt - 4 * 60 * 1000));
+
+    if (needsRefresh) {
+      await refreshActiveServerSession({ force: true, allowCookieRestore: true, silent });
+    }
+
+    const currentSrv = activeServerSession;
+    if (!currentSrv) {
+      return {
+        ready: false,
+        mode: 'none',
+        hasCloudDbToken: false,
+        error: 'Administrator session expired. Please sign in again.',
+      };
+    }
+
+    const hasValidFbToken = Boolean(
+      currentSrv.firebaseIdToken &&
+        (!currentSrv.firebaseExpiresAt || Date.now() < currentSrv.firebaseExpiresAt - 30 * 1000)
+    );
+
+    if (requireCloudDbToken && !hasValidFbToken) {
+      const syncCode = currentSrv.firebaseSyncCode;
+      return {
+        ready: false,
+        mode: 'server-credentials',
+        hasCloudDbToken: false,
+        firebaseSyncCode: syncCode,
+        error:
+          syncCode === 'FIREBASE_PASSWORD_MISMATCH'
+            ? 'Cloud database session token missing because your dashboard password differs from Firebase Auth. Sign in with Google or update your password under Security & Account.'
+            : 'Cloud database session token missing. Please sign in again.',
+      };
+    }
+
+    return {
+      ready: true,
+      mode: 'server-credentials',
+      hasCloudDbToken: hasValidFbToken,
+      firebaseSyncCode: currentSrv.firebaseSyncCode,
+    };
+  }
+
+  return {
+    ready: false,
+    mode: 'none',
+    hasCloudDbToken: false,
+    error: 'Administrator session expired. Please sign in again.',
+  };
 }
 
 function isRunningInsideIframe(): boolean {
@@ -801,6 +940,7 @@ export async function signInAdminWithEmailPassword(
       firebaseIdToken: data.firebaseIdToken ? String(data.firebaseIdToken) : undefined,
       firebaseRefreshToken: data.firebaseRefreshToken ? String(data.firebaseRefreshToken) : undefined,
       firebaseExpiresAt: data.firebaseExpiresAt ? Number(data.firebaseExpiresAt) : undefined,
+      firebaseSyncCode: data.firebaseSyncCode ? String(data.firebaseSyncCode) : undefined,
       profile,
     };
 
@@ -883,7 +1023,7 @@ export async function signInAdminWithGoogle(): Promise<{
 }
 
 /**
- * Provides clear recovery guidance for standalone server credentials (no Firebase Auth email lookup).
+ * Sends a real password recovery email via authenticated server dispatch or Firebase Auth Web SDK fallback.
  */
 export async function sendAdminPasswordReset(email: string): Promise<{
   success: boolean;
@@ -897,47 +1037,80 @@ export async function sendAdminPasswordReset(email: string): Promise<{
     };
   }
 
+  let serverErrorMessage = '';
+  let serverErrorCode = '';
+
   try {
+    await waitForFirebaseAuthReady();
+    const authHeaders = await getAdminAuthHeaders().catch(() => ({} as Record<string, string>));
     const res = await fetch('/api/admin-auth?action=password-reset', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        ...authHeaders,
+      },
       body: JSON.stringify({ email: trimmed }),
     });
     const data = await res.json().catch(() => ({}));
-    if (res.ok && data.success) {
+
+    if (res.ok && data.success && data.delivered !== false) {
       return {
         success: true,
         message:
           data.message ||
-          `A password reset link has been sent to ${trimmed}. Check your inbox to reset your password.`,
+          `A password recovery email has been sent to ${trimmed}. Check your inbox (and spam folder) and follow the link to reset your password.`,
       };
     }
-    if (data?.error) {
-      return { success: false, message: data.error };
+
+    serverErrorCode = String(data?.code || '');
+    serverErrorMessage = String(data?.error || '');
+
+    if (res.status === 429 || serverErrorCode.includes('TOO_MANY_ATTEMPTS')) {
+      return {
+        success: false,
+        message:
+          serverErrorMessage ||
+          'Too many reset requests. Please wait a few minutes and try again.',
+      };
     }
   } catch {
     // Fall through to Firebase Web SDK attempt
   }
 
-  if (auth.currentUser) {
-    try {
-      await sendPasswordResetEmail(auth, trimmed);
-      return {
-        success: true,
-        message: 'A password reset link has been sent to your email address.',
-      };
-    } catch (err: any) {
+  // Fallback directly to Firebase Client SDK (works with browser Referer whether or not auth.currentUser is set)
+  try {
+    await waitForFirebaseAuthReady();
+    await sendPasswordResetEmail(auth, trimmed);
+    recordAdminAuditLog({
+      action: 'PASSWORD_RESET_DISPATCHED',
+      status: 'success',
+      details: `Password recovery email sent to ${trimmed} via Firebase Auth client SDK.`,
+      authMethod: auth.currentUser ? 'google.com' : 'password',
+    }).catch(() => {});
+    return {
+      success: true,
+      message: `A password recovery email has been sent to ${trimmed}. Check your inbox (and spam folder) and follow the link to set a new password.`,
+    };
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (code === 'auth/user-not-found') {
       return {
         success: false,
-        message: mapFirebaseAuthError(err, 'reset').message,
+        message:
+          serverErrorMessage ||
+          `No Firebase password account was found for ${trimmed}. Click "Change Password" to set/sync your password, or sign in with Google.`,
       };
     }
+    const mapped = mapFirebaseAuthError(err, 'reset');
+    return {
+      success: false,
+      message:
+        serverErrorMessage && code === 'auth/network-request-failed'
+          ? serverErrorMessage
+          : mapped.message || serverErrorMessage || AUTH_MESSAGES.NETWORK_ISSUE,
+    };
   }
-
-  return {
-    success: false,
-    message: AUTH_MESSAGES.NETWORK_ISSUE,
-  };
 }
 
 /**
@@ -1018,6 +1191,7 @@ export async function completeFirstTimeSetup(params: {
       firebaseIdToken: data.firebaseIdToken ? String(data.firebaseIdToken) : undefined,
       firebaseRefreshToken: data.firebaseRefreshToken ? String(data.firebaseRefreshToken) : undefined,
       firebaseExpiresAt: data.firebaseExpiresAt ? Number(data.firebaseExpiresAt) : undefined,
+      firebaseSyncCode: data.firebaseSyncCode ? String(data.firebaseSyncCode) : undefined,
       profile,
     };
 
@@ -1485,13 +1659,15 @@ export async function updateAdminProfileSettings(params: {
 }
 
 export async function listAuthorizedAdmins(): Promise<AdminProfile[]> {
-  if (!auth.currentUser) {
-    const token = await getActiveAdminBearerToken();
+  const user = await waitForFirebaseAuthReady();
+  if (!user) {
+    const authHeaders = await getAdminAuthHeaders();
     const srv = getCurrentServerAdminSession();
-    if (token) {
+    if (authHeaders['Authorization'] || authHeaders['x-firebase-id-token']) {
       try {
         const res = await fetch('/api/admin-auth?action=access-registry', {
-          headers: { Authorization: `Bearer ${token}` },
+          credentials: 'same-origin',
+          headers: authHeaders,
           cache: 'no-store',
         });
         if (res.ok) {
@@ -1533,12 +1709,14 @@ export async function listAuthorizedAdmins(): Promise<AdminProfile[]> {
 }
 
 export async function listAdminInvites(): Promise<AdminInvite[]> {
-  if (!auth.currentUser) {
-    const token = await getActiveAdminBearerToken();
-    if (token) {
+  const user = await waitForFirebaseAuthReady();
+  if (!user) {
+    const authHeaders = await getAdminAuthHeaders();
+    if (authHeaders['Authorization'] || authHeaders['x-firebase-id-token']) {
       try {
         const res = await fetch('/api/admin-auth?action=access-registry', {
-          headers: { Authorization: `Bearer ${token}` },
+          credentials: 'same-origin',
+          headers: authHeaders,
           cache: 'no-store',
         });
         if (res.ok) {
@@ -1592,17 +1770,19 @@ export async function registerAuthorizedAdmin(input: {
     return { success: false, error: 'Administrator full name is required.' };
   }
 
-  if (!auth.currentUser) {
-    const token = await getActiveAdminBearerToken();
-    if (!token) {
+  const user = await waitForFirebaseAuthReady();
+  if (!user) {
+    const authHeaders = await getAdminAuthHeaders();
+    if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
       return { success: false, error: 'Active administrator session required.' };
     }
     try {
       const res = await fetch('/api/admin-auth?action=authorize-admin', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          ...authHeaders,
         },
         body: JSON.stringify({
           uid: cleanUid || undefined,
@@ -1666,15 +1846,19 @@ export async function registerAuthorizedAdmin(input: {
 }
 
 export async function removeAdminInvite(email: string): Promise<{ success: boolean; error?: string }> {
-  if (!auth.currentUser) {
-    const token = await getActiveAdminBearerToken();
-    if (!token) return { success: false, error: 'Active administrator session required.' };
+  const user = await waitForFirebaseAuthReady();
+  if (!user) {
+    const authHeaders = await getAdminAuthHeaders();
+    if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
+      return { success: false, error: 'Active administrator session required.' };
+    }
     try {
       const res = await fetch('/api/admin-auth?action=remove-invite', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          ...authHeaders,
         },
         body: JSON.stringify({ email }),
       });
@@ -1700,18 +1884,19 @@ export async function setAuthorizedAdminActive(
   active: boolean,
   targetRole?: 'owner' | 'admin'
 ): Promise<{ success: boolean; error?: string }> {
-  if (!auth.currentUser) {
-    const srv = getCurrentServerAdminSession();
-    const token = await getActiveAdminBearerToken();
-    if (!token || !srv) {
+  const user = await waitForFirebaseAuthReady();
+  if (!user) {
+    const authHeaders = await getAdminAuthHeaders();
+    if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
       return { success: false, error: 'Active administrator session required.' };
     }
     try {
       const res = await fetch('/api/admin-auth?action=toggle-admin', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          ...authHeaders,
         },
         body: JSON.stringify({ uid: targetUid, active, role: targetRole }),
       });
@@ -1724,7 +1909,7 @@ export async function setAuthorizedAdminActive(
     }
   }
 
-  const currentUid = auth.currentUser.uid;
+  const currentUid = user.uid;
   if (targetUid === currentUid && !active) {
     return { success: false, error: 'You cannot revoke your own currently active administrator account.' };
   }

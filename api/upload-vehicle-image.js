@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import { verifyRequestAdmin } from './admin-auth.js';
+import { verifyRequestAdmin, syncRefreshedCookies } from './admin-auth.js';
 import {
   isSupabaseServerConfigured,
   hasSupabaseServiceRole,
@@ -36,7 +36,7 @@ function setCorsHeaders(req, res) {
   applyCorsHeaders(req, res, {
     isPrivate: true,
     methods: 'GET, POST, OPTIONS',
-    allowHeaders: 'Content-Type, Authorization, X-Requested-With, x-firebase-id-token, x-supabase-access-token',
+    allowHeaders: 'Content-Type, Authorization, X-Requested-With, x-firebase-id-token, x-firebase-refresh-token, x-supabase-access-token',
     extraNoSniff: true,
   });
 }
@@ -135,6 +135,7 @@ export default async function handler(req, res) {
     );
     return;
   }
+  syncRefreshedCookies(req, res, adminCheck);
 
   const action = getAction(req);
   const sbCfg = loadSupabaseServerConfig();

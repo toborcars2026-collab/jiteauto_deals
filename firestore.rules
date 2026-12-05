@@ -66,11 +66,20 @@ service cloud.firestore {
 
     function isValidBootstrapDoc(data) {
       return data.keys().hasAll(['setupCompleted']) &&
-        data.keys().hasOnly(['setupCompleted', 'setupCompletedAt', 'updatedAt', 'primaryAdminUid']) &&
+        data.keys().hasOnly([
+          'setupCompleted',
+          'setupCompletedAt',
+          'updatedAt',
+          'primaryAdminUid',
+          'dashboardOverride',
+          'passwordUpdatedAt'
+        ]) &&
         data.setupCompleted == true &&
         (!('setupCompletedAt' in data) || (data.setupCompletedAt is string && data.setupCompletedAt.size() <= 64)) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
-        (!('primaryAdminUid' in data) || (data.primaryAdminUid is string && data.primaryAdminUid.size() <= 128));
+        (!('primaryAdminUid' in data) || (data.primaryAdminUid is string && data.primaryAdminUid.size() <= 128)) &&
+        (!('dashboardOverride' in data) || data.dashboardOverride is bool) &&
+        (!('passwordUpdatedAt' in data) || (data.passwordUpdatedAt is string && data.passwordUpdatedAt.size() <= 64));
     }
 
     function isValidAdminRecord(data, adminId) {
@@ -86,7 +95,10 @@ service cloud.firestore {
           'lastLoginAt',
           'authorizedAt',
           'createdAt',
-          'updatedAt'
+          'updatedAt',
+          'authMode',
+          'firebaseSynced',
+          'envManaged'
         ]) &&
         data.uid == adminId &&
         data.email is string &&
@@ -100,7 +112,10 @@ service cloud.firestore {
         (!('authorizedAt' in data) || (data.authorizedAt is string && data.authorizedAt.size() <= 64)) &&
         (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
-        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120));
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+        (!('authMode' in data) || (data.authMode is string && data.authMode.size() <= 40 && data.authMode in ['server-credentials', 'google-firebase'])) &&
+        (!('firebaseSynced' in data) || data.firebaseSynced is bool) &&
+        (!('envManaged' in data) || data.envManaged is bool);
     }
 
     function isValidAdminInvite(data, inviteEmail) {

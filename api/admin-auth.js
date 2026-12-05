@@ -14,6 +14,7 @@ import {
   firebaseAuthUpdateAccount,
   firebaseAuthRefreshToken,
   firebaseAuthSendPasswordReset,
+  firebaseAuthSignInWithCustomToken,
 } from './firestore-rest.js';
 import {
   isSupabaseServerConfigured,
@@ -705,17 +706,17 @@ function appendSetCookieHeader(res, cookieStr) {
 
 function buildCookieAttrs(req, name, value, maxAgeSec) {
   const secure = isSecureRequest(req);
-  const fetchSite = String(req?.headers?.['sec-fetch-site'] || '').toLowerCase();
-  const isCrossSite = fetchSite === 'cross-site';
   const attrs = [
     `${name}=${value ? encodeURIComponent(value) : ''}`,
     'Path=/',
     'HttpOnly',
     `Max-Age=${Math.max(0, Math.floor(maxAgeSec))}`,
-    secure && isCrossSite ? 'SameSite=None' : 'SameSite=Lax',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
   ];
-  if (secure) attrs.push('Secure');
-  if (secure && isCrossSite) attrs.push('Partitioned');
+  if (secure) {
+    attrs.push('Secure');
+    attrs.push('Partitioned');
+  }
   return attrs.join('; ');
 }
 
@@ -736,6 +737,13 @@ function clearAdminSessionCookie(req, res) {
   if (!res?.setHeader) return;
   appendSetCookieHeader(res, buildCookieAttrs(req, SESSION_COOKIE_NAME, '', 0));
   appendSetCookieHeader(res, buildCookieAttrs(req, FB_REFRESH_COOKIE_NAME, '', 0));
+}
+
+export function syncRefreshedCookies(req, res, adminCheck) {
+  if (!res?.setHeader || !adminCheck?.authorized) return;
+  if (adminCheck.refreshedFirebaseSession?.refreshToken) {
+    setFirebaseRefreshCookie(req, res, adminCheck.refreshedFirebaseSession.refreshToken);
+  }
 }
 
 export function extractBearerToken(req) {
@@ -765,16 +773,98 @@ async function writeSupabaseAuditSafe({ action, actorUid, actorEmail, status, de
   }
 }
 
+async function ensureAdminDocHealedIfPrimaryOwner(idToken, decoded, fsAuth) {
+  if (!fsAuth?.authorized || fsAuth.hasAdminDoc || !idToken || !decoded?.uid) return;
+  try {
+    const nowIso = new Date().toISOString();
+    await firestorePatchDocument(
+      `admins/${decoded.uid}`,
+      {
+        uid: decoded.uid,
+        email: decoded.email || '',
+        displayName: decoded.name || 'Primary Administrator',
+        role: fsAuth.role || 'owner',
+        authMethods: decoded.signInProvider ? [decoded.signInProvider] : ['password'],
+        active: true,
+        inactivityTimeoutMinutes: 30,
+        lastLoginAt: nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      idToken
+    );
+  } catch {
+    // Non-blocking best-effort healing
+  }
+}
+
+async function refreshFirebaseSessionFromRefreshToken(refreshToken) {
+  if (!refreshToken || typeof refreshToken !== 'string') return null;
+  try {
+    const r = await firebaseAuthRefreshToken(refreshToken.trim());
+    const dec = await verifyFirebaseIdToken(r.idToken);
+    const fsAuth = await checkFirestoreAdminAuthorization(r.idToken, dec);
+    if (!fsAuth.authorized) {
+      return null;
+    }
+    await ensureAdminDocHealedIfPrimaryOwner(r.idToken, dec, fsAuth);
+    return {
+      idToken: r.idToken,
+      refreshToken: r.refreshToken || refreshToken.trim(),
+      expiresAt: r.expiresAt,
+      uid: dec.uid,
+      email: fsAuth.profile?.email || dec.email,
+      displayName: fsAuth.profile?.displayName || dec.name || 'Primary Administrator',
+      role: fsAuth.role || 'owner',
+      emailVerified: dec.emailVerified,
+      signInProvider: dec.signInProvider,
+      inactivityTimeoutMinutes:
+        typeof fsAuth.profile?.inactivityTimeoutMinutes === 'number'
+          ? fsAuth.profile.inactivityTimeoutMinutes
+          : 30,
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function verifyRequestAdmin(req) {
   const bearerToken = extractBearerToken(req) || req.body?.idToken;
   const cookieToken = extractCookieToken(req, SESSION_COOKIE_NAME);
+  const fbRefreshCookie = extractCookieToken(req, FB_REFRESH_COOKIE_NAME);
   const sidecarFirebaseToken =
     typeof req.headers?.['x-firebase-id-token'] === 'string'
       ? req.headers['x-firebase-id-token'].trim()
       : '';
+  const sidecarFirebaseRefresh =
+    typeof req.headers?.['x-firebase-refresh-token'] === 'string'
+      ? req.headers['x-firebase-refresh-token'].trim()
+      : '';
 
   const token = bearerToken || cookieToken;
   if (!token) {
+    if (fbRefreshCookie) {
+      const recovered = await refreshFirebaseSessionFromRefreshToken(fbRefreshCookie);
+      if (recovered) {
+        return {
+          authorized: true,
+          uid: recovered.uid,
+          email: recovered.email,
+          fullName: recovered.displayName,
+          emailVerified: recovered.emailVerified,
+          role: recovered.role,
+          authMode: recovered.signInProvider === 'password' ? 'server-credentials' : 'google-firebase',
+          signInProvider: recovered.signInProvider,
+          inactivityTimeoutMinutes: recovered.inactivityTimeoutMinutes,
+          firebaseIdToken: recovered.idToken,
+          refreshedFirebaseSession: {
+            idToken: recovered.idToken,
+            refreshToken: recovered.refreshToken,
+            expiresAt: recovered.expiresAt,
+          },
+        };
+      }
+    }
     return { authorized: false, error: 'Missing Bearer authentication token.' };
   }
 
@@ -785,6 +875,8 @@ export async function verifyRequestAdmin(req) {
     }
 
     let attachedFirebaseToken = null;
+    let refreshedFirebaseSession = null;
+
     if (sidecarFirebaseToken && !sidecarFirebaseToken.startsWith('srv.')) {
       try {
         const fbDecoded = await verifyFirebaseIdToken(sidecarFirebaseToken);
@@ -793,7 +885,34 @@ export async function verifyRequestAdmin(req) {
           attachedFirebaseToken = sidecarFirebaseToken;
         }
       } catch {
-        // Non-blocking
+        // Sidecar Firebase ID token may be expired (>60m); fall through to refresh token recovery
+      }
+    }
+
+    if (!attachedFirebaseToken) {
+      const candidateRefresh = fbRefreshCookie || sidecarFirebaseRefresh;
+      if (candidateRefresh) {
+        const refreshed = await refreshFirebaseSessionFromRefreshToken(candidateRefresh);
+        if (refreshed) {
+          attachedFirebaseToken = refreshed.idToken;
+          refreshedFirebaseSession = {
+            idToken: refreshed.idToken,
+            refreshToken: refreshed.refreshToken,
+            expiresAt: refreshed.expiresAt,
+          };
+        }
+      }
+    }
+
+    if (!attachedFirebaseToken && verified.sub && process.env.FIREBASE_SERVICE_ACCOUNT) {
+      const customRes = await firebaseAuthSignInWithCustomToken(verified.sub).catch(() => null);
+      if (customRes?.idToken) {
+        attachedFirebaseToken = customRes.idToken;
+        refreshedFirebaseSession = {
+          idToken: customRes.idToken,
+          refreshToken: customRes.refreshToken,
+          expiresAt: customRes.expiresAt,
+        };
       }
     }
 
@@ -808,6 +927,7 @@ export async function verifyRequestAdmin(req) {
       envManaged: Boolean(verified.envManaged),
       signInProvider: 'password',
       firebaseIdToken: attachedFirebaseToken,
+      ...(refreshedFirebaseSession ? { refreshedFirebaseSession } : {}),
     };
   }
 
@@ -817,6 +937,7 @@ export async function verifyRequestAdmin(req) {
     if (!fsAuth.authorized) {
       return { authorized: false, error: 'This account does not have administrator access.' };
     }
+    await ensureAdminDocHealedIfPrimaryOwner(token, decoded, fsAuth);
     return {
       authorized: true,
       uid: decoded.uid,
@@ -833,6 +954,28 @@ export async function verifyRequestAdmin(req) {
       firebaseIdToken: token,
     };
   } catch (err) {
+    if (fbRefreshCookie) {
+      const refreshed = await refreshFirebaseSessionFromRefreshToken(fbRefreshCookie);
+      if (refreshed) {
+        return {
+          authorized: true,
+          uid: refreshed.uid,
+          email: refreshed.email,
+          fullName: refreshed.displayName,
+          emailVerified: refreshed.emailVerified,
+          role: refreshed.role,
+          authMode: refreshed.signInProvider === 'password' ? 'server-credentials' : 'google-firebase',
+          signInProvider: refreshed.signInProvider,
+          inactivityTimeoutMinutes: refreshed.inactivityTimeoutMinutes,
+          firebaseIdToken: refreshed.idToken,
+          refreshedFirebaseSession: {
+            idToken: refreshed.idToken,
+            refreshToken: refreshed.refreshToken,
+            expiresAt: refreshed.expiresAt,
+          },
+        };
+      }
+    }
     return { authorized: false, error: err?.message || 'Invalid authentication token.' };
   }
 }
@@ -878,7 +1021,7 @@ function setSecurityHeaders(req, res) {
   applyCorsHeaders(req, res, {
     isPrivate: true,
     methods: 'GET, POST, OPTIONS',
-    allowHeaders: 'Content-Type, Authorization, X-Requested-With, x-admin-setup-secret, x-firebase-id-token',
+    allowHeaders: 'Content-Type, Authorization, X-Requested-With, x-admin-setup-secret, x-firebase-id-token, x-firebase-refresh-token',
     extraNoSniff: true,
   });
 }
@@ -907,28 +1050,55 @@ async function writeFirestoreAuditSafe(idToken, { action, actorUid, actorEmail, 
 async function obtainFirebaseAdminSession(email, password, fullName = 'Primary Administrator') {
   const cleanEmail = String(email || '').trim();
   const rawPassword = String(password || '');
-  if (!cleanEmail || !rawPassword) return null;
+  if (!cleanEmail || !rawPassword) {
+    return { authorized: false, syncFailureCode: 'MISSING_CREDENTIALS' };
+  }
 
   const { apiKey } = loadFirebaseRuntimeConfig();
-  if (!apiKey) return null;
+  if (!apiKey) {
+    return { authorized: false, syncFailureCode: 'FIREBASE_API_KEY_MISSING' };
+  }
 
   let fbAuth = null;
+  let authErrCode = '';
   try {
     fbAuth = await firebaseAuthSignInWithPassword(cleanEmail, rawPassword);
   } catch (err) {
     const code = String(err?.code || err?.message || '');
+    authErrCode = code;
     if (code.includes('EMAIL_NOT_FOUND')) {
       try {
         fbAuth = await firebaseAuthSignUp(cleanEmail, rawPassword, fullName);
-      } catch {
-        return null;
+      } catch (signUpErr) {
+        authErrCode = String(signUpErr?.code || signUpErr?.message || 'SIGNUP_FAILED');
       }
-    } else {
-      return null;
     }
   }
 
-  if (!fbAuth?.idToken || !fbAuth?.uid) return null;
+  if (!fbAuth?.idToken || !fbAuth?.uid) {
+    if (process.env.FIREBASE_SERVICE_ACCOUNT) {
+      const bootstrapDoc = await firestoreGetDocument('settings/admin_bootstrap', '').catch(() => null);
+      const targetUid = bootstrapDoc?.primaryAdminUid || null;
+      if (targetUid) {
+        const customRes = await firebaseAuthSignInWithCustomToken(targetUid).catch(() => null);
+        if (customRes?.idToken) {
+          return {
+            idToken: customRes.idToken,
+            refreshToken: customRes.refreshToken,
+            expiresAt: customRes.expiresAt,
+            uid: targetUid,
+            email: cleanEmail,
+            authorized: true,
+            role: 'owner',
+          };
+        }
+      }
+    }
+    return {
+      authorized: false,
+      syncFailureCode: authErrCode.includes('INVALID') ? 'FIREBASE_PASSWORD_MISMATCH' : authErrCode || 'FIREBASE_AUTH_UNAVAILABLE',
+    };
+  }
 
   let fsAuth = await checkFirestoreAdminAuthorization(fbAuth.idToken, {
     uid: fbAuth.uid,
@@ -975,11 +1145,31 @@ async function obtainFirebaseAdminSession(email, password, fullName = 'Primary A
           ],
           fbAuth.idToken
         );
-        fsAuth = { authorized: true, role: 'owner' };
+        fsAuth = { authorized: true, role: 'owner', hasAdminDoc: true };
+      } else {
+        return {
+          uid: fbAuth.uid,
+          email: fbAuth.email || cleanEmail,
+          authorized: false,
+          role: null,
+          syncFailureCode: 'BOOTSTRAP_OWNED_BY_OTHER_UID',
+        };
       }
     } catch {
-      // Non-blocking: admin_bootstrap may already be claimed by an earlier UID
+      return {
+        uid: fbAuth.uid,
+        email: fbAuth.email || cleanEmail,
+        authorized: false,
+        role: null,
+        syncFailureCode: 'BOOTSTRAP_OWNED_BY_OTHER_UID',
+      };
     }
+  } else if (!fsAuth.hasAdminDoc) {
+    await ensureAdminDocHealedIfPrimaryOwner(
+      fbAuth.idToken,
+      { uid: fbAuth.uid, email: fbAuth.email || cleanEmail, name: fullName, signInProvider: 'password' },
+      fsAuth
+    );
   }
 
   return {
@@ -1103,14 +1293,14 @@ export default async function handler(req, res) {
       const passwordHash = hashPasswordScrypt(password, salt);
       const nowIso = new Date().toISOString();
       const fbSession = await obtainFirebaseAdminSession(email, password, fullName).catch(() => null);
-      const resolvedUid = fbSession?.uid || 'server_admin_owner';
+      const resolvedUid = fbSession?.authorized && fbSession?.uid ? fbSession.uid : 'server_admin_owner';
       const firebaseSynced = Boolean(fbSession?.idToken && fbSession?.authorized);
 
       writeServerCredentialStore({
         primaryAdminUid: resolvedUid,
         inactivityTimeoutMinutes: 30,
         credentials: {
-          firebaseUid: fbSession?.uid || undefined,
+          firebaseUid: fbSession?.authorized ? fbSession?.uid : undefined,
           fullName,
           email,
           emailLower: email.toLowerCase(),
@@ -1140,16 +1330,17 @@ export default async function handler(req, res) {
       });
 
       setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
-      if (fbSession?.refreshToken) setFirebaseRefreshCookie(req, res, fbSession.refreshToken);
+      if (firebaseSynced && fbSession?.refreshToken) setFirebaseRefreshCookie(req, res, fbSession.refreshToken);
       res.statusCode = 200;
       res.end(
         JSON.stringify({
           success: true,
           token: signed.token,
           expiresAt: signed.expiresAt,
-          ...(fbSession?.idToken ? { firebaseIdToken: fbSession.idToken } : {}),
-          ...(fbSession?.refreshToken ? { firebaseRefreshToken: fbSession.refreshToken } : {}),
-          ...(fbSession?.expiresAt ? { firebaseExpiresAt: fbSession.expiresAt } : {}),
+          ...(firebaseSynced && fbSession?.idToken ? { firebaseIdToken: fbSession.idToken } : {}),
+          ...(firebaseSynced && fbSession?.refreshToken ? { firebaseRefreshToken: fbSession.refreshToken } : {}),
+          ...(firebaseSynced && fbSession?.expiresAt ? { firebaseExpiresAt: fbSession.expiresAt } : {}),
+          ...(fbSession?.syncFailureCode ? { firebaseSyncCode: fbSession.syncFailureCode } : {}),
           admin: {
             uid: signed.payload.sub,
             email,
@@ -1226,11 +1417,14 @@ export default async function handler(req, res) {
           password,
           displayName
         ).catch(() => null);
-        const resolvedUid =
-          fbSession?.uid || stored.credentials.firebaseUid || stored.primaryAdminUid || 'server_admin_owner';
         const firebaseSynced = Boolean(fbSession?.idToken && fbSession?.authorized);
+        const resolvedUid =
+          (firebaseSynced && fbSession?.uid) ||
+          stored.credentials.firebaseUid ||
+          stored.primaryAdminUid ||
+          'server_admin_owner';
 
-        if (fbSession?.uid && stored.credentials.firebaseUid !== fbSession.uid) {
+        if (firebaseSynced && fbSession?.uid && stored.credentials.firebaseUid !== fbSession.uid) {
           writeServerCredentialStore({
             primaryAdminUid: fbSession.uid,
             inactivityTimeoutMinutes: stored.inactivityTimeoutMinutes || 30,
@@ -1267,7 +1461,7 @@ export default async function handler(req, res) {
             details: 'Administrator signed in with Email and Password.',
             authMethod: 'password',
           }),
-          fbSession?.idToken
+          firebaseSynced && fbSession?.idToken
             ? writeFirestoreAuditSafe(fbSession.idToken, {
                 action: 'LOGIN_SUCCESS',
                 actorUid: resolvedUid,
@@ -1280,16 +1474,17 @@ export default async function handler(req, res) {
         ]);
 
         setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
-        if (fbSession?.refreshToken) setFirebaseRefreshCookie(req, res, fbSession.refreshToken);
+        if (firebaseSynced && fbSession?.refreshToken) setFirebaseRefreshCookie(req, res, fbSession.refreshToken);
         res.statusCode = 200;
         res.end(
           JSON.stringify({
             success: true,
             token: signed.token,
             expiresAt: signed.expiresAt,
-            ...(fbSession?.idToken ? { firebaseIdToken: fbSession.idToken } : {}),
-            ...(fbSession?.refreshToken ? { firebaseRefreshToken: fbSession.refreshToken } : {}),
-            ...(fbSession?.expiresAt ? { firebaseExpiresAt: fbSession.expiresAt } : {}),
+            ...(firebaseSynced && fbSession?.idToken ? { firebaseIdToken: fbSession.idToken } : {}),
+            ...(firebaseSynced && fbSession?.refreshToken ? { firebaseRefreshToken: fbSession.refreshToken } : {}),
+            ...(firebaseSynced && fbSession?.expiresAt ? { firebaseExpiresAt: fbSession.expiresAt } : {}),
+            ...(fbSession?.syncFailureCode ? { firebaseSyncCode: fbSession.syncFailureCode } : {}),
             admin: {
               uid: signed.payload.sub,
               email: stored.credentials.email,
@@ -1313,8 +1508,8 @@ export default async function handler(req, res) {
           password,
           envCfg.fullName
         ).catch(() => null);
-        const resolvedUid = fbSession?.uid || 'server_admin_owner';
         const firebaseSynced = Boolean(fbSession?.idToken && fbSession?.authorized);
+        const resolvedUid = (firebaseSynced && fbSession?.uid) || 'server_admin_owner';
 
         const signed = signServerSessionToken({
           sub: resolvedUid,
@@ -1342,7 +1537,7 @@ export default async function handler(req, res) {
             details: 'Administrator signed in with configured server environment variables.',
             authMethod: 'password',
           }),
-          fbSession?.idToken
+          firebaseSynced && fbSession?.idToken
             ? writeFirestoreAuditSafe(fbSession.idToken, {
                 action: 'LOGIN_SUCCESS',
                 actorUid: resolvedUid,
@@ -1355,16 +1550,17 @@ export default async function handler(req, res) {
         ]);
 
         setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
-        if (fbSession?.refreshToken) setFirebaseRefreshCookie(req, res, fbSession.refreshToken);
+        if (firebaseSynced && fbSession?.refreshToken) setFirebaseRefreshCookie(req, res, fbSession.refreshToken);
         res.statusCode = 200;
         res.end(
           JSON.stringify({
             success: true,
             token: signed.token,
             expiresAt: signed.expiresAt,
-            ...(fbSession?.idToken ? { firebaseIdToken: fbSession.idToken } : {}),
-            ...(fbSession?.refreshToken ? { firebaseRefreshToken: fbSession.refreshToken } : {}),
-            ...(fbSession?.expiresAt ? { firebaseExpiresAt: fbSession.expiresAt } : {}),
+            ...(firebaseSynced && fbSession?.idToken ? { firebaseIdToken: fbSession.idToken } : {}),
+            ...(firebaseSynced && fbSession?.refreshToken ? { firebaseRefreshToken: fbSession.refreshToken } : {}),
+            ...(firebaseSynced && fbSession?.expiresAt ? { firebaseExpiresAt: fbSession.expiresAt } : {}),
+            ...(fbSession?.syncFailureCode ? { firebaseSyncCode: fbSession.syncFailureCode } : {}),
             admin: {
               uid: signed.payload.sub,
               email: envCfg.email,
@@ -1378,6 +1574,110 @@ export default async function handler(req, res) {
           })
         );
         return;
+      }
+
+      // Step C: If password was recently reset via Firebase Recovery Email, verify directly
+      // against Firebase Auth + Firestore admin registry and resync server credentials store.
+      try {
+        const fbDirect = await firebaseAuthSignInWithPassword(email, password).catch(() => null);
+        if (fbDirect?.idToken && fbDirect?.uid) {
+          const decodedDirect = await verifyFirebaseIdToken(fbDirect.idToken).catch(() => null);
+          const fsAuthDirect = decodedDirect
+            ? await checkFirestoreAdminAuthorization(fbDirect.idToken, decodedDirect).catch(() => ({
+                authorized: false,
+              }))
+            : { authorized: false };
+
+          if (fsAuthDirect.authorized) {
+            clearRateLimit(clientIp);
+            const displayName =
+              fsAuthDirect.profile?.displayName ||
+              stored.credentials?.fullName ||
+              envCfg?.fullName ||
+              'Primary Administrator';
+            const role = fsAuthDirect.role === 'owner' ? 'owner' : 'admin';
+            const salt = crypto.randomBytes(16).toString('hex');
+            const passwordHash = hashPasswordScrypt(password, salt);
+            const nowIso = new Date().toISOString();
+
+            if (role === 'owner') {
+              writeServerCredentialStore({
+                primaryAdminUid: fbDirect.uid,
+                inactivityTimeoutMinutes:
+                  fsAuthDirect.profile?.inactivityTimeoutMinutes ||
+                  stored.inactivityTimeoutMinutes ||
+                  30,
+                credentials: {
+                  firebaseUid: fbDirect.uid,
+                  fullName: displayName,
+                  email: fbDirect.email || email,
+                  emailLower: (fbDirect.email || email).toLowerCase(),
+                  salt,
+                  passwordHash,
+                  dashboardOverride: true,
+                  createdAt: stored.credentials?.createdAt || nowIso,
+                  updatedAt: nowIso,
+                },
+              });
+            }
+
+            const signed = signServerSessionToken({
+              sub: fbDirect.uid,
+              email: fbDirect.email || email,
+              fullName: displayName,
+              role,
+              envManaged: false,
+              firebaseSynced: true,
+            });
+
+            pushSecurityEvent({
+              action: 'LOGIN_SUCCESS',
+              status: 'success',
+              actorEmailMasked: maskEmailForAudit(fbDirect.email || email),
+              ipTag: hashIpForAudit(clientIp),
+              details: 'Administrator signed in via Firebase Auth password and synced dashboard store.',
+            });
+
+            await writeFirestoreAuditSafe(fbDirect.idToken, {
+              action: 'LOGIN_SUCCESS',
+              actorUid: fbDirect.uid,
+              actorEmail: fbDirect.email || email,
+              status: 'success',
+              details: 'Administrator signed in with Email and Password.',
+              authMethod: 'password',
+            });
+
+            setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
+            if (fbDirect.refreshToken) setFirebaseRefreshCookie(req, res, fbDirect.refreshToken);
+            res.statusCode = 200;
+            res.end(
+              JSON.stringify({
+                success: true,
+                token: signed.token,
+                expiresAt: signed.expiresAt,
+                firebaseIdToken: fbDirect.idToken,
+                firebaseRefreshToken: fbDirect.refreshToken,
+                firebaseExpiresAt: fbDirect.expiresAt,
+                admin: {
+                  uid: fbDirect.uid,
+                  email: fbDirect.email || email,
+                  displayName,
+                  role,
+                  authMode: 'server-credentials',
+                  firebaseSynced: true,
+                  envManaged: false,
+                  inactivityTimeoutMinutes:
+                    fsAuthDirect.profile?.inactivityTimeoutMinutes ||
+                    stored.inactivityTimeoutMinutes ||
+                    30,
+                },
+              })
+            );
+            return;
+          }
+        }
+      } catch {
+        // Fall through to missing/rejected diagnostics
       }
 
       // Missing server credentials diagnostic
@@ -1435,6 +1735,9 @@ export default async function handler(req, res) {
       const body = await readJsonBody(req);
       const refreshToken =
         String(body?.refreshToken || '').trim() ||
+        (typeof req.headers?.['x-firebase-refresh-token'] === 'string'
+          ? req.headers['x-firebase-refresh-token'].trim()
+          : '') ||
         extractCookieToken(req, FB_REFRESH_COOKIE_NAME) ||
         '';
       const candidateServerToken =
@@ -1468,21 +1771,18 @@ export default async function handler(req, res) {
 
         let refreshedFb = null;
         if (refreshToken) {
-          try {
-            const r = await firebaseAuthRefreshToken(refreshToken);
-            const dec = await verifyFirebaseIdToken(r.idToken);
-            const fsAuth = await checkFirestoreAdminAuthorization(r.idToken, dec);
-            if (fsAuth.authorized) {
-              refreshedFb = {
-                idToken: r.idToken,
-                refreshToken: r.refreshToken,
-                expiresAt: r.expiresAt,
-                uid: dec.uid,
-                role: fsAuth.role || verified.role || 'owner',
-              };
-            }
-          } catch {
-            // Non-blocking if only srv token stays valid
+          refreshedFb = await refreshFirebaseSessionFromRefreshToken(refreshToken);
+        }
+        if (!refreshedFb && verified.sub && process.env.FIREBASE_SERVICE_ACCOUNT) {
+          const customRes = await firebaseAuthSignInWithCustomToken(verified.sub).catch(() => null);
+          if (customRes?.idToken) {
+            refreshedFb = {
+              idToken: customRes.idToken,
+              refreshToken: customRes.refreshToken,
+              expiresAt: customRes.expiresAt,
+              uid: verified.sub,
+              role: verified.role || 'owner',
+            };
           }
         }
 
@@ -1492,7 +1792,7 @@ export default async function handler(req, res) {
           fullName: cfg.fullName || verified.fullName || 'Primary Administrator',
           role: refreshedFb?.role || verified.role || 'owner',
           envManaged: Boolean(cfg.envManaged ?? verified.envManaged),
-          firebaseSynced: Boolean(refreshedFb || verified.firebaseSynced),
+          firebaseSynced: Boolean(refreshedFb),
         });
 
         setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
@@ -1512,7 +1812,7 @@ export default async function handler(req, res) {
               displayName: signed.payload.fullName,
               role: signed.payload.role,
               authMode: 'server-credentials',
-              firebaseSynced: Boolean(signed.payload.firebaseSynced),
+              firebaseSynced: Boolean(refreshedFb),
               envManaged: Boolean(signed.payload.envManaged),
               inactivityTimeoutMinutes: cfg.inactivityTimeoutMinutes || 30,
             },
@@ -1536,6 +1836,7 @@ export default async function handler(req, res) {
           res.end(JSON.stringify({ success: false, error: 'Administrator access revoked.' }));
           return;
         }
+        await ensureAdminDocHealedIfPrimaryOwner(refreshed.idToken, decoded, fsAuth);
 
         const resolvedName = fsAuth.profile?.displayName || decoded.name || 'Primary Administrator';
         const signed = signServerSessionToken({
@@ -1548,6 +1849,7 @@ export default async function handler(req, res) {
         });
 
         setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
+        setFirebaseRefreshCookie(req, res, refreshed.refreshToken);
         res.statusCode = 200;
         res.end(
           JSON.stringify({
@@ -1900,22 +2202,33 @@ export default async function handler(req, res) {
         res.end(
           JSON.stringify({
             success: false,
+            code: 'TOO_MANY_ATTEMPTS_TRY_LATER',
             error: `Too many requests. Please wait ${rateCheck.waitSeconds} seconds.`,
           })
         );
         return;
       }
 
+      const adminCheck = await verifyRequestAdmin(req).catch(() => ({ authorized: false }));
+      if (adminCheck?.authorized) {
+        syncRefreshedCookies(req, res, adminCheck);
+      }
+
       const body = await readJsonBody(req);
-      const email = String(body?.email || '').trim();
+      const email = String(body?.email || (adminCheck?.authorized ? adminCheck.email : '') || '').trim();
       if (!email || !email.includes('@')) {
         res.statusCode = 400;
         res.end(JSON.stringify({ success: false, error: 'Please enter a valid email address.' }));
         return;
       }
 
+      const reqReferer =
+        (typeof req.headers?.referer === 'string' && req.headers.referer.trim()) ||
+        (typeof req.headers?.origin === 'string' && req.headers.origin.trim()) ||
+        (req.headers?.host ? `${isSecureRequest(req) ? 'https' : 'http'}://${req.headers.host}/` : '');
+
       try {
-        await firebaseAuthSendPasswordReset(email);
+        await firebaseAuthSendPasswordReset(email, { referer: reqReferer });
         pushSecurityEvent({
           action: 'PASSWORD_RESET_DISPATCHED',
           status: 'success',
@@ -1923,31 +2236,72 @@ export default async function handler(req, res) {
           ipTag: hashIpForAudit(clientIp),
           details: 'Password recovery email dispatched via Firebase Authentication.',
         });
+        if (adminCheck?.authorized && adminCheck.firebaseIdToken) {
+          await writeFirestoreAuditSafe(adminCheck.firebaseIdToken, {
+            action: 'PASSWORD_RESET_DISPATCHED',
+            actorUid: adminCheck.uid,
+            actorEmail: adminCheck.email || email,
+            status: 'success',
+            details: `Password recovery email dispatched to ${email}.`,
+            authMethod: adminCheck.signInProvider || 'password',
+          });
+        }
         res.statusCode = 200;
         res.end(
           JSON.stringify({
             success: true,
-            message: `A password reset link has been sent to ${email}. Check your inbox (and spam folder) and follow the link to set a new password.`,
+            delivered: true,
+            message: `A password recovery email has been sent to ${email}. Check your inbox (and spam folder) and follow the link to set a new password.`,
           })
         );
       } catch (err) {
-        const code = String(err?.code || err?.message || '');
+        const code = String(err?.code || err?.message || 'RESET_FAILED');
         if (code.includes('TOO_MANY_ATTEMPTS') || err?.status === 429) {
           res.statusCode = 429;
           res.end(
             JSON.stringify({
               success: false,
+              code: 'TOO_MANY_ATTEMPTS_TRY_LATER',
               error: 'Too many reset requests. Please wait a few minutes and try again.',
             })
           );
           return;
         }
-        // Return neutral privacy-safe confirmation if EMAIL_NOT_FOUND
-        res.statusCode = 200;
+
+        if (adminCheck?.authorized) {
+          res.statusCode = err?.status && err.status >= 400 && err.status < 600 ? err.status : 400;
+          res.end(
+            JSON.stringify({
+              success: false,
+              code,
+              error: code.includes('EMAIL_NOT_FOUND')
+                ? `No Firebase Auth password record was found for ${email} yet. Click "Change Password" to set and sync your password, or verify via client SDK.`
+                : `Unable to dispatch recovery email from server (${code}). Retrying via browser Auth...`,
+            })
+          );
+          return;
+        }
+
+        if (code.includes('EMAIL_NOT_FOUND')) {
+          // Neutral privacy-safe confirmation for unauthenticated requests
+          res.statusCode = 200;
+          res.end(
+            JSON.stringify({
+              success: true,
+              delivered: false,
+              code: 'NEUTRAL_CONFIRMATION',
+              message: `If an administrator account exists for ${email}, a password reset link has been sent.`,
+            })
+          );
+          return;
+        }
+
+        res.statusCode = 502;
         res.end(
           JSON.stringify({
-            success: true,
-            message: `If an administrator account exists for ${email}, a password reset link has been sent.`,
+            success: false,
+            code,
+            error: `Server email dispatch encountered ${code}.`,
           })
         );
       }
@@ -1971,6 +2325,7 @@ export default async function handler(req, res) {
         return;
       }
 
+      syncRefreshedCookies(req, res, adminCheck);
       res.statusCode = 200;
       res.end(
         JSON.stringify({
@@ -1999,6 +2354,7 @@ export default async function handler(req, res) {
         res.end(JSON.stringify({ success: false, error: 'Unauthorized.' }));
         return;
       }
+      syncRefreshedCookies(req, res, adminCheck);
       const body = await readJsonBody(req);
       pushSecurityEvent({
         action: String(body?.action || 'ADMIN_EVENT').slice(0, 100),
@@ -2041,6 +2397,7 @@ export default async function handler(req, res) {
         res.end(JSON.stringify({ success: false, error: 'Unauthorized.' }));
         return;
       }
+      syncRefreshedCookies(req, res, adminCheck);
 
       const urlObj = new URL(req.url || '/', 'http://localhost');
       const maxEntries = Math.min(100, Math.max(5, Number(urlObj.searchParams.get('limit')) || 50));
@@ -2128,6 +2485,7 @@ export default async function handler(req, res) {
         res.end(JSON.stringify({ success: false, error: 'Unauthorized.' }));
         return;
       }
+      syncRefreshedCookies(req, res, adminCheck);
 
       let admins = [];
       let invites = [];
@@ -2227,6 +2585,7 @@ export default async function handler(req, res) {
         );
         return;
       }
+      syncRefreshedCookies(req, res, adminCheck);
 
       if (adminCheck.role !== 'owner') {
         res.statusCode = 403;
@@ -2362,6 +2721,7 @@ export default async function handler(req, res) {
         res.end(JSON.stringify({ success: false, error: 'Unauthorized.' }));
         return;
       }
+      syncRefreshedCookies(req, res, adminCheck);
       if (adminCheck.role !== 'owner') {
         res.statusCode = 403;
         res.end(JSON.stringify({ success: false, error: 'Owner permissions required.' }));
@@ -2433,6 +2793,7 @@ export default async function handler(req, res) {
         res.end(JSON.stringify({ success: false, error: 'Unauthorized.' }));
         return;
       }
+      syncRefreshedCookies(req, res, adminCheck);
       if (adminCheck.role !== 'owner') {
         res.statusCode = 403;
         res.end(JSON.stringify({ success: false, error: 'Owner permissions required.' }));
@@ -2518,6 +2879,7 @@ export default async function handler(req, res) {
         res.end(JSON.stringify({ success: false, error: 'Unauthorized.' }));
         return;
       }
+      syncRefreshedCookies(req, res, adminCheck);
 
       res.statusCode = 200;
       res.end(
@@ -2539,6 +2901,7 @@ export default async function handler(req, res) {
         res.end(JSON.stringify({ success: false, error: 'Unauthorized.' }));
         return;
       }
+      syncRefreshedCookies(req, res, adminCheck);
 
       const cfg = resolveConfiguredServerCredentials();
       const setupSecretConfigured = !isPlaceholderEnvValue(process.env.ADMIN_SETUP_SECRET);

@@ -471,19 +471,33 @@ export async function firebaseAuthRefreshToken(refreshToken) {
   };
 }
 
-export async function firebaseAuthSendPasswordReset(email) {
+export async function firebaseAuthSendPasswordReset(email, options = {}) {
   const { apiKey } = loadFirebaseRuntimeConfig();
-  if (!apiKey) throw new Error('Firebase API key not available.');
+  if (!apiKey) {
+    const err = new Error('Firebase API key not available.');
+    err.code = 'FIREBASE_API_KEY_MISSING';
+    throw err;
+  }
+
+  const headers = { 'Content-Type': 'application/json' };
+  if (options?.referer && typeof options.referer === 'string') {
+    headers['Referer'] = options.referer;
+  }
+
+  const payload = {
+    requestType: 'PASSWORD_RESET',
+    email: String(email).trim(),
+  };
+  if (options?.continueUrl && typeof options.continueUrl === 'string') {
+    payload.continueUrl = options.continueUrl;
+  }
 
   const res = await fetch(
     `https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${encodeURIComponent(apiKey)}`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        requestType: 'PASSWORD_RESET',
-        email: String(email).trim(),
-      }),
+      headers,
+      body: JSON.stringify(payload),
     }
   );
 
@@ -492,6 +506,7 @@ export async function firebaseAuthSendPasswordReset(email) {
     const code = data?.error?.message || 'RESET_FAILED';
     const err = new Error(code);
     err.code = code;
+    err.status = res.status;
     throw err;
   }
   return { email: data.email || email };
@@ -515,3 +530,69 @@ export async function firebaseAuthLookup(idToken) {
   }
   return data.users[0];
 }
+
+export async function firebaseAuthSignInWithCustomToken(uid, extraClaims = null) {
+  const rawSa = (process.env.FIREBASE_SERVICE_ACCOUNT || '').trim();
+  const { apiKey } = loadFirebaseRuntimeConfig();
+  if (!rawSa || !apiKey || !uid) return null;
+
+  let sa;
+  try {
+    sa = JSON.parse(rawSa);
+  } catch {
+    return null;
+  }
+  if (!sa?.client_email || !sa?.private_key) return null;
+
+  const crypto = await import('crypto');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const b64u = (val) =>
+    Buffer.from(typeof val === 'string' ? val : JSON.stringify(val))
+      .toString('base64')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/g, '');
+
+  const header = b64u({ alg: 'RS256', typ: 'JWT' });
+  const payload = b64u({
+    iss: sa.client_email,
+    sub: sa.client_email,
+    aud: 'https://identitytoolkit.googleapis.com/google.identity.identitytoolkit.v1.IdentityToolkit',
+    iat: nowSec,
+    exp: nowSec + 3600,
+    uid: String(uid),
+    ...(extraClaims && typeof extraClaims === 'object' ? { claims: extraClaims } : {}),
+  });
+
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(`${header}.${payload}`);
+  signer.end();
+  const sig = signer
+    .sign(sa.private_key)
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+
+  const customToken = `${header}.${payload}.${sig}`;
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token: customToken, returnSecureToken: true }),
+    }
+  );
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.idToken) {
+    return null;
+  }
+
+  return {
+    idToken: data.idToken,
+    refreshToken: data.refreshToken,
+    expiresAt: Date.now() + (Number(data.expiresIn) || 3600) * 1000,
+    uid: String(uid),
+  };
+}
+

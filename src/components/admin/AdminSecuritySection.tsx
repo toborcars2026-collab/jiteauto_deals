@@ -101,6 +101,11 @@ export default function AdminSecuritySection({
   const [showNewPassword, setShowNewPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
+  const [sendingRecoveryEmail, setSendingRecoveryEmail] = useState(false);
+  const [recoveryFeedback, setRecoveryFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   // Google Link / Unlink State
   const [showGoogleLinkPanel, setShowGoogleLinkPanel] = useState(false);
@@ -284,16 +289,27 @@ export default function AdminSecuritySection({
   };
 
   const handleSendPasswordReset = async () => {
+    if (sendingRecoveryEmail) return;
     const email = activeEmail;
     if (!email) {
-      showError('No email address is associated with this session.');
+      const msg = 'No email address is associated with this session.';
+      setRecoveryFeedback({ type: 'error', text: msg });
+      showError(msg);
       return;
     }
-    const res = await sendAdminPasswordReset(email);
-    if (res.success) {
-      showSuccess(res.message);
-    } else {
-      showError(res.message);
+    setSendingRecoveryEmail(true);
+    setRecoveryFeedback(null);
+    try {
+      const res = await sendAdminPasswordReset(email);
+      if (res.success) {
+        setRecoveryFeedback({ type: 'success', text: res.message });
+        showSuccess(res.message);
+      } else {
+        setRecoveryFeedback({ type: 'error', text: res.message });
+        showError(res.message);
+      }
+    } finally {
+      setSendingRecoveryEmail(false);
     }
   };
 
@@ -632,10 +648,13 @@ export default function AdminSecuritySection({
               {hasPasswordLinked && (
                 <button
                   type="button"
+                  disabled={sendingRecoveryEmail}
+                  aria-busy={sendingRecoveryEmail}
                   onClick={handleSendPasswordReset}
-                  className="px-3.5 py-2 min-h-[44px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-2 px-3.5 py-2 min-h-[44px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
                 >
-                  Send Recovery Email
+                  {sendingRecoveryEmail && <RefreshCw size={13} className="animate-spin text-amber-500" />}
+                  <span>{sendingRecoveryEmail ? 'Sending Recovery Email...' : 'Send Recovery Email'}</span>
                 </button>
               )}
               <button
@@ -654,6 +673,23 @@ export default function AdminSecuritySection({
               </button>
             </div>
           </div>
+
+          {recoveryFeedback && (
+            <div
+              className={`p-3 rounded-xl border text-xs font-semibold flex items-start gap-2 ${
+                recoveryFeedback.type === 'success'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-rose-50 border-rose-200 text-rose-900'
+              }`}
+            >
+              {recoveryFeedback.type === 'success' ? (
+                <CheckCircle2 size={15} className="text-emerald-600 shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle size={15} className="text-rose-600 shrink-0 mt-0.5" />
+              )}
+              <span className="leading-relaxed">{recoveryFeedback.text}</span>
+            </div>
+          )}
 
           {isEditingPassword && (
             <form onSubmit={handlePasswordSubmit} className="pt-3 border-t border-slate-100 space-y-4">

@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { verifyRequestAdmin, extractBearerToken } from './admin-auth.js';
+import { verifyRequestAdmin, extractBearerToken, syncRefreshedCookies } from './admin-auth.js';
 import {
   firestoreGetDocument,
   firestorePatchDocument,
@@ -110,9 +110,19 @@ function setHeaders(req, res, isPrivate = false) {
   applyCorsHeaders(req, res, {
     isPrivate,
     methods: 'GET, POST, DELETE, PATCH, OPTIONS',
-    allowHeaders: 'Content-Type, Authorization, x-firebase-id-token, x-supabase-access-token',
+    allowHeaders: 'Content-Type, Authorization, X-Requested-With, x-firebase-id-token, x-firebase-refresh-token, x-supabase-access-token',
     extraNoSniff: true,
   });
+}
+
+function sendMissingCloudDbToken(res) {
+  res.statusCode = 401;
+  res.end(
+    JSON.stringify({
+      error: 'Cloud database session token missing. Please sign in again.',
+      code: 'CLOUD_DB_TOKEN_MISSING',
+    })
+  );
 }
 
 function sanitizeText(val, maxLen = 500) {
@@ -357,9 +367,10 @@ export default async function handler(req, res) {
         const adminCheck = await verifyRequestAdmin(req);
         if (!adminCheck.authorized) {
           res.statusCode = 401;
-          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.' }));
+          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.', code: 'UNAUTHORIZED_ADMIN' }));
           return;
         }
+        syncRefreshedCookies(req, res, adminCheck);
         const id = decodeURIComponent(action || '').trim();
         if (!id) {
           res.statusCode = 400;
@@ -375,12 +386,7 @@ export default async function handler(req, res) {
           });
         } else {
           if (!adminCheck.firebaseIdToken) {
-            res.statusCode = 401;
-            res.end(
-              JSON.stringify({
-                error: 'Cloud database session token missing. Please sign in again.',
-              })
-            );
+            sendMissingCloudDbToken(res);
             return;
           }
           await firestoreDeleteDocument(`vehicles/${id}`, adminCheck.firebaseIdToken);
@@ -399,9 +405,10 @@ export default async function handler(req, res) {
         const adminCheck = await verifyRequestAdmin(req);
         if (!adminCheck.authorized) {
           res.statusCode = 401;
-          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.' }));
+          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.', code: 'UNAUTHORIZED_ADMIN' }));
           return;
         }
+        syncRefreshedCookies(req, res, adminCheck);
 
         const body = await readJsonBody(req);
 
@@ -450,12 +457,7 @@ export default async function handler(req, res) {
             }
           } else {
             if (!adminCheck.firebaseIdToken) {
-              res.statusCode = 401;
-              res.end(
-                JSON.stringify({
-                  error: 'Cloud database session token missing. Please sign in again.',
-                })
-              );
+              sendMissingCloudDbToken(res);
               return;
             }
             try {
@@ -505,12 +507,7 @@ export default async function handler(req, res) {
             });
           } else {
             if (!adminCheck.firebaseIdToken) {
-              res.statusCode = 401;
-              res.end(
-                JSON.stringify({
-                  error: 'Cloud database session token missing. Please sign in again.',
-                })
-              );
+              sendMissingCloudDbToken(res);
               return;
             }
             await firestoreDeleteDocument(`vehicles/${id}`, adminCheck.firebaseIdToken);
@@ -539,9 +536,10 @@ export default async function handler(req, res) {
         const adminCheck = await verifyRequestAdmin(req);
         if (!adminCheck.authorized) {
           res.statusCode = 401;
-          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.' }));
+          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.', code: 'UNAUTHORIZED_ADMIN' }));
           return;
         }
+        syncRefreshedCookies(req, res, adminCheck);
 
         if (supabaseActive) {
           const rows = await supabaseRest(`${sbTable}?select=*&order=created_at.desc`, {
@@ -558,12 +556,7 @@ export default async function handler(req, res) {
         }
 
         if (!adminCheck.firebaseIdToken) {
-          res.statusCode = 401;
-          res.end(
-            JSON.stringify({
-              error: 'Cloud database session token missing. Please sign in again.',
-            })
-          );
+          sendMissingCloudDbToken(res);
           return;
         }
 
@@ -625,9 +618,10 @@ export default async function handler(req, res) {
         const adminCheck = await verifyRequestAdmin(req);
         if (!adminCheck.authorized) {
           res.statusCode = 401;
-          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.' }));
+          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.', code: 'UNAUTHORIZED_ADMIN' }));
           return;
         }
+        syncRefreshedCookies(req, res, adminCheck);
         const id = decodeURIComponent(action || '').trim();
         if (!id) {
           res.statusCode = 400;
@@ -642,8 +636,7 @@ export default async function handler(req, res) {
           });
         } else {
           if (!adminCheck.firebaseIdToken) {
-            res.statusCode = 401;
-            res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+            sendMissingCloudDbToken(res);
             return;
           }
           await firestoreDeleteDocument(`${collectionName}/${id}`, adminCheck.firebaseIdToken);
@@ -664,9 +657,10 @@ export default async function handler(req, res) {
         const adminCheck = await verifyRequestAdmin(req);
         if (!adminCheck.authorized) {
           res.statusCode = 401;
-          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.' }));
+          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.', code: 'UNAUTHORIZED_ADMIN' }));
           return;
         }
+        syncRefreshedCookies(req, res, adminCheck);
         const body = await readJsonBody(req);
 
         if (actionLower === 'delete') {
@@ -684,8 +678,7 @@ export default async function handler(req, res) {
             });
           } else {
             if (!adminCheck.firebaseIdToken) {
-              res.statusCode = 401;
-              res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+              sendMissingCloudDbToken(res);
               return;
             }
             await firestoreDeleteDocument(`${collectionName}/${id}`, adminCheck.firebaseIdToken);
@@ -716,8 +709,7 @@ export default async function handler(req, res) {
             });
           } else {
             if (!adminCheck.firebaseIdToken) {
-              res.statusCode = 401;
-              res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+              sendMissingCloudDbToken(res);
               return;
             }
             await firestorePatchDocument(
@@ -768,8 +760,7 @@ export default async function handler(req, res) {
             });
           } else {
             if (!adminCheck.firebaseIdToken) {
-              res.statusCode = 401;
-              res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+              sendMissingCloudDbToken(res);
               return;
             }
             await firestorePatchDocument(
@@ -838,9 +829,10 @@ export default async function handler(req, res) {
         const adminCheck = await verifyRequestAdmin(req);
         if (!adminCheck.authorized) {
           res.statusCode = 401;
-          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.' }));
+          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.', code: 'UNAUTHORIZED_ADMIN' }));
           return;
         }
+        syncRefreshedCookies(req, res, adminCheck);
         const body = await readJsonBody(req);
         const rawSettings =
           body?.settings && typeof body.settings === 'object' ? body.settings : body;
@@ -867,8 +859,7 @@ export default async function handler(req, res) {
           });
         } else {
           if (!adminCheck.firebaseIdToken) {
-            res.statusCode = 401;
-            res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+            sendMissingCloudDbToken(res);
             return;
           }
           await firestorePatchDocument('settings/business', settings, adminCheck.firebaseIdToken);
@@ -925,9 +916,10 @@ export default async function handler(req, res) {
         const adminCheck = await verifyRequestAdmin(req);
         if (!adminCheck.authorized) {
           res.statusCode = 401;
-          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.' }));
+          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.', code: 'UNAUTHORIZED_ADMIN' }));
           return;
         }
+        syncRefreshedCookies(req, res, adminCheck);
         const body = await readJsonBody(req);
         const rawContent = body?.content && typeof body.content === 'object' ? body.content : body;
         if (!rawContent || typeof rawContent !== 'object' || Array.isArray(rawContent)) {
@@ -953,8 +945,7 @@ export default async function handler(req, res) {
           });
         } else {
           if (!adminCheck.firebaseIdToken) {
-            res.statusCode = 401;
-            res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+            sendMissingCloudDbToken(res);
             return;
           }
           await firestorePatchDocument('settings/website_content', content, adminCheck.firebaseIdToken);
@@ -1012,9 +1003,10 @@ export default async function handler(req, res) {
         const adminCheck = await verifyRequestAdmin(req);
         if (!adminCheck.authorized) {
           res.statusCode = 401;
-          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.' }));
+          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.', code: 'UNAUTHORIZED_ADMIN' }));
           return;
         }
+        syncRefreshedCookies(req, res, adminCheck);
         const body = await readJsonBody(req);
         const posts = Array.isArray(body) ? body : body?.posts;
         if (!Array.isArray(posts)) {
@@ -1037,8 +1029,7 @@ export default async function handler(req, res) {
           });
         } else {
           if (!adminCheck.firebaseIdToken) {
-            res.statusCode = 401;
-            res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+            sendMissingCloudDbToken(res);
             return;
           }
           await firestorePatchDocument(
@@ -1063,9 +1054,10 @@ export default async function handler(req, res) {
         const adminCheck = await verifyRequestAdmin(req);
         if (!adminCheck.authorized) {
           res.statusCode = 401;
-          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.' }));
+          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.', code: 'UNAUTHORIZED_ADMIN' }));
           return;
         }
+        syncRefreshedCookies(req, res, adminCheck);
         if (supabaseActive) {
           try {
             const rows = await supabaseRest('website_settings?key=eq.analytics&select=data,updated_at', {
@@ -1108,9 +1100,10 @@ export default async function handler(req, res) {
           const adminCheck = await verifyRequestAdmin(req);
           if (!adminCheck.authorized) {
             res.statusCode = 401;
-            res.end(JSON.stringify({ error: 'Unauthorized administrator access required.' }));
+            res.end(JSON.stringify({ error: 'Unauthorized administrator access required.', code: 'UNAUTHORIZED_ADMIN' }));
             return;
           }
+          syncRefreshedCookies(req, res, adminCheck);
           const nowIso = new Date().toISOString();
           const blank = { updatedAt: nowIso, lastUpdated: nowIso };
           if (supabaseActive && hasSupabaseServiceRole()) {
@@ -1216,12 +1209,12 @@ export default async function handler(req, res) {
       const adminCheck = await verifyRequestAdmin(req);
       if (!adminCheck.authorized) {
         res.statusCode = 401;
-        res.end(JSON.stringify({ error: 'Unauthorized administrator access required.' }));
+        res.end(JSON.stringify({ error: 'Unauthorized administrator access required.', code: 'UNAUTHORIZED_ADMIN' }));
         return;
       }
+      syncRefreshedCookies(req, res, adminCheck);
       if (!supabaseActive && !adminCheck.firebaseIdToken) {
-        res.statusCode = 401;
-        res.end(JSON.stringify({ error: 'Cloud database session token missing. Please sign in again.' }));
+        sendMissingCloudDbToken(res);
         return;
       }
 
