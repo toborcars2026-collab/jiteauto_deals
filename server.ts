@@ -280,6 +280,11 @@ app.all("/api/analytics", async (req, res) => {
   return dataHandler(req, res);
 });
 
+app.all("/api/analytics/:action", async (req, res) => {
+  req.query = { ...req.query, resource: "analytics", action: req.params.action };
+  return dataHandler(req, res);
+});
+
 app.all("/api/backup", async (req, res) => {
   req.query = { ...req.query, resource: "backup", action: "" };
   return dataHandler(req, res);

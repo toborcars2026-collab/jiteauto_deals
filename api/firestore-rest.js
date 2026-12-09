@@ -325,7 +325,15 @@ export async function firestoreQueryCollection(
 // FIREBASE IDENTITY TOOLKIT REST HELPERS (SERVER-SIDE AUTH SYNCHRONIZATION)
 // ============================================================================
 
-export async function firebaseAuthSignInWithPassword(email, password) {
+function buildAuthHeaders(extra = {}, options = {}) {
+  const headers = { ...extra };
+  if (options?.referer && typeof options.referer === 'string' && options.referer.trim()) {
+    headers['Referer'] = options.referer.trim();
+  }
+  return headers;
+}
+
+export async function firebaseAuthSignInWithPassword(email, password, options = {}) {
   const { apiKey } = loadFirebaseRuntimeConfig();
   if (!apiKey) {
     throw new Error('Firebase API key not available.');
@@ -335,7 +343,7 @@ export async function firebaseAuthSignInWithPassword(email, password) {
     `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(apiKey)}`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }, options),
       body: JSON.stringify({
         email: String(email).trim(),
         password: String(password),
@@ -362,7 +370,7 @@ export async function firebaseAuthSignInWithPassword(email, password) {
   };
 }
 
-export async function firebaseAuthSignUp(email, password, displayName = '') {
+export async function firebaseAuthSignUp(email, password, displayName = '', options = {}) {
   const { apiKey } = loadFirebaseRuntimeConfig();
   if (!apiKey) {
     throw new Error('Firebase API key not available.');
@@ -372,7 +380,7 @@ export async function firebaseAuthSignUp(email, password, displayName = '') {
     `https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${encodeURIComponent(apiKey)}`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }, options),
       body: JSON.stringify({
         email: String(email).trim(),
         password: String(password),
@@ -400,7 +408,7 @@ export async function firebaseAuthSignUp(email, password, displayName = '') {
   };
 }
 
-export async function firebaseAuthUpdateAccount({ idToken, password, email, displayName }) {
+export async function firebaseAuthUpdateAccount({ idToken, password, email, displayName }, options = {}) {
   const { apiKey } = loadFirebaseRuntimeConfig();
   if (!apiKey) throw new Error('Firebase API key not available.');
 
@@ -416,7 +424,7 @@ export async function firebaseAuthUpdateAccount({ idToken, password, email, disp
     `https://identitytoolkit.googleapis.com/v1/accounts:update?key=${encodeURIComponent(apiKey)}`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }, options),
       body: JSON.stringify(payload),
     }
   );
@@ -439,7 +447,7 @@ export async function firebaseAuthUpdateAccount({ idToken, password, email, disp
   };
 }
 
-export async function firebaseAuthRefreshToken(refreshToken) {
+export async function firebaseAuthRefreshToken(refreshToken, options = {}) {
   const { apiKey } = loadFirebaseRuntimeConfig();
   if (!apiKey) throw new Error('Firebase API key not available.');
 
@@ -447,7 +455,7 @@ export async function firebaseAuthRefreshToken(refreshToken) {
     `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(apiKey)}`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      headers: buildAuthHeaders({ 'Content-Type': 'application/x-www-form-urlencoded' }, options),
       body: new URLSearchParams({
         grant_type: 'refresh_token',
         refresh_token: String(refreshToken),
@@ -512,7 +520,7 @@ export async function firebaseAuthSendPasswordReset(email, options = {}) {
   return { email: data.email || email };
 }
 
-export async function firebaseAuthLookup(idToken) {
+export async function firebaseAuthLookup(idToken, options = {}) {
   const { apiKey } = loadFirebaseRuntimeConfig();
   if (!apiKey) throw new Error('Firebase API key not available.');
 
@@ -520,7 +528,7 @@ export async function firebaseAuthLookup(idToken) {
     `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }, options),
       body: JSON.stringify({ idToken }),
     }
   );
@@ -531,7 +539,7 @@ export async function firebaseAuthLookup(idToken) {
   return data.users[0];
 }
 
-export async function firebaseAuthSignInWithCustomToken(uid, extraClaims = null) {
+export async function firebaseAuthSignInWithCustomToken(uid, extraClaims = null, options = {}) {
   const rawSa = (process.env.FIREBASE_SERVICE_ACCOUNT || '').trim();
   const { apiKey } = loadFirebaseRuntimeConfig();
   if (!rawSa || !apiKey || !uid) return null;
@@ -579,7 +587,7 @@ export async function firebaseAuthSignInWithCustomToken(uid, extraClaims = null)
     `https://identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=${encodeURIComponent(apiKey)}`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildAuthHeaders({ 'Content-Type': 'application/json' }, options),
       body: JSON.stringify({ token: customToken, returnSecureToken: true }),
     }
   );

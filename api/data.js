@@ -1,6 +1,11 @@
 import fs from 'fs';
 import path from 'path';
-import { verifyRequestAdmin, extractBearerToken, syncRefreshedCookies } from './admin-auth.js';
+import {
+  verifyRequestAdmin,
+  extractBearerToken,
+  extractCookieToken,
+  syncRefreshedCookies,
+} from './admin-auth.js';
 import {
   firestoreGetDocument,
   firestorePatchDocument,
@@ -312,9 +317,12 @@ export default async function handler(req, res) {
     if (resource === 'vehicles') {
       if (req.method === 'GET' && !actionLower) {
         let isAdminViewer = false;
-        if (extractBearerToken(req)) {
+        if (extractBearerToken(req) || extractCookieToken(req)) {
           const check = await verifyRequestAdmin(req).catch(() => ({ authorized: false }));
           isAdminViewer = Boolean(check?.authorized);
+          if (isAdminViewer) {
+            syncRefreshedCookies(req, res, check);
+          }
         }
         setHeaders(req, res, isAdminViewer);
 
@@ -1094,7 +1102,6 @@ export default async function handler(req, res) {
       }
 
       if (req.method === 'POST') {
-        const body = await readJsonBody(req);
         if (actionLower === 'reset') {
           setHeaders(req, res, true);
           const adminCheck = await verifyRequestAdmin(req);
@@ -1123,6 +1130,7 @@ export default async function handler(req, res) {
 
         // Public funnel counter increment
         setHeaders(req, res, false);
+        const body = await readJsonBody(req);
         const field = typeof body?.field === 'string' ? body.field.trim() : '';
         const allowedCounters = new Set([
           'visitors',

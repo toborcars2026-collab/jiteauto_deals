@@ -499,13 +499,13 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
         setAuthError(res.error || AUTH_MESSAGES.INVALID_PASSWORD);
         return;
       }
-      setCurrentAdminUser(null);
+      setCurrentAdminUser(auth.currentUser || null);
       setAdminProfile(res.profile || res.serverSession.profile);
       const mins = res.profile?.inactivityTimeoutMinutes || 30;
       setTimeoutMinutes(mins);
       touchAdminActivity(mins);
       setPasswordInput('');
-      if (!isSupabaseClientConfigured() && !res.serverSession.firebaseIdToken) {
+      if (!isSupabaseClientConfigured() && !res.serverSession.firebaseIdToken && !auth.currentUser) {
         setCloudSyncWarning(
           res.serverSession.firebaseSyncCode === 'FIREBASE_PASSWORD_MISMATCH'
             ? 'Your dashboard password differs from your Cloud Firestore administrator password. Update your password under Security & Account or sign in with Google before publishing vehicles.'
@@ -578,8 +578,8 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
         return;
       }
 
-      setBootstrapStatus((prev) => ({ ...prev, bootstrapped: true, configured: true }));
-      setCurrentAdminUser(null);
+      setBootstrapStatus((prev) => ({ ...prev, bootstrapped: true, configured: true, passwordLoginAvailable: true }));
+      setCurrentAdminUser(auth.currentUser || null);
       setAdminProfile(res.profile || res.serverSession.profile);
       setSetupPassword('');
       setSetupConfirmPassword('');
@@ -704,14 +704,11 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                 </div>
               </div>
 
-              {bootstrapStatus.passwordLoginAvailable === false && !authError && (
+              {bootstrapStatus.passwordLoginAvailable === false && !bootstrapStatus.bootstrapped && !authError && (
                 <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 text-amber-100 text-xs flex items-start gap-2.5">
                   <ShieldAlert size={16} className="shrink-0 text-amber-400 mt-0.5" />
                   <span className="leading-relaxed">
-                    Email/password login is not configured on this deployment host yet. Add{' '}
-                    <code className="font-mono text-amber-300">ADMIN_EMAIL</code> and{' '}
-                    <code className="font-mono text-amber-300">ADMIN_PASSWORD</code> in this
-                    host&apos;s environment variables, or complete First-Time Setup.
+                    Initial administrator setup is required before signing in with Email &amp; Password, or sign in with your verified Google account.
                   </span>
                 </div>
               )}

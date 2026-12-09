@@ -4,6 +4,7 @@ import {
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
+  signInWithEmailAndPassword,
   sendPasswordResetEmail,
   updateProfile,
   updatePassword,
@@ -42,6 +43,8 @@ import { recordAdminAuditLog } from './adminAudit';
 export interface AdminBootstrapStatus {
   bootstrapped: boolean;
   configured?: boolean;
+  cloudBootstrapped?: boolean;
+  dashboardOverride?: boolean;
   backend?: 'server-credentials' | 'firebase';
   supabaseConfigured?: boolean;
   envManaged?: boolean;
@@ -540,10 +543,11 @@ export function mapFirebaseAuthError(
   }
 
   if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
-    const providerHint =
-      context === 'link' || rawMsg.toLowerCase().includes('google')
-        ? 'Enable Google sign-in in Firebase Console > Authentication > Sign-in method.'
-        : 'Enable this sign-in provider in Firebase Console > Authentication > Sign-in method.';
+    const providerHint = rawMsg.toLowerCase().includes('google')
+      ? 'Enable Google sign-in in Firebase Console > Authentication > Sign-in method.'
+      : context === 'link'
+      ? 'Enable Email/Password sign-in in Firebase Console > Authentication > Sign-in method.'
+      : 'Enable this sign-in provider in Firebase Console > Authentication > Sign-in method.';
     recordSessionConfigAlert(providerHint);
     return {
       code,
@@ -657,10 +661,12 @@ export function evaluatePasswordStrength(password: string): PasswordStrengthResu
 }
 
 /**
- * Queries ONLY the backend standalone auth service (zero Firestore reads).
+ * Queries the backend auth status and verifies Cloud Firestore settings/admin_bootstrap as fail-safe
+ * so an existing administrator setup is never accidentally reset into First-Time Setup.
  */
 export async function getAdminAuthStatus(): Promise<AdminBootstrapStatus> {
   const clientSbConfigured = isSupabaseClientConfigured();
+  let apiStatus: AdminBootstrapStatus | null = null;
   try {
     const res = await fetch('/api/admin-auth?action=status', {
       method: 'GET',
@@ -671,9 +677,11 @@ export async function getAdminAuthStatus(): Promise<AdminBootstrapStatus> {
       const configured = Boolean(data.configured ?? data.bootstrapped);
       const backend: 'server-credentials' | 'firebase' =
         data.backend === 'firebase' ? 'firebase' : 'server-credentials';
-      return {
+      apiStatus = {
         bootstrapped: configured,
         configured,
+        cloudBootstrapped: Boolean(data.cloudBootstrapped),
+        dashboardOverride: Boolean(data.dashboardOverride),
         backend,
         supabaseConfigured: Boolean(data.supabaseConfigured ?? clientSbConfigured),
         envManaged: Boolean(data.envManaged),
@@ -683,24 +691,81 @@ export async function getAdminAuthStatus(): Promise<AdminBootstrapStatus> {
         passwordLoginAvailable:
           typeof data.passwordLoginAvailable === 'boolean'
             ? data.passwordLoginAvailable
-            : Boolean(data.envManaged || data.configured),
+            : Boolean(data.envManaged || data.configured || data.cloudBootstrapped),
       };
+      if (configured) {
+        return apiStatus;
+      }
     }
   } catch {
-    // Graceful network fallback
+    // Graceful network fallback to Firestore direct check below
   }
 
-  return {
-    bootstrapped: false,
-    configured: false,
-    backend: 'server-credentials',
-    supabaseConfigured: clientSbConfigured,
-    envManaged: false,
-    envOverridden: false,
-    setupSecretRequired: false,
-    firebaseAuthConfigured: true,
-    passwordLoginAvailable: false,
-  };
+  // Secondary direct Cloud Firestore check before ever allowing First-Time Setup screen
+  if (!clientSbConfigured) {
+    try {
+      const snap = await getDoc(doc(db, 'settings', 'admin_bootstrap'));
+      if (snap.exists() && snap.data()?.setupCompleted === true) {
+        return {
+          bootstrapped: true,
+          configured: true,
+          cloudBootstrapped: true,
+          dashboardOverride: Boolean(snap.data()?.dashboardOverride),
+          backend: 'server-credentials',
+          supabaseConfigured: false,
+          envManaged: Boolean(apiStatus?.envManaged),
+          envOverridden: Boolean(apiStatus?.envOverridden),
+          setupSecretRequired: Boolean(apiStatus?.setupSecretRequired),
+          firebaseAuthConfigured: true,
+          passwordLoginAvailable: true,
+        };
+      }
+      if (apiStatus) {
+        return apiStatus;
+      }
+      // Doc explicitly does not exist and API was unreachable — default safely unless confirmed empty
+      return {
+        bootstrapped: snap.exists(),
+        configured: snap.exists(),
+        backend: 'server-credentials',
+        supabaseConfigured: false,
+        envManaged: false,
+        envOverridden: false,
+        setupSecretRequired: false,
+        firebaseAuthConfigured: true,
+        passwordLoginAvailable: snap.exists(),
+      };
+    } catch {
+      // Fail-safe: on transient network errors, show normal Login screen rather than First-Time Setup
+      return (
+        apiStatus || {
+          bootstrapped: true,
+          configured: true,
+          backend: 'server-credentials',
+          supabaseConfigured: clientSbConfigured,
+          envManaged: false,
+          envOverridden: false,
+          setupSecretRequired: false,
+          firebaseAuthConfigured: true,
+          passwordLoginAvailable: true,
+        }
+      );
+    }
+  }
+
+  return (
+    apiStatus || {
+      bootstrapped: true,
+      configured: true,
+      backend: 'server-credentials',
+      supabaseConfigured: clientSbConfigured,
+      envManaged: false,
+      envOverridden: false,
+      setupSecretRequired: false,
+      firebaseAuthConfigured: true,
+      passwordLoginAvailable: true,
+    }
+  );
 }
 
 /**
@@ -712,6 +777,7 @@ export async function verifyCurrentAdminSession(user: User): Promise<AdminVerifi
     const idToken = await user.getIdToken(true);
     const res = await fetch('/api/admin-auth?action=verify-session', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${idToken}`,
@@ -900,16 +966,42 @@ export async function signInAdminWithEmailPassword(
     return { success: false, error: 'Please enter both your email address and password.' };
   }
 
+  let clientFirebaseIdToken = '';
+  let clientFirebaseRefreshToken = '';
+  let signedInClientSdkHere = false;
+
+  if (!isSupabaseClientConfigured()) {
+    try {
+      await authPersistenceReady;
+      const cred = await signInWithEmailAndPassword(auth, trimmedEmail, password);
+      if (cred?.user) {
+        signedInClientSdkHere = true;
+        clientFirebaseIdToken = await cred.user.getIdToken(true);
+        clientFirebaseRefreshToken = cred.user.refreshToken || '';
+      }
+    } catch {
+      // Allow server endpoint to enforce rate-limiting, env fallback, or structured errors
+    }
+  }
+
   try {
     const res = await fetch('/api/admin-auth?action=login', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: trimmedEmail, password }),
+      body: JSON.stringify({
+        email: trimmedEmail,
+        password,
+        ...(clientFirebaseIdToken ? { clientFirebaseIdToken } : {}),
+        ...(clientFirebaseRefreshToken ? { clientFirebaseRefreshToken } : {}),
+      }),
     });
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.success || !data.token || !data.admin) {
+      if (signedInClientSdkHere) {
+        await signOut(auth).catch(() => {});
+      }
       return {
         success: false,
         code: data.code || 'INVALID_CREDENTIALS',
@@ -937,8 +1029,12 @@ export async function signInAdminWithEmailPassword(
     const session: ServerAdminSession = {
       token: String(data.token),
       expiresAt: Number(data.expiresAt) || Date.now() + 8 * 60 * 60 * 1000,
-      firebaseIdToken: data.firebaseIdToken ? String(data.firebaseIdToken) : undefined,
-      firebaseRefreshToken: data.firebaseRefreshToken ? String(data.firebaseRefreshToken) : undefined,
+      firebaseIdToken: data.firebaseIdToken
+        ? String(data.firebaseIdToken)
+        : clientFirebaseIdToken || undefined,
+      firebaseRefreshToken: data.firebaseRefreshToken
+        ? String(data.firebaseRefreshToken)
+        : clientFirebaseRefreshToken || undefined,
       firebaseExpiresAt: data.firebaseExpiresAt ? Number(data.firebaseExpiresAt) : undefined,
       firebaseSyncCode: data.firebaseSyncCode ? String(data.firebaseSyncCode) : undefined,
       profile,
@@ -953,6 +1049,9 @@ export async function signInAdminWithEmailPassword(
       profile,
     };
   } catch (err: any) {
+    if (signedInClientSdkHere) {
+      await signOut(auth).catch(() => {});
+    }
     return {
       success: false,
       code: 'NETWORK_ERROR',
@@ -1197,6 +1296,11 @@ export async function completeFirstTimeSetup(params: {
 
     activeServerSession = session;
     touchAdminActivity(profile.inactivityTimeoutMinutes);
+
+    if (profile.firebaseSynced && !isSupabaseClientConfigured() && !auth.currentUser) {
+      await authPersistenceReady.catch(() => {});
+      await signInWithEmailAndPassword(auth, email, password).catch(() => {});
+    }
 
     return { success: true, serverSession: session, profile };
   } catch (err: any) {
@@ -1534,6 +1638,25 @@ export async function changeAdminEmail(params: {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
+        if (
+          data?.code === 'VERIFICATION_REQUIRED' &&
+          auth.currentUser &&
+          !isSupabaseClientConfigured()
+        ) {
+          try {
+            await reauthenticateCurrentAdmin(params.currentPassword);
+            await verifyBeforeUpdateEmail(auth.currentUser, trimmed);
+            return {
+              success: true,
+              message: `A verification link has been sent to ${trimmed}. Click the link in that inbox to finalize updating your login email.`,
+            };
+          } catch (fbEmailErr: any) {
+            return {
+              success: false,
+              error: mapFirebaseAuthError(fbEmailErr, 'login').message,
+            };
+          }
+        }
         return { success: false, error: data.error || 'Could not update administrator email.' };
       }
 
@@ -1957,17 +2080,19 @@ export async function runSecurityDiagnostics(): Promise<SecurityDiagnosticStatus
       : 'Unable to reach Cloud Firestore server cleanly.';
   }
 
-  const token = await getActiveAdminBearerToken();
+  const authHeaders = await getAdminAuthHeaders();
+  const hasAuthHeader = Boolean(authHeaders['Authorization'] || authHeaders['x-firebase-id-token']);
 
   let authorizationOk = false;
   let authorizationSummary: string = AUTH_MESSAGES.UNAUTHORIZED_ACCOUNT;
   let firebaseSynced = Boolean(user || srv?.firebaseIdToken);
 
-  if (token) {
+  if (hasAuthHeader) {
     try {
       const diagRes = await fetch('/api/admin-auth?action=diagnostics', {
         method: 'GET',
-        headers: { Authorization: `Bearer ${token}` },
+        credentials: 'same-origin',
+        headers: authHeaders,
         cache: 'no-store',
       });
       if (diagRes.ok) {
@@ -1985,6 +2110,12 @@ export async function runSecurityDiagnostics(): Promise<SecurityDiagnosticStatus
     } catch {
       authorizationSummary = 'Could not reach backend authorization endpoint.';
     }
+  }
+
+  if (!isSupabaseClientConfigured() && authorizationOk && !firebaseSynced) {
+    warnings.push(
+      'Cloud database write token is not synced for this session. Sign in with Google or enable Email/Password under Firebase Console > Authentication > Sign-in method.'
+    );
   }
 
   const authMode: 'server-credentials' | 'google-firebase' =
