@@ -119,6 +119,7 @@ function getRequestReferer(req) {
   return '';
 }
 
+
 function hashIpForAudit(ip) {
   return crypto.createHash('sha256').update(String(ip || 'unknown')).digest('hex').slice(0, 10);
 }
@@ -468,6 +469,7 @@ async function resolvePersistentBootstrapState() {
     supabaseConfigured: isSupabaseServerConfigured(),
   };
 }
+
 
 function isPlaceholderEnvValue(val) {
   if (!val || typeof val !== 'string') return true;
