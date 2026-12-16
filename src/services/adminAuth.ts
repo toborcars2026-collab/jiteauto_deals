@@ -43,6 +43,10 @@ import { recordAdminAuditLog } from './adminAudit';
 export interface AdminBootstrapStatus {
   bootstrapped: boolean;
   configured?: boolean;
+  passwordInitialized?: boolean;
+  setupConsumed?: boolean;
+  requiresInitialSetup?: boolean;
+  hasGoogleOwner?: boolean;
   cloudBootstrapped?: boolean;
   dashboardOverride?: boolean;
   backend?: 'server-credentials' | 'firebase';
@@ -50,6 +54,8 @@ export interface AdminBootstrapStatus {
   envManaged?: boolean;
   envOverridden?: boolean;
   setupSecretRequired: boolean;
+  setupSecretConfigured?: boolean;
+  serviceAccountConfigured?: boolean;
   firebaseAuthConfigured: boolean;
   passwordLoginAvailable?: boolean;
 }
@@ -674,26 +680,40 @@ export async function getAdminAuthStatus(): Promise<AdminBootstrapStatus> {
     });
     if (res.ok) {
       const data = await res.json();
-      const configured = Boolean(data.configured ?? data.bootstrapped);
+      const passwordInitialized = Boolean(
+        data.passwordInitialized ?? data.configured ?? data.bootstrapped
+      );
+      const setupConsumed = Boolean(data.setupConsumed ?? passwordInitialized);
+      const requiresInitialSetup =
+        typeof data.requiresInitialSetup === 'boolean'
+          ? data.requiresInitialSetup
+          : !passwordInitialized && !setupConsumed;
       const backend: 'server-credentials' | 'firebase' =
         data.backend === 'firebase' ? 'firebase' : 'server-credentials';
       apiStatus = {
-        bootstrapped: configured,
-        configured,
+        bootstrapped: passwordInitialized || setupConsumed,
+        configured: passwordInitialized,
+        passwordInitialized,
+        setupConsumed,
+        requiresInitialSetup,
+        hasGoogleOwner: Boolean(data.hasGoogleOwner),
         cloudBootstrapped: Boolean(data.cloudBootstrapped),
         dashboardOverride: Boolean(data.dashboardOverride),
         backend,
         supabaseConfigured: Boolean(data.supabaseConfigured ?? clientSbConfigured),
         envManaged: Boolean(data.envManaged),
         envOverridden: Boolean(data.envOverridden),
-        setupSecretRequired: Boolean(data.setupSecretRequired),
+        setupSecretRequired: Boolean(data.setupSecretRequired ?? true),
+        setupSecretConfigured:
+          typeof data.setupSecretConfigured === 'boolean' ? data.setupSecretConfigured : undefined,
+        serviceAccountConfigured: Boolean(data.serviceAccountConfigured),
         firebaseAuthConfigured: Boolean(data.firebaseAuthConfigured ?? true),
         passwordLoginAvailable:
           typeof data.passwordLoginAvailable === 'boolean'
             ? data.passwordLoginAvailable
-            : Boolean(data.envManaged || data.configured || data.cloudBootstrapped),
+            : passwordInitialized,
       };
-      if (configured) {
+      if (passwordInitialized || setupConsumed) {
         return apiStatus;
       }
     }
@@ -701,51 +721,83 @@ export async function getAdminAuthStatus(): Promise<AdminBootstrapStatus> {
     // Graceful network fallback to Firestore direct check below
   }
 
-  // Secondary direct Cloud Firestore check before ever allowing First-Time Setup screen
+  // Secondary direct Cloud Firestore check to verify whether password initialization exists
   if (!clientSbConfigured) {
     try {
       const snap = await getDoc(doc(db, 'settings', 'admin_bootstrap'));
-      if (snap.exists() && snap.data()?.setupCompleted === true) {
+      const data = snap.exists() ? snap.data() : null;
+      const fsHasPassword = Boolean(
+        data &&
+          (data.passwordInitialized === true ||
+            data.setupConsumed === true ||
+            (typeof data.passwordUpdatedAt === 'string' && data.passwordUpdatedAt.length > 0) ||
+            data.dashboardOverride === true)
+      );
+      const fsHasGoogleOwner = Boolean(
+        data &&
+          data.setupCompleted === true &&
+          typeof data.primaryAdminUid === 'string' &&
+          data.primaryAdminUid.length > 0
+      );
+
+      if (fsHasPassword) {
         return {
           bootstrapped: true,
           configured: true,
+          passwordInitialized: true,
+          setupConsumed: true,
+          requiresInitialSetup: false,
+          hasGoogleOwner: fsHasGoogleOwner,
           cloudBootstrapped: true,
-          dashboardOverride: Boolean(snap.data()?.dashboardOverride),
+          dashboardOverride: Boolean(data?.dashboardOverride),
           backend: 'server-credentials',
           supabaseConfigured: false,
           envManaged: Boolean(apiStatus?.envManaged),
           envOverridden: Boolean(apiStatus?.envOverridden),
-          setupSecretRequired: Boolean(apiStatus?.setupSecretRequired),
+          setupSecretRequired: Boolean(apiStatus?.setupSecretRequired ?? true),
+          setupSecretConfigured: apiStatus?.setupSecretConfigured,
+          serviceAccountConfigured: apiStatus?.serviceAccountConfigured,
           firebaseAuthConfigured: true,
           passwordLoginAvailable: true,
         };
       }
+
       if (apiStatus) {
-        return apiStatus;
+        return {
+          ...apiStatus,
+          hasGoogleOwner: Boolean(apiStatus.hasGoogleOwner || fsHasGoogleOwner),
+        };
       }
-      // Doc explicitly does not exist and API was unreachable — default safely unless confirmed empty
+
       return {
-        bootstrapped: snap.exists(),
-        configured: snap.exists(),
+        bootstrapped: false,
+        configured: false,
+        passwordInitialized: false,
+        setupConsumed: false,
+        requiresInitialSetup: true,
+        hasGoogleOwner: fsHasGoogleOwner,
+        cloudBootstrapped: fsHasGoogleOwner,
         backend: 'server-credentials',
         supabaseConfigured: false,
         envManaged: false,
         envOverridden: false,
-        setupSecretRequired: false,
+        setupSecretRequired: true,
         firebaseAuthConfigured: true,
-        passwordLoginAvailable: snap.exists(),
+        passwordLoginAvailable: false,
       };
     } catch {
-      // Fail-safe: on transient network errors, show normal Login screen rather than First-Time Setup
       return (
         apiStatus || {
           bootstrapped: true,
           configured: true,
+          passwordInitialized: true,
+          setupConsumed: true,
+          requiresInitialSetup: false,
           backend: 'server-credentials',
           supabaseConfigured: clientSbConfigured,
           envManaged: false,
           envOverridden: false,
-          setupSecretRequired: false,
+          setupSecretRequired: true,
           firebaseAuthConfigured: true,
           passwordLoginAvailable: true,
         }
@@ -757,11 +809,14 @@ export async function getAdminAuthStatus(): Promise<AdminBootstrapStatus> {
     apiStatus || {
       bootstrapped: true,
       configured: true,
+      passwordInitialized: true,
+      setupConsumed: true,
+      requiresInitialSetup: false,
       backend: 'server-credentials',
       supabaseConfigured: clientSbConfigured,
       envManaged: false,
       envOverridden: false,
-      setupSecretRequired: false,
+      setupSecretRequired: true,
       firebaseAuthConfigured: true,
       passwordLoginAvailable: true,
     }
@@ -895,6 +950,10 @@ async function executeAtomicBootstrapClaim(user: User, fullName: string): Promis
     const batch = writeBatch(db);
     batch.set(doc(db, 'settings', 'admin_bootstrap'), {
       setupCompleted: true,
+      passwordInitialized: false,
+      setupConsumed: false,
+      setupMethod: 'google-only',
+      primaryAdminUid: user.uid,
       setupCompletedAt: nowIso,
       updatedAt: nowIso,
     });
@@ -1220,6 +1279,7 @@ export async function completeFirstTimeSetup(params: {
   fullName: string;
   email: string;
   password: string;
+  confirmPassword?: string;
   setupSecret?: string;
 }): Promise<{
   success: boolean;
@@ -1231,6 +1291,8 @@ export async function completeFirstTimeSetup(params: {
   const fullName = params.fullName.trim();
   const email = params.email.trim();
   const password = params.password;
+  const confirmPassword =
+    typeof params.confirmPassword === 'string' ? params.confirmPassword : password;
   const setupSecret = params.setupSecret?.trim();
 
   if (!fullName || fullName.length < 2) {
@@ -1238,6 +1300,9 @@ export async function completeFirstTimeSetup(params: {
   }
   if (!email || !email.includes('@')) {
     return { success: false, error: 'Please enter a valid email address.' };
+  }
+  if (password !== confirmPassword) {
+    return { success: false, error: 'Password and confirmation password do not match.' };
   }
   const strength = evaluatePasswordStrength(password);
   if (!strength.isValid) {
@@ -1256,7 +1321,7 @@ export async function completeFirstTimeSetup(params: {
         'Content-Type': 'application/json',
         ...(setupSecret ? { 'x-admin-setup-secret': setupSecret } : {}),
       },
-      body: JSON.stringify({ fullName, email, password, setupSecret }),
+      body: JSON.stringify({ fullName, email, password, confirmPassword, setupSecret }),
     });
 
     const data = await res.json().catch(() => ({}));
@@ -1394,7 +1459,7 @@ async function reauthenticateCurrentAdmin(currentPassword?: string): Promise<voi
 
 export async function linkEmailPasswordToCurrentAdmin(
   password: string
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; error?: string; profile?: AdminProfile | null }> {
   const user = auth.currentUser;
   if (!user || !user.email) {
     return { success: false, error: 'You must be signed in with a valid email account.' };
@@ -1413,8 +1478,50 @@ export async function linkEmailPasswordToCurrentAdmin(
     await reauthenticateCurrentAdmin();
     const cred = EmailAuthProvider.credential(user.email, password);
     await linkWithCredential(user, cred);
-    await syncAdminProfileInFirestore(user);
-    return { success: true };
+    await user.reload().catch(() => {});
+    const profile = await syncAdminProfileInFirestore(user);
+    const nowIso = new Date().toISOString();
+
+    await setDoc(
+      doc(db, 'settings', 'admin_bootstrap'),
+      {
+        setupCompleted: true,
+        passwordInitialized: true,
+        setupConsumed: true,
+        setupMethod: 'google-linked-password',
+        primaryAdminUid: user.uid,
+        dashboardOverride: true,
+        passwordUpdatedAt: nowIso,
+        updatedAt: nowIso,
+      },
+      { merge: true }
+    ).catch(() => {});
+
+    const idToken = await user.getIdToken(true).catch(() => '');
+    if (idToken) {
+      await fetch('/api/admin-auth?action=sync-bootstrap', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          password,
+          email: user.email,
+          fullName: profile?.displayName || user.displayName || 'Primary Administrator',
+        }),
+      }).catch(() => {});
+    }
+
+    await recordAdminAuditLog({
+      action: 'BOOTSTRAP_COMPLETED',
+      status: 'success',
+      details: 'Administrator initialized Email & Password sign-in and locked one-time setup.',
+      authMethod: 'password',
+    }).catch(() => {});
+
+    return { success: true, profile };
   } catch (err: any) {
     return {
       success: false,
@@ -1568,24 +1675,49 @@ export async function changeAdminPassword(params: {
     return {
       success: linkRes.success,
       error: linkRes.error,
-      message: linkRes.success ? 'Email & Password login enabled.' : undefined,
+      profile: linkRes.profile || undefined,
+      message: linkRes.success
+        ? 'Email & Password login enabled and locked cleanly across your site and database.'
+        : undefined,
     };
   }
 
   try {
     await reauthenticateCurrentAdmin(params.currentPassword);
     await updatePassword(user, params.newPassword);
+    const nowIso = new Date().toISOString();
     await setDoc(
       doc(db, 'settings', 'admin_bootstrap'),
       {
         setupCompleted: true,
+        passwordInitialized: true,
+        setupConsumed: true,
+        setupMethod: 'password',
         primaryAdminUid: user.uid,
         dashboardOverride: true,
-        passwordUpdatedAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        passwordUpdatedAt: nowIso,
+        updatedAt: nowIso,
       },
       { merge: true }
     ).catch(() => {});
+
+    const idToken = await user.getIdToken(true).catch(() => '');
+    if (idToken) {
+      await fetch('/api/admin-auth?action=sync-bootstrap', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          password: params.newPassword,
+          email: user.email || '',
+          fullName: user.displayName || 'Primary Administrator',
+        }),
+      }).catch(() => {});
+    }
+
     await recordAdminAuditLog({
       action: 'PASSWORD_CHANGED',
       status: 'success',

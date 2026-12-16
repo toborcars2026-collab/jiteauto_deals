@@ -69,88 +69,134 @@ export default function Footer({
           </div>
 
           {/* Navigation Links */}
-          <div className="lg:col-span-3 space-y-3">
-            <h2 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300">
-              Explore & Sourcing
-            </h2>
-            <ul className="space-y-2 text-xs sm:text-sm text-slate-400">
-              <li>
-                <a
-                  href="/"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigate('home');
-                  }}
-                  className="hover:text-amber-400 transition-colors cursor-pointer"
-                >
-                  Home
-                </a>
-              </li>
-              <li>
-                <a
-                  href="/browse"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigate('browse');
-                  }}
-                  className="hover:text-amber-400 transition-colors cursor-pointer"
-                >
-                  Browse Available Vehicles
-                </a>
-              </li>
-              <li>
-                <a
-                  href="/find-car"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigate('find-car');
-                  }}
-                  className="hover:text-amber-400 transition-colors cursor-pointer"
-                >
-                  Find Me a Vehicle (Spec Finder)
-                </a>
-              </li>
-              <li>
-                <a
-                  href="/source-car"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigate('source-car');
-                  }}
-                  className="hover:text-amber-400 transition-colors cursor-pointer"
-                >
-                  Source a Car (Found Elsewhere)
-                </a>
-              </li>
-              <li>
-                <a
-                  href="/how-it-works"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigate('how-it-works');
-                  }}
-                  className="hover:text-amber-400 transition-colors cursor-pointer"
-                >
-                  How It Works & Finance
-                </a>
-              </li>
-              <li>
-                <a
-                  href="/about"
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onNavigate('about');
-                  }}
-                  className="hover:text-amber-400 transition-colors cursor-pointer"
-                >
-                  About Tobor Jite
-                </a>
-              </li>
-            </ul>
+          <div className="lg:col-span-4 grid grid-cols-1 sm:grid-cols-2 gap-6">
+            <div className="space-y-3">
+              <h2 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300">
+                Vehicles &amp; Sourcing
+              </h2>
+              <ul className="space-y-2 text-xs sm:text-sm text-slate-400">
+                <li>
+                  <a
+                    href="/"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigate('home');
+                    }}
+                    className="hover:text-amber-400 transition-colors cursor-pointer"
+                  >
+                    Home
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="/browse"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigate('browse');
+                    }}
+                    className="hover:text-amber-400 transition-colors cursor-pointer"
+                  >
+                    Browse Available Vehicles
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="/find-car"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigate('find-car');
+                    }}
+                    className="hover:text-amber-400 transition-colors cursor-pointer"
+                  >
+                    Find Me a Vehicle
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="/source-car"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigate('source-car');
+                    }}
+                    className="hover:text-amber-400 transition-colors cursor-pointer"
+                  >
+                    Source a Car
+                  </a>
+                </li>
+              </ul>
+            </div>
+
+            <div className="space-y-3">
+              <h2 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300">
+                Consultancy &amp; Info
+              </h2>
+              <ul className="space-y-2 text-xs sm:text-sm text-slate-400">
+                <li>
+                  <a
+                    href="/why-jite"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigate('why-jite');
+                    }}
+                    className="hover:text-amber-400 transition-colors cursor-pointer"
+                  >
+                    Why Jite Auto Deals
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="/how-it-works"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigate('how-it-works');
+                    }}
+                    className="hover:text-amber-400 transition-colors cursor-pointer"
+                  >
+                    How It Works &amp; Finance
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="/reviews"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigate('reviews');
+                    }}
+                    className="hover:text-amber-400 transition-colors cursor-pointer"
+                  >
+                    Google Reviews
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="/faq"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigate('faq');
+                    }}
+                    className="hover:text-amber-400 transition-colors cursor-pointer"
+                  >
+                    Frequently Asked Questions
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="/about"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onNavigate('about');
+                    }}
+                    className="hover:text-amber-400 transition-colors cursor-pointer"
+                  >
+                    About Tobor Jite
+                  </a>
+                </li>
+              </ul>
+            </div>
           </div>
 
           {/* Contact & Consultation */}
-          <div className="lg:col-span-5 space-y-4">
+          <div className="lg:col-span-4 space-y-4">
             <h2 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300">
               Official Contact & Advisory
             </h2>

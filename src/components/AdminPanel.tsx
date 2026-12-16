@@ -109,7 +109,11 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
   const [isVerifyingSession, setIsVerifyingSession] = useState(true);
   const [bootstrapStatus, setBootstrapStatus] = useState<AdminBootstrapStatus>({
     bootstrapped: true,
-    setupSecretRequired: false,
+    passwordInitialized: true,
+    setupConsumed: true,
+    requiresInitialSetup: false,
+    hasGoogleOwner: false,
+    setupSecretRequired: true,
     firebaseAuthConfigured: true,
     passwordLoginAvailable: true,
   });
@@ -172,8 +176,11 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
     const bootstrapPromise = getAdminAuthStatus().then((status) => {
       if (!mounted) return status;
       setBootstrapStatus(status);
+      const needsSetup = Boolean(
+        (status.requiresInitialSetup ?? !status.bootstrapped) && !status.setupConsumed
+      );
       setAuthView((prev) => {
-        if (!status.bootstrapped) return 'setup';
+        if (needsSetup) return 'setup';
         return prev === 'setup' ? 'login' : prev;
       });
       return status;
@@ -496,6 +503,23 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
     try {
       const res = await signInAdminWithEmailPassword(emailInput, passwordInput);
       if (!res.success || !res.serverSession) {
+        if (res.code === 'SETUP_REQUIRED') {
+          setBootstrapStatus((prev) => ({
+            ...prev,
+            bootstrapped: false,
+            configured: false,
+            passwordInitialized: false,
+            setupConsumed: false,
+            requiresInitialSetup: true,
+            passwordLoginAvailable: false,
+          }));
+          setAuthNotice(
+            res.error ||
+              'No administrator password has been initialized yet. Complete your First-Time Setup below.'
+          );
+          setAuthView('setup');
+          return;
+        }
         setAuthError(res.error || AUTH_MESSAGES.INVALID_PASSWORD);
         return;
       }
@@ -570,17 +594,40 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
         fullName: setupFullName,
         email: setupEmail,
         password: setupPassword,
+        confirmPassword: setupConfirmPassword,
         setupSecret,
       });
 
       if (!res.success || !res.serverSession) {
+        if (res.code === 'SETUP_ALREADY_CONSUMED') {
+          setBootstrapStatus((prev) => ({
+            ...prev,
+            bootstrapped: true,
+            configured: true,
+            passwordInitialized: true,
+            setupConsumed: true,
+            requiresInitialSetup: false,
+            passwordLoginAvailable: true,
+          }));
+          setSetupSecret('');
+          setAuthView('login');
+        }
         setAuthError(res.error || 'Setup could not be completed.');
         return;
       }
 
-      setBootstrapStatus((prev) => ({ ...prev, bootstrapped: true, configured: true, passwordLoginAvailable: true }));
+      setBootstrapStatus((prev) => ({
+        ...prev,
+        bootstrapped: true,
+        configured: true,
+        passwordInitialized: true,
+        setupConsumed: true,
+        requiresInitialSetup: false,
+        passwordLoginAvailable: true,
+      }));
       setCurrentAdminUser(auth.currentUser || null);
       setAdminProfile(res.profile || res.serverSession.profile);
+      setSetupSecret('');
       setSetupPassword('');
       setSetupConfirmPassword('');
       setDashboardBanner(AUTH_MESSAGES.SETUP_READY_BANNER);
@@ -608,10 +655,12 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
         setAuthError(res.error || 'Google setup failed.');
         return;
       }
-      setBootstrapStatus((prev) => ({ ...prev, bootstrapped: true }));
+      setBootstrapStatus((prev) => ({ ...prev, hasGoogleOwner: true, cloudBootstrapped: true }));
       setCurrentAdminUser(res.user);
       setAdminProfile(res.profile || null);
-      setDashboardBanner(AUTH_MESSAGES.SETUP_READY_BANNER);
+      setDashboardBanner(
+        'Signed in with Google. Open Security & Account -> Set Password anytime to also enable Email & Password login.'
+      );
       setIsAuthenticated(true);
       lastActivityRef.current = Date.now();
     } finally {
@@ -704,14 +753,29 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                 </div>
               </div>
 
-              {bootstrapStatus.passwordLoginAvailable === false && !bootstrapStatus.bootstrapped && !authError && (
-                <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 text-amber-100 text-xs flex items-start gap-2.5">
-                  <ShieldAlert size={16} className="shrink-0 text-amber-400 mt-0.5" />
-                  <span className="leading-relaxed">
-                    Initial administrator setup is required before signing in with Email &amp; Password, or sign in with your verified Google account.
-                  </span>
-                </div>
-              )}
+              {(bootstrapStatus.requiresInitialSetup || !bootstrapStatus.bootstrapped) &&
+                !bootstrapStatus.setupConsumed &&
+                !authError && (
+                  <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 text-amber-100 text-xs space-y-2.5">
+                    <div className="flex items-start gap-2.5">
+                      <ShieldAlert size={16} className="shrink-0 text-amber-400 mt-0.5" />
+                      <span className="leading-relaxed">
+                        No administrator password has been configured yet. Complete One-Time Setup first, or sign in with Google if your owner Google account is already linked.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthError(null);
+                        setAuthNotice(null);
+                        setAuthView('setup');
+                      }}
+                      className="w-full py-2 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 font-bold text-[11px] uppercase tracking-wider cursor-pointer"
+                    >
+                      Go to First-Time Administrator Setup
+                    </button>
+                  </div>
+                )}
 
               {authError && (
                 <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/35 text-rose-200 text-xs flex items-start gap-2.5">
@@ -840,8 +904,8 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
             </>
           )}
 
-          {/* View: Controlled First-Time Administrator Setup (Only when unconfigured) */}
-          {authView === 'setup' && !bootstrapStatus.bootstrapped && (
+          {/* View: Controlled First-Time Administrator Setup (Disabled permanently once consumed) */}
+          {authView === 'setup' && !bootstrapStatus.setupConsumed && (
             <>
               <div className="text-center space-y-2">
                 <div className="mx-auto w-12 h-12 rounded-2xl bg-blue-950/80 border border-amber-500/35 flex items-center justify-center text-amber-400">
@@ -854,17 +918,26 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                   First-Time Administrator Setup
                 </h1>
                 <p className="text-xs text-slate-300 leading-relaxed">
-                  Configure your permanent administrator email and password synchronized across your live site and workspace.
+                  Create your one-time administrator email and password. Once initialized, setup is permanently locked.
                 </p>
               </div>
 
-              {bootstrapStatus.bootstrapped && (
-                <div className="p-3.5 rounded-2xl bg-blue-500/10 border border-blue-400/35 text-blue-100 text-xs flex items-start gap-2">
-                  <ShieldCheck size={16} className="shrink-0 text-amber-400 mt-0.5" />
+              {bootstrapStatus.hasGoogleOwner && (
+                <div className="p-3.5 rounded-2xl bg-blue-500/10 border border-blue-400/35 text-blue-100 text-xs space-y-2">
+                  <div className="flex items-start gap-2">
+                    <ShieldCheck size={16} className="shrink-0 text-amber-400 mt-0.5" />
+                    <span className="leading-relaxed">
+                      An administrator Google account is already registered without a password. Click <strong>Continue with Google</strong> below to open Security &amp; Account and click <strong>Set Password</strong>, or submit this form with your Setup Authorization Secret.
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {bootstrapStatus.setupSecretRequired && bootstrapStatus.setupSecretConfigured === false && (
+                <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 text-amber-100 text-xs flex items-start gap-2">
+                  <ShieldAlert size={16} className="shrink-0 text-amber-400 mt-0.5" />
                   <span className="leading-relaxed">
-                    {bootstrapStatus.setupSecretRequired
-                      ? 'Administrator credentials are already configured. Enter your Setup Authorization Secret below to reset them, or return to Sign In.'
-                      : 'Administrator credentials are already configured. Sign in and visit Security & Account Settings to change your email or password.'}
+                    Server environment variable <code className="font-mono text-amber-300">ADMIN_SETUP_SECRET</code> is not configured yet. Set it on your server before completing first-time password setup.
                   </span>
                 </div>
               )}
@@ -966,7 +1039,11 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                       placeholder="Re-enter your password"
                       value={setupConfirmPassword}
                       onChange={(e) => setSetupConfirmPassword(e.target.value)}
-                      className="w-full bg-slate-900/95 border border-slate-800 rounded-xl px-3.5 py-2.5 pr-10 min-h-[44px] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
+                      className={`w-full bg-slate-900/95 border rounded-xl px-3.5 py-2.5 pr-10 min-h-[44px] text-sm text-white placeholder:text-slate-500 focus:outline-none ${
+                        setupConfirmPassword.length > 0 && setupPassword !== setupConfirmPassword
+                          ? 'border-rose-500 focus:border-rose-400'
+                          : 'border-slate-800 focus:border-amber-500'
+                      }`}
                     />
                     <button
                       type="button"
@@ -977,6 +1054,11 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                       {showSetupConfirmPassword ? <EyeOff size={15} /> : <Eye size={15} />}
                     </button>
                   </div>
+                  {setupConfirmPassword.length > 0 && setupPassword !== setupConfirmPassword && (
+                    <p className="text-[11px] text-rose-400 font-medium">
+                      Passwords do not match yet.
+                    </p>
+                  )}
                 </div>
 
                 {/* Strength Indicator */}
@@ -1018,7 +1100,7 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                 {bootstrapStatus.firebaseAuthConfigured && (
                   <button
                     type="button"
-                    onClick={handleGoogleBootstrap}
+                    onClick={bootstrapStatus.hasGoogleOwner ? handleGoogleSignIn : handleGoogleBootstrap}
                     disabled={isSubmitting}
                     className="w-full bg-white hover:bg-slate-100 text-slate-900 font-bold py-3 min-h-[44px] rounded-xl text-xs cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
                   >
@@ -1028,7 +1110,11 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                       <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
                       <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
                     </svg>
-                    <span>Or Configure with Google Account</span>
+                    <span>
+                      {bootstrapStatus.hasGoogleOwner
+                        ? 'Continue with Google (Set Password in Security)'
+                        : 'Or Configure with Google Account'}
+                    </span>
                   </button>
                 )}
               </form>

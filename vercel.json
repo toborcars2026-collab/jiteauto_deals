@@ -199,8 +199,32 @@
       "destination": "/api/render?path=/source-a-car"
     },
     {
+      "source": "/why-jite",
+      "destination": "/api/render?path=/why-jite"
+    },
+    {
+      "source": "/why-choose-us",
+      "destination": "/api/render?path=/why-choose-us"
+    },
+    {
       "source": "/how-it-works",
       "destination": "/api/render?path=/how-it-works"
+    },
+    {
+      "source": "/reviews",
+      "destination": "/api/render?path=/reviews"
+    },
+    {
+      "source": "/google-reviews",
+      "destination": "/api/render?path=/google-reviews"
+    },
+    {
+      "source": "/faq",
+      "destination": "/api/render?path=/faq"
+    },
+    {
+      "source": "/faqs",
+      "destination": "/api/render?path=/faqs"
     },
     {
       "source": "/about",

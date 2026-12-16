@@ -68,6 +68,9 @@ service cloud.firestore {
       return data.keys().hasAll(['setupCompleted']) &&
         data.keys().hasOnly([
           'setupCompleted',
+          'passwordInitialized',
+          'setupConsumed',
+          'setupMethod',
           'setupCompletedAt',
           'updatedAt',
           'primaryAdminUid',
@@ -75,6 +78,9 @@ service cloud.firestore {
           'passwordUpdatedAt'
         ]) &&
         data.setupCompleted == true &&
+        (!('passwordInitialized' in data) || data.passwordInitialized is bool) &&
+        (!('setupConsumed' in data) || data.setupConsumed is bool) &&
+        (!('setupMethod' in data) || (data.setupMethod is string && data.setupMethod.size() <= 40)) &&
         (!('setupCompletedAt' in data) || (data.setupCompletedAt is string && data.setupCompletedAt.size() <= 64)) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
         (!('primaryAdminUid' in data) || (data.primaryAdminUid is string && data.primaryAdminUid.size() <= 128)) &&
@@ -219,7 +225,7 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
-    // One-Time Bootstrap Lock Flag (contains NO PII/UIDs; locks permanently after first owner claim)
+    // One-Time Bootstrap Lock Flag (contains NO secrets; locks permanently after setup consumption)
     match /settings/admin_bootstrap {
       allow get: if true;
       allow list, delete: if false;
@@ -227,12 +233,14 @@ service cloud.firestore {
         !exists(/databases/$(database)/documents/settings/admin_bootstrap) &&
         existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
         isValidBootstrapDoc(request.resource.data);
-      allow update: if isAdmin() && isValidBootstrapDoc(request.resource.data);
+      allow update: if isAdmin() &&
+        isValidBootstrapDoc(request.resource.data) &&
+        (!('setupConsumed' in resource.data) || resource.data.setupConsumed != true || request.resource.data.get('setupConsumed', false) == true) &&
+        (!('primaryAdminUid' in resource.data) || request.resource.data.get('primaryAdminUid', '') == resource.data.primaryAdminUid);
     }
 
     match /settings/admin_security {
-      allow read: if isAdmin();
-      allow write: if false;
+      allow read, write: if false;
     }
 
     // Customer Leads (Find My Car & Source A Car requests)

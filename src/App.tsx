@@ -2,15 +2,8 @@ import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { MessageSquare } from 'lucide-react';
 import Header from './components/Header';
 import Hero from './components/Hero';
-import ProblemSolution from './components/ProblemSolution';
 import ThreePaths from './components/ThreePaths';
 import FeaturedVehicles from './components/FeaturedVehicles';
-import WhyChooseUs from './components/WhyChooseUs';
-import GoogleReviewsSection from './components/GoogleReviewsSection';
-import HowItWorks from './components/HowItWorks';
-import RealProofSection from './components/RealProofSection';
-import AboutFounder from './components/AboutFounder';
-import FaqSection from './components/FaqSection';
 import FinalConversionSection from './components/FinalConversionSection';
 import Footer from './components/Footer';
 import { Vehicle, NavigationTab, BusinessSettings, WebsiteContent } from './types';
@@ -46,8 +39,14 @@ const VehicleDetailsModal = lazy(() => import('./components/VehicleDetailsModal'
 const BrowseCarsPage = lazy(() => import('./components/BrowseCarsPage'));
 const FindMyCarPage = lazy(() => import('./components/FindMyCarPage'));
 const SourceCarPage = lazy(() => import('./components/SourceCarPage'));
+const WhyJitePage = lazy(() => import('./components/WhyJitePage'));
 const HowItWorksPage = lazy(() => import('./components/HowItWorksPage'));
+const HowItWorks = lazy(() => import('./components/HowItWorks'));
+const RealProofSection = lazy(() => import('./components/RealProofSection'));
+const ReviewsPage = lazy(() => import('./components/ReviewsPage'));
+const FaqPage = lazy(() => import('./components/FaqPage'));
 const AboutPage = lazy(() => import('./components/AboutPage'));
+const AboutFounder = lazy(() => import('./components/AboutFounder'));
 const ConsultantModal = lazy(() => import('./components/ConsultantModal'));
 const LeadQualifierModal = lazy(() => import('./components/LeadQualifierModal'));
 const InspectionBookingModal = lazy(() => import('./components/InspectionBookingModal'));
@@ -100,8 +99,14 @@ function getTabPath(tab: NavigationTab): string {
       return '/find-car';
     case 'source-car':
       return '/source-car';
+    case 'why-jite':
+      return '/why-jite';
     case 'how-it-works':
       return '/how-it-works';
+    case 'reviews':
+      return '/reviews';
+    case 'faq':
+      return '/faq';
     case 'about':
       return '/about';
     case 'admin':
@@ -132,7 +137,13 @@ function resolveTabFromLocation(): NavigationTab {
     '/find-my-car': 'find-car',
     '/source-car': 'source-car',
     '/source-a-car': 'source-car',
+    '/why-jite': 'why-jite',
+    '/why-choose-us': 'why-jite',
     '/how-it-works': 'how-it-works',
+    '/reviews': 'reviews',
+    '/google-reviews': 'reviews',
+    '/faq': 'faq',
+    '/faqs': 'faq',
     '/about': 'about',
     '/admin': 'admin',
   };
@@ -141,7 +152,18 @@ function resolveTabFromLocation(): NavigationTab {
     return pathTabMap[pathnameClean];
   }
 
-  const validTabs: NavigationTab[] = ['home', 'browse', 'find-car', 'source-car', 'how-it-works', 'about', 'admin'];
+  const validTabs: NavigationTab[] = [
+    'home',
+    'browse',
+    'find-car',
+    'source-car',
+    'why-jite',
+    'how-it-works',
+    'reviews',
+    'faq',
+    'about',
+    'admin',
+  ];
   if (tabParam && validTabs.includes(tabParam as NavigationTab)) {
     return tabParam as NavigationTab;
   }
@@ -665,7 +687,7 @@ export default function App() {
 
       {/* Main Content Router */}
       <main className="flex-grow">
-        {/* TAB: HOME (11 Structured Consultancy & Credibility Sections) */}
+        {/* TAB: HOME (Clean, Focused Consultancy Overview) */}
         {currentTab === 'home' && (
           <div>
             {/* 1. Hero */}
@@ -678,14 +700,7 @@ export default function App() {
               onViewVehicleDetails={handleViewDetails}
             />
 
-            {/* 2. Buyer Problems & Consultancy Positioning */}
-            <ProblemSolution
-              websiteContent={websiteContent}
-              onTalkToConsultant={() => handleOpenConsultant(null)}
-              onFindMyCar={() => handleTabChange('find-car')}
-            />
-
-            {/* 3. Introduction to Jite Auto Deals & Vehicle Consultancy Services */}
+            {/* 2. Vehicle Consultancy Services */}
             <ThreePaths
               websiteContent={websiteContent}
               onBrowseCars={() => handleTabChange('browse')}
@@ -693,14 +708,7 @@ export default function App() {
               onSourceCar={() => handleTabChange('source-car')}
             />
 
-            {/* 4. Why Customers Should Use Jite Auto Deals */}
-            <WhyChooseUs
-              websiteContent={websiteContent}
-              onLearnMore={() => handleTabChange('how-it-works')}
-              onOpenConsultant={() => handleOpenConsultant(null)}
-            />
-
-            {/* 5. Featured & Available Vehicles (Partner Network) */}
+            {/* 3. Featured & Available Vehicles (Partner Network) */}
             <FeaturedVehicles
               vehicles={vehicles}
               websiteContent={websiteContent}
@@ -710,38 +718,7 @@ export default function App() {
               onFindMyCar={() => handleTabChange('find-car')}
             />
 
-            {/* 6. Dedicated Google Business Profile & Customer Reviews */}
-            <GoogleReviewsSection businessSettings={businessSettings} />
-
-            {/* 7. How the Vehicle Purchasing Process Works */}
-            <HowItWorks
-              websiteContent={websiteContent}
-              onLearnMore={() => handleTabChange('how-it-works')}
-              onOpenConsultant={() => handleOpenConsultant(null)}
-            />
-
-            {/* 8. Vehicle Sourcing & Inspection Information */}
-            <RealProofSection
-              onFindMyCar={() => handleTabChange('find-car')}
-              onSourceCar={() => handleTabChange('source-car')}
-            />
-
-            {/* 9. Founder / Company Story & Brand Introduction */}
-            <AboutFounder
-              websiteContent={websiteContent}
-              onReadFullStory={() => handleTabChange('about')}
-              onTalkToConsultant={() => handleOpenConsultant(null)}
-              businessSettings={businessSettings}
-            />
-
-            {/* 10. Frequently Asked Questions */}
-            <FaqSection
-              websiteContent={websiteContent}
-              onFindMyCar={() => handleTabChange('find-car')}
-              onTalkToConsultant={() => handleOpenConsultant(null)}
-            />
-
-            {/* 11. Final Call to Action */}
+            {/* 4. Final Call to Action */}
             <FinalConversionSection
               websiteContent={websiteContent}
               onBrowseCars={() => handleTabChange('browse')}
@@ -787,7 +764,21 @@ export default function App() {
           </Suspense>
         )}
 
-        {/* TAB: HOW IT WORKS & FINANCE */}
+        {/* TAB: WHY JITE AUTO DEALS */}
+        {currentTab === 'why-jite' && (
+          <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center"><div className="h-8 w-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" /></div>}>
+            <WhyJitePage
+              websiteContent={websiteContent}
+              onGoHome={() => handleTabChange('home')}
+              onBrowseCars={() => handleTabChange('browse')}
+              onFindMyCar={() => handleTabChange('find-car')}
+              onHowItWorks={() => handleTabChange('how-it-works')}
+              onTalkToConsultant={() => handleOpenConsultant(null)}
+            />
+          </Suspense>
+        )}
+
+        {/* TAB: HOW IT WORKS, SOURCING & FINANCE */}
         {currentTab === 'how-it-works' && (
           <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center"><div className="h-8 w-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" /></div>}>
             <HowItWorksPage
@@ -795,6 +786,41 @@ export default function App() {
               onTalkToConsultant={() => handleOpenConsultant(null)}
               onFindMyCar={() => handleTabChange('find-car')}
               onBrowseCars={() => handleTabChange('browse')}
+            />
+            <HowItWorks
+              websiteContent={websiteContent}
+              onOpenConsultant={() => handleOpenConsultant(null)}
+            />
+            <RealProofSection
+              onFindMyCar={() => handleTabChange('find-car')}
+              onSourceCar={() => handleTabChange('source-car')}
+            />
+          </Suspense>
+        )}
+
+        {/* TAB: VERIFIED GOOGLE REVIEWS */}
+        {currentTab === 'reviews' && (
+          <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center"><div className="h-8 w-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" /></div>}>
+            <ReviewsPage
+              businessSettings={businessSettings}
+              websiteContent={websiteContent}
+              onGoHome={() => handleTabChange('home')}
+              onBrowseCars={() => handleTabChange('browse')}
+              onFindMyCar={() => handleTabChange('find-car')}
+              onTalkToConsultant={() => handleOpenConsultant(null)}
+            />
+          </Suspense>
+        )}
+
+        {/* TAB: FREQUENTLY ASKED QUESTIONS */}
+        {currentTab === 'faq' && (
+          <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center"><div className="h-8 w-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" /></div>}>
+            <FaqPage
+              websiteContent={websiteContent}
+              onGoHome={() => handleTabChange('home')}
+              onBrowseCars={() => handleTabChange('browse')}
+              onFindMyCar={() => handleTabChange('find-car')}
+              onTalkToConsultant={() => handleOpenConsultant(null)}
             />
           </Suspense>
         )}
@@ -807,6 +833,11 @@ export default function App() {
               onTalkToConsultant={() => handleOpenConsultant(null)}
               onBrowseCars={() => handleTabChange('browse')}
               onFindMyCar={() => handleTabChange('find-car')}
+              businessSettings={businessSettings}
+            />
+            <AboutFounder
+              websiteContent={websiteContent}
+              onTalkToConsultant={() => handleOpenConsultant(null)}
               businessSettings={businessSettings}
             />
           </Suspense>

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 
@@ -255,6 +256,134 @@ export async function firestoreCommitWrites(writes, idToken = '') {
     throw err;
   }
   return await res.json();
+}
+
+export async function firestoreCreateAuditWithServerTime(collectionId, data, idToken) {
+  const { projectId, databaseId } = loadFirebaseRuntimeConfig();
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(databaseId)}/documents:commit`;
+  const headers = {
+    'Content-Type': 'application/json',
+  };
+  if (idToken) headers.Authorization = `Bearer ${idToken}`;
+
+  const docId = `log_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const docPrefix = `projects/${projectId}/databases/${databaseId}/documents`;
+  const cleanData = { ...(data || {}) };
+  delete cleanData._docId;
+  delete cleanData.timestamp;
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      writes: [
+        {
+          update: {
+            name: `${docPrefix}/${encodeURIComponent(collectionId)}/${encodeURIComponent(docId)}`,
+            fields: toFirestoreFields(cleanData),
+          },
+          updateTransforms: [
+            {
+              fieldPath: 'timestamp',
+              setToServerValue: 'REQUEST_TIME',
+            },
+          ],
+          currentDocument: { exists: false },
+        },
+      ],
+    }),
+  });
+
+  if (!res.ok) {
+    const errJson = await res.json().catch(() => ({}));
+    const msg = errJson?.error?.message || `Firestore audit commit failed (${res.status})`;
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
+  }
+
+  return await res.json();
+}
+
+let cachedServiceAccountToken = {
+  accessToken: '',
+  expiresAt: 0,
+};
+
+export function hasFirebaseServiceAccount() {
+  const rawSa = (process.env.FIREBASE_SERVICE_ACCOUNT || '').trim();
+  if (!rawSa) return false;
+  try {
+    const sa = JSON.parse(rawSa);
+    return Boolean(sa?.client_email && sa?.private_key);
+  } catch {
+    return false;
+  }
+}
+
+export async function getFirebaseAdminAccessToken() {
+  const now = Date.now();
+  if (cachedServiceAccountToken.accessToken && now < cachedServiceAccountToken.expiresAt - 60_000) {
+    return cachedServiceAccountToken.accessToken;
+  }
+
+  const rawSa = (process.env.FIREBASE_SERVICE_ACCOUNT || '').trim();
+  if (!rawSa) return '';
+
+  let sa;
+  try {
+    sa = JSON.parse(rawSa);
+  } catch {
+    return '';
+  }
+  if (!sa?.client_email || !sa?.private_key) return '';
+
+  const nowSec = Math.floor(now / 1000);
+  const b64u = (val) =>
+    Buffer.from(typeof val === 'string' ? val : JSON.stringify(val))
+      .toString('base64')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/g, '');
+
+  const header = b64u({ alg: 'RS256', typ: 'JWT' });
+  const payload = b64u({
+    iss: sa.client_email,
+    scope: 'https://www.googleapis.com/auth/datastore https://www.googleapis.com/auth/identitytoolkit https://www.googleapis.com/auth/cloud-platform',
+    aud: 'https://oauth2.googleapis.com/token',
+    iat: nowSec,
+    exp: nowSec + 3600,
+  });
+
+  const signer = crypto.createSign('RSA-SHA256');
+  signer.update(`${header}.${payload}`);
+  signer.end();
+  const sig = signer
+    .sign(sa.private_key)
+    .toString('base64')
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: `${header}.${payload}.${sig}`,
+    }).toString(),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.access_token) {
+    return '';
+  }
+
+  cachedServiceAccountToken = {
+    accessToken: data.access_token,
+    expiresAt: now + (Number(data.expires_in) || 3600) * 1000,
+  };
+  return cachedServiceAccountToken.accessToken;
 }
 
 export async function firestoreQueryCollection(
@@ -602,5 +731,23 @@ export async function firebaseAuthSignInWithCustomToken(uid, extraClaims = null,
     expiresAt: Date.now() + (Number(data.expiresIn) || 3600) * 1000,
     uid: String(uid),
   };
+}
+
+export async function firebaseAuthDeleteAccount(idToken, options = {}) {
+  const { apiKey } = loadFirebaseRuntimeConfig();
+  if (!apiKey || !idToken) return false;
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:delete?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: buildAuthHeaders({ 'Content-Type': 'application/json' }, options),
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 

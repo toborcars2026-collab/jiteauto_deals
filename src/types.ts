@@ -1,4 +1,14 @@
-export type NavigationTab = 'home' | 'browse' | 'find-car' | 'source-car' | 'how-it-works' | 'about' | 'admin';
+export type NavigationTab =
+  | 'home'
+  | 'browse'
+  | 'find-car'
+  | 'source-car'
+  | 'why-jite'
+  | 'how-it-works'
+  | 'reviews'
+  | 'faq'
+  | 'about'
+  | 'admin';
 
 export type VehicleStatus = 'Available' | 'Reserved' | 'Sold' | 'Hidden' | 'Active' | 'Inactive';
 

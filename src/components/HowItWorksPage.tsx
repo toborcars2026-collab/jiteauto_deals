@@ -20,7 +20,7 @@ export default function HowItWorksPage({
   }, []);
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 pb-24">
+    <div className="bg-slate-50 text-slate-900 pb-16">
       {/* Top Hero Banner */}
       <div className="bg-slate-950 text-white pt-10 pb-16 border-b border-slate-800">
         <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">

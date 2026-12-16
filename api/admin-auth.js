@@ -1,11 +1,12 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import bcrypt from 'bcryptjs';
 import {
   loadFirebaseRuntimeConfig,
   firestoreGetDocument,
   firestorePatchDocument,
-  firestoreCreateDocument,
+  firestoreCreateAuditWithServerTime,
   firestoreDeleteDocument,
   firestoreCommitWrites,
   firestoreQueryCollection,
@@ -15,6 +16,9 @@ import {
   firebaseAuthRefreshToken,
   firebaseAuthSendPasswordReset,
   firebaseAuthSignInWithCustomToken,
+  firebaseAuthDeleteAccount,
+  hasFirebaseServiceAccount,
+  getFirebaseAdminAccessToken,
 } from './firestore-rest.js';
 import {
   isSupabaseServerConfigured,
@@ -197,14 +201,29 @@ function safeTimingEqual(a, b) {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
-function hashPasswordScrypt(password, salt) {
-  return crypto.scryptSync(String(password), String(salt), 64).toString('hex');
+const BCRYPT_COST = 12;
+
+let setupMutexChain = Promise.resolve();
+
+function withAtomicSetupLock(fn) {
+  const run = setupMutexChain.then(fn, fn);
+  setupMutexChain = run.catch(() => {});
+  return run;
 }
 
-function verifyPasswordAgainstStored(password, salt, expectedHashHex) {
-  if (!password || !salt || !expectedHashHex) return false;
+async function hashPasswordBcrypt(password) {
+  return bcrypt.hash(String(password), BCRYPT_COST);
+}
+
+async function verifyPasswordAgainstStored(password, salt, expectedHash) {
+  if (!password || !expectedHash) return false;
+  const hashStr = String(expectedHash);
+  if (/^\$2[aby]\$/.test(hashStr)) {
+    return bcrypt.compare(String(password), hashStr);
+  }
+  if (!salt) return false;
   const computed = crypto.scryptSync(String(password), String(salt), 64);
-  const expected = Buffer.from(String(expectedHashHex), 'hex');
+  const expected = Buffer.from(hashStr, 'hex');
   if (computed.length !== expected.length) return false;
   return crypto.timingSafeEqual(computed, expected);
 }
@@ -325,7 +344,7 @@ function readServerCredentialStore() {
         raw?.credentials &&
         raw.credentials.emailLower &&
         raw.credentials.passwordHash &&
-        raw.credentials.salt
+        (raw.credentials.salt || /^\$2[aby]\$/.test(String(raw.credentials.passwordHash)))
       ) {
         const ts =
           Date.parse(raw.updatedAt || raw.credentials.updatedAt || raw.credentials.createdAt || '') || 0;
@@ -417,59 +436,120 @@ function clearServerCredentialStore(targetEmailLower = '') {
 
 async function resolvePersistentBootstrapState() {
   const stored = readServerCredentialStore();
-  const envCfg = readEnvCredentials();
-  const envBootstrappedFlag = String(process.env.ADMIN_BOOTSTRAPPED || '').trim().toLowerCase() === 'true';
+  const saAvailable = hasFirebaseServiceAccount();
 
   let fsBootstrap = null;
+  let fsSecurity = null;
   const { projectId, apiKey } = loadFirebaseRuntimeConfig();
   if (projectId) {
     try {
+      const iamToken = saAvailable ? await getFirebaseAdminAccessToken().catch(() => '') : '';
       fsBootstrap = await Promise.race([
-        firestoreGetDocument('settings/admin_bootstrap', ''),
+        firestoreGetDocument('settings/admin_bootstrap', iamToken || ''),
         new Promise((resolve) => setTimeout(() => resolve(null), 4000)),
       ]);
+      if (iamToken) {
+        fsSecurity = await Promise.race([
+          firestoreGetDocument('settings/admin_security', iamToken),
+          new Promise((resolve) => setTimeout(() => resolve(null), 3000)),
+        ]).catch(() => null);
+      }
     } catch {
       fsBootstrap = null;
+      fsSecurity = null;
     }
   }
 
   let sbBootstrapped = false;
+  let sbPasswordInitialized = false;
+  let sbBootstrapDoc = null;
   if (isSupabaseServerConfigured() && hasSupabaseServiceRole()) {
     try {
-      const sbRows = await supabaseRest('admin_profiles?select=id&limit=1', { useServiceRole: true });
-      sbBootstrapped = Array.isArray(sbRows) && sbRows.length > 0;
+      const [sbRows, sbBootRows] = await Promise.all([
+        supabaseRest('admin_profiles?select=id,email,role,auth_methods,active&limit=10', {
+          useServiceRole: true,
+        }).catch(() => []),
+        supabaseRest(
+          'admin_bootstrap?select=setup_completed,primary_admin_id,dashboard_override,password_updated_at&limit=1',
+          { useServiceRole: true }
+        ).catch(() => []),
+      ]);
+      sbBootstrapDoc = Array.isArray(sbBootRows) && sbBootRows.length > 0 ? sbBootRows[0] : null;
+      sbBootstrapped = Boolean(
+        (Array.isArray(sbRows) && sbRows.length > 0) || sbBootstrapDoc?.setup_completed === true
+      );
+      sbPasswordInitialized = Boolean(
+        sbBootstrapDoc?.password_updated_at ||
+          sbBootstrapDoc?.dashboard_override === true ||
+          (Array.isArray(sbRows) &&
+            sbRows.some((r) => !Array.isArray(r.auth_methods) || r.auth_methods.includes('password')))
+      );
     } catch {
       sbBootstrapped = false;
+      sbPasswordInitialized = false;
     }
   }
 
-  const cloudBootstrapped = Boolean(fsBootstrap?.setupCompleted === true || sbBootstrapped);
-  const bootstrapped = Boolean(
-    envCfg || envBootstrappedFlag || stored.bootstrapped || cloudBootstrapped
+  const hasGoogleOwner = Boolean(
+    fsBootstrap?.setupCompleted === true &&
+      typeof fsBootstrap?.primaryAdminUid === 'string' &&
+      fsBootstrap.primaryAdminUid.length > 0
   );
+
+  const fsPasswordInitialized = Boolean(
+    fsBootstrap?.passwordInitialized === true ||
+      fsBootstrap?.setupConsumed === true ||
+      (typeof fsBootstrap?.passwordUpdatedAt === 'string' && fsBootstrap.passwordUpdatedAt.length > 0) ||
+      fsBootstrap?.dashboardOverride === true ||
+      fsSecurity?.passwordInitialized === true
+  );
+
+  const passwordInitialized = Boolean(
+    fsPasswordInitialized || sbPasswordInitialized || stored.configured
+  );
+
+  const setupConsumed = Boolean(
+    fsBootstrap?.setupConsumed === true ||
+      fsSecurity?.setupConsumed === true ||
+      fsPasswordInitialized ||
+      sbPasswordInitialized ||
+      stored.configured
+  );
+
+  const cloudBootstrapped = Boolean(fsBootstrap?.setupCompleted === true || sbBootstrapped);
+  const bootstrapped = Boolean(passwordInitialized || setupConsumed);
+  const requiresInitialSetup = !setupConsumed && !passwordInitialized;
   const dashboardOverride = Boolean(
     fsBootstrap?.dashboardOverride === true ||
+      sbBootstrapDoc?.dashboard_override === true ||
       (stored.configured && stored.credentials?.dashboardOverride)
   );
   const primaryAdminUid =
     (typeof fsBootstrap?.primaryAdminUid === 'string' && fsBootstrap.primaryAdminUid) ||
+    (typeof sbBootstrapDoc?.primary_admin_id === 'string' && sbBootstrapDoc.primary_admin_id) ||
     stored.primaryAdminUid ||
     null;
 
   return {
     bootstrapped,
     cloudBootstrapped,
+    passwordInitialized,
+    setupConsumed,
+    requiresInitialSetup,
+    hasGoogleOwner,
     fsBootstrap,
+    fsSecurity,
     sbBootstrapped,
+    sbBootstrapDoc,
     primaryAdminUid,
     dashboardOverride,
     stored,
-    envCfg,
+    envCfg: null,
     firebaseConfigured: Boolean(projectId && apiKey),
     supabaseConfigured: isSupabaseServerConfigured(),
+    serviceAccountConfigured: saAvailable,
   };
 }
-
 
 function isPlaceholderEnvValue(val) {
   if (!val || typeof val !== 'string') return true;
@@ -478,64 +558,28 @@ function isPlaceholderEnvValue(val) {
   return /^MY_[A-Z0-9_]+$/i.test(trimmed) || /^your[-_]/i.test(trimmed);
 }
 
-function readEnvCredentials() {
-  const envEmail = (process.env.ADMIN_EMAIL || '').trim();
-  const envPassword = process.env.ADMIN_PASSWORD || '';
-  const envHash = (process.env.ADMIN_PASSWORD_HASH || '').trim();
-  const envFullName = (process.env.ADMIN_FULL_NAME || 'Primary Administrator').trim();
-
-  const hasValidEnvEmail = envEmail.includes('@') && !isPlaceholderEnvValue(envEmail);
-  const hasValidEnvSecret =
-    (!isPlaceholderEnvValue(envPassword) && envPassword.length > 0) ||
-    (!isPlaceholderEnvValue(envHash) && envHash.includes(':'));
-
-  if (!hasValidEnvEmail || !hasValidEnvSecret) {
-    return null;
-  }
-
-  return {
-    configured: true,
-    envManaged: true,
-    email: envEmail,
-    emailLower: envEmail.toLowerCase(),
-    fullName: envFullName,
-    envPassword,
-    envHash,
-    inactivityTimeoutMinutes: 30,
-  };
-}
-
 /**
- * Resolves stored or environment credentials with Dashboard Precedence:
- * Dashboard-saved credentials ALWAYS override static env vars when present.
+ * Resolves database-configured / server-persisted administrator credentials.
+ * Static ADMIN_EMAIL / ADMIN_PASSWORD env vars are NEVER treated as initialized DB accounts.
  */
 function resolveConfiguredServerCredentials() {
   const stored = readServerCredentialStore();
-  const envCfg = readEnvCredentials();
 
   if (stored.configured && stored.credentials) {
     return {
       configured: true,
       envManaged: false,
-      envOverridden: Boolean(envCfg),
+      envOverridden: false,
       dashboardOverride: Boolean(stored.credentials.dashboardOverride),
       firebaseUid: stored.credentials.firebaseUid || stored.primaryAdminUid || null,
       email: stored.credentials.email,
       emailLower: stored.credentials.emailLower,
       fullName: stored.credentials.fullName || 'Primary Administrator',
-      salt: stored.credentials.salt,
+      salt: stored.credentials.salt || '',
       passwordHash: stored.credentials.passwordHash,
       inactivityTimeoutMinutes: stored.inactivityTimeoutMinutes || 30,
       createdAt: stored.credentials.createdAt,
       updatedAt: stored.credentials.updatedAt || stored.updatedAt,
-    };
-  }
-
-  if (envCfg) {
-    return {
-      ...envCfg,
-      envOverridden: false,
-      dashboardOverride: false,
     };
   }
 
@@ -549,26 +593,12 @@ function resolveConfiguredServerCredentials() {
   };
 }
 
-function verifyPasswordWithResolvedConfig(email, password, cfg) {
+async function verifyPasswordWithResolvedConfig(email, password, cfg) {
   if (!cfg || !cfg.configured) return false;
   const inputEmailLower = String(email || '').trim().toLowerCase();
   if (!inputEmailLower || !safeTimingEqual(inputEmailLower, cfg.emailLower)) {
     return false;
   }
-
-  if (cfg.envManaged) {
-    if (cfg.envHash && cfg.envHash.includes(':')) {
-      const [salt, hashHex] = cfg.envHash.split(':');
-      return verifyPasswordAgainstStored(password, salt, hashHex);
-    }
-    if (cfg.envPassword) {
-      const inputDigest = crypto.createHash('sha256').update(String(password)).digest('hex');
-      const expectedDigest = crypto.createHash('sha256').update(String(cfg.envPassword)).digest('hex');
-      return safeTimingEqual(inputDigest, expectedDigest);
-    }
-    return false;
-  }
-
   return verifyPasswordAgainstStored(password, cfg.salt, cfg.passwordHash);
 }
 
@@ -1121,16 +1151,15 @@ function setSecurityHeaders(req, res) {
 async function writeFirestoreAuditSafe(idToken, { action, actorUid, actorEmail, status, details, authMethod }) {
   if (!idToken) return;
   try {
-    await firestoreCreateDocument(
+    await firestoreCreateAuditWithServerTime(
       'admin_audit_logs',
       {
         action: String(action || 'ADMIN_EVENT').slice(0, 100),
         actorUid: String(actorUid || 'admin'),
         actorEmail: String(actorEmail || ''),
-        status: status || 'success',
+        status: ['success', 'failure', 'warning'].includes(status) ? status : 'success',
         details: String(details || '').slice(0, 500),
         authMethod: String(authMethod || 'password'),
-        timestamp: new Date().toISOString(),
       },
       idToken
     );
@@ -1143,7 +1172,7 @@ async function obtainFirebaseAdminSession(
   email,
   password,
   fullName = 'Primary Administrator',
-  { allowSignUp = true, referer = '' } = {}
+  { allowSignUp = true, referer = '', setupMode = false } = {}
 ) {
   const cleanEmail = String(email || '').trim();
   const rawPassword = String(password || '');
@@ -1159,49 +1188,82 @@ async function obtainFirebaseAdminSession(
   let fbAuth = null;
   let authErrCode = '';
   let networkFailed = false;
-  try {
-    fbAuth = await firebaseAuthSignInWithPassword(cleanEmail, rawPassword, { referer });
-  } catch (err) {
-    const code = String(err?.code || err?.message || '');
-    authErrCode = code;
-    if (
-      !code ||
-      code.toLowerCase().includes('fetch failed') ||
-      code.toLowerCase().includes('network')
-    ) {
-      networkFailed = true;
+  let createdNewAuthUser = false;
+
+  if (setupMode) {
+    try {
+      fbAuth = await firebaseAuthSignUp(cleanEmail, rawPassword, fullName, { referer });
+      createdNewAuthUser = true;
+    } catch (signUpErr) {
+      authErrCode = String(signUpErr?.code || signUpErr?.message || 'SIGNUP_FAILED');
+      if (
+        !authErrCode ||
+        authErrCode.toLowerCase().includes('fetch failed') ||
+        authErrCode.toLowerCase().includes('network')
+      ) {
+        networkFailed = true;
+      }
     }
-    if (allowSignUp && code.includes('EMAIL_NOT_FOUND')) {
-      try {
-        fbAuth = await firebaseAuthSignUp(cleanEmail, rawPassword, fullName, { referer });
-        authErrCode = '';
-      } catch (signUpErr) {
-        authErrCode = String(signUpErr?.code || signUpErr?.message || 'SIGNUP_FAILED');
+  } else {
+    try {
+      fbAuth = await firebaseAuthSignInWithPassword(cleanEmail, rawPassword, { referer });
+    } catch (err) {
+      const code = String(err?.code || err?.message || '');
+      authErrCode = code;
+      if (
+        !code ||
+        code.toLowerCase().includes('fetch failed') ||
+        code.toLowerCase().includes('network')
+      ) {
+        networkFailed = true;
+      }
+      if (allowSignUp && code.includes('EMAIL_NOT_FOUND')) {
+        try {
+          fbAuth = await firebaseAuthSignUp(cleanEmail, rawPassword, fullName, { referer });
+          createdNewAuthUser = true;
+          authErrCode = '';
+        } catch (signUpErr) {
+          authErrCode = String(signUpErr?.code || signUpErr?.message || 'SIGNUP_FAILED');
+        }
+      }
+    }
+  }
+
+  // If setupMode failed with EMAIL_EXISTS and a service account exists for an existing Google Owner,
+  // try updating the existing primaryAdminUid via IAM custom token ONLY if password hasn't been consumed.
+  if (setupMode && authErrCode.includes('EMAIL_EXISTS') && hasFirebaseServiceAccount()) {
+    const iamToken = await getFirebaseAdminAccessToken().catch(() => '');
+    const bootstrapDoc = await firestoreGetDocument('settings/admin_bootstrap', iamToken || '').catch(() => null);
+    const targetUid = bootstrapDoc?.primaryAdminUid || null;
+    if (targetUid && !bootstrapDoc?.setupConsumed && !bootstrapDoc?.passwordInitialized) {
+      const customRes = await firebaseAuthSignInWithCustomToken(targetUid, null, { referer }).catch(() => null);
+      if (customRes?.idToken) {
+        try {
+          const updated = await firebaseAuthUpdateAccount(
+            { idToken: customRes.idToken, password: rawPassword, displayName: fullName },
+            { referer }
+          );
+          fbAuth = {
+            idToken: updated.idToken || customRes.idToken,
+            refreshToken: updated.refreshToken || customRes.refreshToken,
+            expiresAt: updated.expiresAt || customRes.expiresAt,
+            uid: targetUid,
+            email: cleanEmail,
+            displayName: fullName,
+          };
+          createdNewAuthUser = false;
+          authErrCode = '';
+        } catch (updErr) {
+          authErrCode = String(updErr?.code || updErr?.message || authErrCode);
+        }
       }
     }
   }
 
   if (!fbAuth?.idToken || !fbAuth?.uid) {
-    if (process.env.FIREBASE_SERVICE_ACCOUNT) {
-      const bootstrapDoc = await firestoreGetDocument('settings/admin_bootstrap', '').catch(() => null);
-      const targetUid = bootstrapDoc?.primaryAdminUid || null;
-      if (targetUid) {
-        const customRes = await firebaseAuthSignInWithCustomToken(targetUid, null, { referer }).catch(() => null);
-        if (customRes?.idToken) {
-          return {
-            idToken: customRes.idToken,
-            refreshToken: customRes.refreshToken,
-            expiresAt: customRes.expiresAt,
-            uid: targetUid,
-            email: cleanEmail,
-            authorized: true,
-            role: 'owner',
-          };
-        }
-      }
-    }
     const isPasswordDisabled =
       authErrCode.includes('PASSWORD_LOGIN_DISABLED') || authErrCode.includes('OPERATION_NOT_ALLOWED');
+    const isEmailExists = authErrCode.includes('EMAIL_EXISTS');
     const isBadPassword =
       authErrCode.includes('INVALID_LOGIN_CREDENTIALS') ||
       authErrCode.includes('INVALID_PASSWORD') ||
@@ -1212,6 +1274,8 @@ async function obtainFirebaseAdminSession(
       networkFailed,
       syncFailureCode: isPasswordDisabled
         ? 'FIREBASE_EMAIL_PASSWORD_DISABLED'
+        : isEmailExists
+        ? 'EMAIL_EXISTS_NEEDS_LINK'
         : isBadPassword
         ? 'FIREBASE_PASSWORD_MISMATCH'
         : authErrCode || 'FIREBASE_AUTH_UNAVAILABLE',
@@ -1227,7 +1291,10 @@ async function obtainFirebaseAdminSession(
 
   if (!fsAuth.authorized) {
     try {
-      const bootstrapDoc = await firestoreGetDocument('settings/admin_bootstrap', fbAuth.idToken).catch(
+      const iamToken = hasFirebaseServiceAccount()
+        ? await getFirebaseAdminAccessToken().catch(() => '')
+        : '';
+      const bootstrapDoc = await firestoreGetDocument('settings/admin_bootstrap', iamToken || fbAuth.idToken).catch(
         () => null
       );
       if (!bootstrapDoc) {
@@ -1255,7 +1322,11 @@ async function obtainFirebaseAdminSession(
               exists: false,
               data: {
                 setupCompleted: true,
+                passwordInitialized: true,
+                setupConsumed: true,
+                setupMethod: 'password',
                 setupCompletedAt: nowIso,
+                passwordUpdatedAt: nowIso,
                 updatedAt: nowIso,
                 primaryAdminUid: fbAuth.uid,
                 dashboardOverride: true,
@@ -1264,17 +1335,36 @@ async function obtainFirebaseAdminSession(
           ],
           fbAuth.idToken
         );
-        fsAuth = { authorized: true, role: 'owner', hasAdminDoc: true, profile: { displayName: fullName, inactivityTimeoutMinutes: 30 } };
+        fsAuth = {
+          authorized: true,
+          role: 'owner',
+          hasAdminDoc: true,
+          profile: { displayName: fullName, inactivityTimeoutMinutes: 30 },
+        };
       } else {
+        if (createdNewAuthUser) {
+          await firebaseAuthDeleteAccount(fbAuth.idToken, { referer }).catch(() => {});
+        }
+        const hasGoogleWithoutPassword =
+          bootstrapDoc.setupCompleted === true &&
+          Boolean(bootstrapDoc.primaryAdminUid) &&
+          !bootstrapDoc.passwordInitialized &&
+          !bootstrapDoc.setupConsumed &&
+          !bootstrapDoc.passwordUpdatedAt;
         return {
           uid: fbAuth.uid,
           email: fbAuth.email || cleanEmail,
           authorized: false,
           role: null,
-          syncFailureCode: 'BOOTSTRAP_OWNED_BY_OTHER_UID',
+          syncFailureCode: hasGoogleWithoutPassword
+            ? 'LEGACY_GOOGLE_OWNER_LOCK'
+            : 'BOOTSTRAP_OWNED_BY_OTHER_UID',
         };
       }
     } catch {
+      if (createdNewAuthUser) {
+        await firebaseAuthDeleteAccount(fbAuth.idToken, { referer }).catch(() => {});
+      }
       return {
         uid: fbAuth.uid,
         email: fbAuth.email || cleanEmail,
@@ -1283,12 +1373,41 @@ async function obtainFirebaseAdminSession(
         syncFailureCode: 'BOOTSTRAP_OWNED_BY_OTHER_UID',
       };
     }
-  } else if (!fsAuth.hasAdminDoc) {
-    await ensureAdminDocHealedIfPrimaryOwner(
-      fbAuth.idToken,
-      { uid: fbAuth.uid, email: fbAuth.email || cleanEmail, name: fullName, signInProvider: 'password' },
-      fsAuth
-    );
+  } else {
+    if (!fsAuth.hasAdminDoc) {
+      await ensureAdminDocHealedIfPrimaryOwner(
+        fbAuth.idToken,
+        { uid: fbAuth.uid, email: fbAuth.email || cleanEmail, name: fullName, signInProvider: 'password' },
+        fsAuth
+      );
+    }
+    if (setupMode && fsAuth.role === 'owner') {
+      const nowIso = new Date().toISOString();
+      await firestorePatchDocument(
+        'settings/admin_bootstrap',
+        {
+          setupCompleted: true,
+          passwordInitialized: true,
+          setupConsumed: true,
+          setupMethod: 'password',
+          primaryAdminUid: fbAuth.uid,
+          dashboardOverride: true,
+          passwordUpdatedAt: nowIso,
+          updatedAt: nowIso,
+        },
+        fbAuth.idToken,
+        [
+          'setupCompleted',
+          'passwordInitialized',
+          'setupConsumed',
+          'setupMethod',
+          'primaryAdminUid',
+          'dashboardOverride',
+          'passwordUpdatedAt',
+          'updatedAt',
+        ]
+      ).catch(() => {});
+    }
   }
 
   return {
@@ -1323,30 +1442,37 @@ export default async function handler(req, res) {
   try {
     // ------------------------------------------------------------------------
     // 1. GET /api/admin-auth?action=status
-    //    Reports persistent administrator bootstrap state across Cloud + env + store
+    //    Authoritative DB bootstrap check across Firestore / Supabase / Server store
     // ------------------------------------------------------------------------
     if (action === 'status' && req.method === 'GET') {
       const cfg = resolveConfiguredServerCredentials();
       const persistent = await resolvePersistentBootstrapState();
-      const setupSecretRequired = !isPlaceholderEnvValue(process.env.ADMIN_SETUP_SECRET);
-      const isBootstrapped = Boolean(cfg.configured || persistent.bootstrapped);
+      const setupSecretConfigured = !isPlaceholderEnvValue(process.env.ADMIN_SETUP_SECRET);
+      const isPasswordInitialized = Boolean(
+        cfg.configured || persistent.passwordInitialized || persistent.setupConsumed
+      );
+      const requiresInitialSetup = !isPasswordInitialized && !persistent.setupConsumed;
 
       res.statusCode = 200;
       res.end(
         JSON.stringify({
-          configured: isBootstrapped,
-          bootstrapped: isBootstrapped,
+          configured: isPasswordInitialized,
+          bootstrapped: isPasswordInitialized,
+          passwordInitialized: isPasswordInitialized,
+          setupConsumed: Boolean(persistent.setupConsumed),
+          requiresInitialSetup,
+          hasGoogleOwner: Boolean(persistent.hasGoogleOwner),
           cloudBootstrapped: persistent.cloudBootstrapped,
           dashboardOverride: persistent.dashboardOverride,
           backend: 'server-credentials',
           supabaseConfigured: isSupabaseServerConfigured(),
-          envManaged: Boolean(cfg.envManaged),
-          envOverridden: Boolean(cfg.envOverridden),
-          setupSecretRequired,
+          envManaged: false,
+          envOverridden: false,
+          setupSecretRequired: true,
+          setupSecretConfigured,
+          serviceAccountConfigured: Boolean(persistent.serviceAccountConfigured),
           firebaseAuthConfigured: Boolean(loadFirebaseRuntimeConfig().apiKey),
-          passwordLoginAvailable: Boolean(
-            cfg.configured || persistent.cloudBootstrapped || isSupabaseServerConfigured()
-          ),
+          passwordLoginAvailable: isPasswordInitialized,
         })
       );
       return;
@@ -1354,160 +1480,502 @@ export default async function handler(req, res) {
 
     // ------------------------------------------------------------------------
     // 2. POST /api/admin-auth?action=setup
-    //    One-time initial owner setup (permanently locked once bootstrapped in Cloud/env/store)
+    //    Atomic, secret-protected ONE-TIME owner initialization (permanently consumed once done)
     // ------------------------------------------------------------------------
     if (action === 'setup' && req.method === 'POST') {
+      const rateCheck = checkRateLimit(clientIp);
+      if (!rateCheck.allowed) {
+        res.statusCode = 429;
+        res.end(
+          JSON.stringify({
+            success: false,
+            code: 'RATE_LIMITED',
+            waitSeconds: rateCheck.waitSeconds,
+            error: `Too many setup attempts. Please wait ${rateCheck.waitSeconds} seconds.`,
+          })
+        );
+        return;
+      }
+
       const body = await readJsonBody(req);
       const rawSecret = (process.env.ADMIN_SETUP_SECRET || '').trim();
       const configuredSecret = isPlaceholderEnvValue(rawSecret) ? '' : rawSecret;
-      const providedSecret = req.headers?.['x-admin-setup-secret'] || body.setupSecret || '';
-      const hasValidSetupSecret =
-        Boolean(configuredSecret) && safeTimingEqual(String(providedSecret), configuredSecret);
+      const providedSecret = String(req.headers?.['x-admin-setup-secret'] || body.setupSecret || '').trim();
 
-      const persistent = await resolvePersistentBootstrapState();
+      const setupOutcome = await withAtomicSetupLock(async () => {
+        const persistent = await resolvePersistentBootstrapState();
 
-      if (persistent.bootstrapped && !hasValidSetupSecret) {
-        res.statusCode = 403;
-        res.end(
-          JSON.stringify({
-            success: false,
-            code: 'ALREADY_CONFIGURED',
-            error:
-              'An administrator account already exists for this website. Please sign in with Google or your Email & Password.',
-          })
-        );
-        return;
-      }
+        if (persistent.setupConsumed || persistent.passwordInitialized) {
+          pushSecurityEvent({
+            action: 'REPEATED_SETUP_BLOCKED',
+            status: 'warning',
+            actorEmailMasked: maskEmailForAudit(body?.email),
+            ipTag: hashIpForAudit(clientIp),
+            details: 'Blocked attempt to re-run one-time administrator setup after permanent consumption.',
+          });
+          return {
+            status: 403,
+            payload: {
+              success: false,
+              code: 'SETUP_ALREADY_CONSUMED',
+              error:
+                'Initial administrator setup has already been completed and permanently disabled. Please sign in with your administrator credentials.',
+            },
+          };
+        }
 
-      if (configuredSecret && !hasValidSetupSecret) {
-        recordFailedAttempt(clientIp);
-        pushSecurityEvent({
-          action: 'SETUP_SECRET_REJECTED',
-          status: 'warning',
-          actorEmailMasked: maskEmailForAudit(body?.email),
-          ipTag: hashIpForAudit(clientIp),
-          details: 'Invalid setup authorization secret supplied during initial setup.',
-        });
-        res.statusCode = 403;
-        res.end(
-          JSON.stringify({
-            success: false,
-            code: 'INVALID_SETUP_SECRET',
-            error: 'Setup authorization secret is invalid or missing.',
-          })
-        );
-        return;
-      }
+        if (!configuredSecret) {
+          return {
+            status: 503,
+            payload: {
+              success: false,
+              code: 'SETUP_SECRET_NOT_CONFIGURED',
+              error:
+                'Initial setup authorization secret (ADMIN_SETUP_SECRET) is not configured on the server environment.',
+            },
+          };
+        }
 
-      const fullName = String(body?.fullName || '').trim() || 'Primary Administrator';
-      const email = String(body?.email || '').trim();
-      const password = String(body?.password || '');
+        if (!safeTimingEqual(providedSecret, configuredSecret)) {
+          const attempts = recordFailedAttempt(clientIp);
+          pushSecurityEvent({
+            action: 'SETUP_SECRET_REJECTED',
+            status: attempts >= 5 ? 'warning' : 'failure',
+            actorEmailMasked: maskEmailForAudit(body?.email),
+            ipTag: hashIpForAudit(clientIp),
+            details: 'Invalid setup authorization secret supplied during initial setup.',
+          });
+          return {
+            status: 403,
+            payload: {
+              success: false,
+              code: 'INVALID_SETUP_SECRET',
+              error: 'Setup authorization secret is invalid or missing.',
+            },
+          };
+        }
 
-      if (!email || !email.includes('@')) {
-        res.statusCode = 400;
-        res.end(JSON.stringify({ success: false, error: 'Please enter a valid email address.' }));
-        return;
-      }
+        const fullName = String(body?.fullName || '').trim();
+        const email = String(body?.email || '').trim();
+        const password = String(body?.password || '');
+        const confirmPassword =
+          typeof body?.confirmPassword === 'string' ? body.confirmPassword : '';
 
-      const pwCheck = validatePasswordPolicy(password);
-      if (!pwCheck.valid) {
-        res.statusCode = 400;
-        res.end(JSON.stringify({ success: false, error: pwCheck.error }));
-        return;
-      }
+        if (!fullName || fullName.length < 2) {
+          return {
+            status: 400,
+            payload: {
+              success: false,
+              code: 'INVALID_FULL_NAME',
+              error: 'Please enter your administrator full name (at least 2 characters).',
+            },
+          };
+        }
 
-      const fbSession = await obtainFirebaseAdminSession(email, password, fullName, {
-        allowSignUp: true,
-        referer: reqReferer,
-      }).catch(() => null);
-      const firebaseSynced = Boolean(fbSession?.idToken && fbSession?.authorized);
+        if (!email || !email.includes('@') || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+          return {
+            status: 400,
+            payload: {
+              success: false,
+              code: 'INVALID_EMAIL',
+              error: 'Please enter a valid email address.',
+            },
+          };
+        }
 
-      if (!isSupabaseServerConfigured() && !firebaseSynced) {
-        const failCode = fbSession?.syncFailureCode || 'FIREBASE_SYNC_FAILED';
-        res.statusCode = failCode === 'FIREBASE_EMAIL_PASSWORD_DISABLED' ? 400 : 503;
-        res.end(
-          JSON.stringify({
-            success: false,
-            code: failCode,
-            error:
-              failCode === 'FIREBASE_EMAIL_PASSWORD_DISABLED'
-                ? 'Email/Password sign-in is currently disabled in Firebase Authentication. Sign in using "Continue with Google", or enable the Email/Password provider in Firebase Console -> Authentication -> Sign-in method.'
-                : failCode === 'BOOTSTRAP_OWNED_BY_OTHER_UID'
-                ? 'An owner account is already registered in Cloud Firestore. Please sign in with that owner account.'
-                : 'Could not register permanent cloud credentials right now. Please try "Continue with Google" or check Firebase Authentication settings.',
-          })
-        );
-        return;
-      }
+        if (!confirmPassword || password !== confirmPassword) {
+          return {
+            status: 400,
+            payload: {
+              success: false,
+              code: 'PASSWORD_MISMATCH',
+              error: 'Password and confirmation password do not match.',
+            },
+          };
+        }
 
-      const salt = crypto.randomBytes(16).toString('hex');
-      const passwordHash = hashPasswordScrypt(password, salt);
-      const nowIso = new Date().toISOString();
-      const resolvedUid = (firebaseSynced && fbSession?.uid) || 'server_admin_owner';
+        const pwCheck = validatePasswordPolicy(password);
+        if (!pwCheck.valid) {
+          return {
+            status: 400,
+            payload: {
+              success: false,
+              code: 'WEAK_PASSWORD',
+              error: pwCheck.error,
+            },
+          };
+        }
 
-      writeServerCredentialStore({
-        primaryAdminUid: resolvedUid,
-        inactivityTimeoutMinutes: 30,
-        credentials: {
-          firebaseUid: firebaseSynced ? fbSession?.uid : undefined,
-          fullName,
-          email,
-          emailLower: email.toLowerCase(),
-          salt,
-          passwordHash,
-          dashboardOverride: true,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        },
-      });
+        const bcryptHash = await hashPasswordBcrypt(password);
+        const nowIso = new Date().toISOString();
 
-      const signed = signServerSessionToken({
-        sub: resolvedUid,
-        email,
-        fullName,
-        role: 'owner',
-        envManaged: false,
-        firebaseSynced,
-      });
+        // Supabase Authoritative Atomic Setup
+        if (isSupabaseServerConfigured()) {
+          if (!hasSupabaseServiceRole()) {
+            return {
+              status: 503,
+              payload: {
+                success: false,
+                code: 'SUPABASE_SERVICE_ROLE_MISSING',
+                error: 'Server database service role key is missing for administrator setup.',
+              },
+            };
+          }
+          const { url: sbUrl, serviceRoleKey } = {
+            url: (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, ''),
+            serviceRoleKey: (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim(),
+          };
+          const authCreateRes = await fetch(`${sbUrl}/auth/v1/admin/users`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              apikey: serviceRoleKey,
+              Authorization: `Bearer ${serviceRoleKey}`,
+            },
+            body: JSON.stringify({
+              email,
+              password,
+              email_confirm: true,
+              user_metadata: { full_name: fullName, role: 'owner' },
+            }),
+          });
+          const createdUser = await authCreateRes.json().catch(() => ({}));
+          if (!authCreateRes.ok || !createdUser?.id) {
+            return {
+              status: authCreateRes.status === 422 ? 409 : 503,
+              payload: {
+                success: false,
+                code: 'SUPABASE_AUTH_SETUP_FAILED',
+                error: createdUser?.msg || createdUser?.message || 'Could not create Supabase administrator account.',
+              },
+            };
+          }
 
-      pushSecurityEvent({
-        action: 'SERVER_ADMIN_CONFIGURED',
-        status: 'success',
-        actorEmailMasked: maskEmailForAudit(email),
-        ipTag: hashIpForAudit(clientIp),
-        details: 'Administrator email & password configured and persisted cleanly.',
-      });
+          try {
+            await supabaseRest('admin_profiles', {
+              method: 'POST',
+              useServiceRole: true,
+              body: {
+                id: createdUser.id,
+                email,
+                full_name: fullName,
+                role: 'owner',
+                active: true,
+                auth_methods: ['password'],
+                inactivity_timeout_minutes: 30,
+                last_login_at: nowIso,
+                created_at: nowIso,
+                updated_at: nowIso,
+              },
+            });
+            await supabaseRest('admin_bootstrap?id=eq.true', {
+              method: 'PATCH',
+              useServiceRole: true,
+              body: {
+                setup_completed: true,
+                primary_admin_id: createdUser.id,
+                dashboard_override: true,
+                setup_completed_at: nowIso,
+                password_updated_at: nowIso,
+                updated_at: nowIso,
+              },
+            });
+          } catch (sbErr) {
+            await fetch(`${sbUrl}/auth/v1/admin/users/${encodeURIComponent(createdUser.id)}`, {
+              method: 'DELETE',
+              headers: {
+                apikey: serviceRoleKey,
+                Authorization: `Bearer ${serviceRoleKey}`,
+              },
+            }).catch(() => {});
+            return {
+              status: 409,
+              payload: {
+                success: false,
+                code: 'SETUP_ATOMIC_CONFLICT',
+                error: sbErr?.message || 'Database conflict while recording initial administrator.',
+              },
+            };
+          }
 
-      setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
-      if (firebaseSynced && fbSession?.refreshToken) setFirebaseRefreshCookie(req, res, fbSession.refreshToken);
-      res.statusCode = 200;
-      res.end(
-        JSON.stringify({
-          success: true,
-          token: signed.token,
-          expiresAt: signed.expiresAt,
-          ...(firebaseSynced && fbSession?.idToken ? { firebaseIdToken: fbSession.idToken } : {}),
-          ...(firebaseSynced && fbSession?.refreshToken ? { firebaseRefreshToken: fbSession.refreshToken } : {}),
-          ...(firebaseSynced && fbSession?.expiresAt ? { firebaseExpiresAt: fbSession.expiresAt } : {}),
-          admin: {
-            uid: signed.payload.sub,
-            email,
-            displayName: fullName,
-            role: 'owner',
-            authMode: 'server-credentials',
-            firebaseSynced,
-            envManaged: false,
+          clearRateLimit(clientIp);
+          writeServerCredentialStore({
+            primaryAdminUid: createdUser.id,
             inactivityTimeoutMinutes: 30,
+            credentials: {
+              firebaseUid: createdUser.id,
+              fullName,
+              email,
+              emailLower: email.toLowerCase(),
+              salt: '',
+              passwordHash: bcryptHash,
+              hashAlgorithm: 'bcrypt',
+              setupConsumed: true,
+              dashboardOverride: true,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+          });
+
+          const signed = signServerSessionToken({
+            sub: createdUser.id,
+            email,
+            fullName,
+            role: 'owner',
+            envManaged: false,
+            firebaseSynced: false,
+          });
+          setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
+          pushSecurityEvent({
+            action: 'SERVER_ADMIN_CONFIGURED',
+            status: 'success',
+            actorEmailMasked: maskEmailForAudit(email),
+            ipTag: hashIpForAudit(clientIp),
+            details: 'One-time administrator setup completed and setup authorization permanently consumed.',
+          });
+          await writeSupabaseAuditSafe({
+            action: 'BOOTSTRAP_COMPLETED',
+            actorUid: createdUser.id,
+            actorEmail: email,
+            status: 'success',
+            details: 'One-time administrator password setup completed and setup consumed.',
+            authMethod: 'password',
+          });
+          return {
+            status: 200,
+            payload: {
+              success: true,
+              setupConsumed: true,
+              token: signed.token,
+              expiresAt: signed.expiresAt,
+              admin: {
+                uid: signed.payload.sub,
+                email,
+                displayName: fullName,
+                role: 'owner',
+                authMode: 'server-credentials',
+                firebaseSynced: false,
+                envManaged: false,
+                inactivityTimeoutMinutes: 30,
+              },
+            },
+          };
+        }
+
+        // Firebase / Firestore Authoritative Atomic Setup
+        const fbSession = await obtainFirebaseAdminSession(email, password, fullName, {
+          allowSignUp: true,
+          referer: reqReferer,
+          setupMode: true,
+        }).catch(() => null);
+        const firebaseSynced = Boolean(fbSession?.idToken && fbSession?.authorized);
+
+        if (!firebaseSynced) {
+          const failCode = fbSession?.syncFailureCode || 'FIREBASE_SYNC_FAILED';
+          const status =
+            failCode === 'FIREBASE_EMAIL_PASSWORD_DISABLED'
+              ? 400
+              : failCode === 'LEGACY_GOOGLE_OWNER_LOCK' ||
+                failCode === 'EMAIL_EXISTS_NEEDS_LINK' ||
+                failCode === 'BOOTSTRAP_OWNED_BY_OTHER_UID'
+              ? 409
+              : 503;
+          const errorMsg =
+            failCode === 'FIREBASE_EMAIL_PASSWORD_DISABLED'
+              ? 'Email/Password sign-in is currently disabled in Firebase Authentication. Enable Email/Password inside Firebase Console -> Authentication -> Sign-in method, or sign in with Google.'
+              : failCode === 'LEGACY_GOOGLE_OWNER_LOCK'
+              ? 'An owner Google account is already registered in Cloud Firestore without a password. Click "Continue with Google" to open Security & Account and click "Set Password" to initialize your password cleanly.'
+              : failCode === 'EMAIL_EXISTS_NEEDS_LINK'
+              ? 'An account with this email already exists in Firebase Authentication without an active password bootstrap. Click "Continue with Google" to link your password in Security & Account, or reset your password.'
+              : failCode === 'BOOTSTRAP_OWNED_BY_OTHER_UID'
+              ? 'An owner account is already registered in Cloud Firestore. Please sign in with that owner account.'
+              : 'Could not register permanent cloud credentials right now. Please check Firebase Authentication settings.';
+          return {
+            status,
+            payload: {
+              success: false,
+              code: failCode,
+              error: errorMsg,
+            },
+          };
+        }
+
+        const resolvedUid = fbSession.uid;
+
+        // If service account IAM is present, persist bcrypt verifier metadata in /settings/admin_security (never readable/writable from client)
+        if (hasFirebaseServiceAccount()) {
+          const iamToken = await getFirebaseAdminAccessToken().catch(() => '');
+          if (iamToken) {
+            await firestorePatchDocument(
+              'settings/admin_security',
+              {
+                primaryAdminUid: resolvedUid,
+                emailLower: email.toLowerCase(),
+                passwordHash: bcryptHash,
+                hashAlgorithm: 'bcrypt',
+                passwordInitialized: true,
+                setupConsumed: true,
+                updatedAt: nowIso,
+              },
+              iamToken
+            ).catch(() => {});
+          }
+        }
+
+        clearRateLimit(clientIp);
+        writeServerCredentialStore({
+          primaryAdminUid: resolvedUid,
+          inactivityTimeoutMinutes: 30,
+          credentials: {
+            firebaseUid: resolvedUid,
+            fullName,
+            email,
+            emailLower: email.toLowerCase(),
+            salt: '',
+            passwordHash: bcryptHash,
+            hashAlgorithm: 'bcrypt',
+            setupConsumed: true,
+            dashboardOverride: true,
+            createdAt: nowIso,
+            updatedAt: nowIso,
           },
-        })
-      );
+        });
+
+        const signed = signServerSessionToken({
+          sub: resolvedUid,
+          email,
+          fullName,
+          role: 'owner',
+          envManaged: false,
+          firebaseSynced: true,
+        });
+
+        pushSecurityEvent({
+          action: 'SERVER_ADMIN_CONFIGURED',
+          status: 'success',
+          actorEmailMasked: maskEmailForAudit(email),
+          ipTag: hashIpForAudit(clientIp),
+          details: 'One-time administrator email & password created and setup permanently consumed.',
+        });
+
+        await writeFirestoreAuditSafe(fbSession.idToken, {
+          action: 'BOOTSTRAP_COMPLETED',
+          actorUid: resolvedUid,
+          actorEmail: email,
+          status: 'success',
+          details: 'One-time administrator password setup completed and setup authorization consumed.',
+          authMethod: 'password',
+        });
+
+        setAdminSessionCookie(req, res, signed.token, SESSION_TTL_SECONDS);
+        if (fbSession?.refreshToken) setFirebaseRefreshCookie(req, res, fbSession.refreshToken);
+
+        return {
+          status: 200,
+          payload: {
+            success: true,
+            setupConsumed: true,
+            token: signed.token,
+            expiresAt: signed.expiresAt,
+            firebaseIdToken: fbSession.idToken,
+            ...(fbSession?.refreshToken ? { firebaseRefreshToken: fbSession.refreshToken } : {}),
+            ...(fbSession?.expiresAt ? { firebaseExpiresAt: fbSession.expiresAt } : {}),
+            admin: {
+              uid: signed.payload.sub,
+              email,
+              displayName: fullName,
+              role: 'owner',
+              authMode: 'server-credentials',
+              firebaseSynced: true,
+              envManaged: false,
+              inactivityTimeoutMinutes: 30,
+            },
+          },
+        };
+      });
+
+      res.statusCode = setupOutcome.status;
+      res.end(JSON.stringify(setupOutcome.payload));
+      return;
+    }
+
+    // ------------------------------------------------------------------------
+    // 2b. POST /api/admin-auth?action=sync-bootstrap (Authenticated owner only)
+    //     Marks passwordInitialized & setupConsumed when Google owner links a password
+    // ------------------------------------------------------------------------
+    if (action === 'sync-bootstrap' && req.method === 'POST') {
+      const adminCheck = await verifyRequestAdmin(req);
+      if (!adminCheck.authorized) {
+        res.statusCode = 401;
+        res.end(JSON.stringify({ success: false, error: 'Unauthorized.' }));
+        return;
+      }
+      syncRefreshedCookies(req, res, adminCheck);
+      const body = await readJsonBody(req);
+      const nowIso = new Date().toISOString();
+      const email = String(adminCheck.email || body?.email || '').trim();
+      const fullName = String(adminCheck.fullName || body?.fullName || 'Primary Administrator').trim();
+
+      if (adminCheck.firebaseIdToken && adminCheck.role === 'owner') {
+        await firestorePatchDocument(
+          'settings/admin_bootstrap',
+          {
+            setupCompleted: true,
+            passwordInitialized: true,
+            setupConsumed: true,
+            setupMethod: 'google-linked-password',
+            primaryAdminUid: adminCheck.uid,
+            dashboardOverride: true,
+            passwordUpdatedAt: nowIso,
+            updatedAt: nowIso,
+          },
+          adminCheck.firebaseIdToken,
+          [
+            'setupCompleted',
+            'passwordInitialized',
+            'setupConsumed',
+            'setupMethod',
+            'primaryAdminUid',
+            'dashboardOverride',
+            'passwordUpdatedAt',
+            'updatedAt',
+          ]
+        ).catch(() => {});
+      }
+
+      if (typeof body?.password === 'string' && body.password.length >= 10 && email) {
+        const pwCheck = validatePasswordPolicy(body.password);
+        if (pwCheck.valid) {
+          const bcryptHash = await hashPasswordBcrypt(body.password);
+          writeServerCredentialStore({
+            primaryAdminUid: adminCheck.uid,
+            inactivityTimeoutMinutes: adminCheck.inactivityTimeoutMinutes || 30,
+            credentials: {
+              firebaseUid: adminCheck.uid,
+              fullName,
+              email,
+              emailLower: email.toLowerCase(),
+              salt: '',
+              passwordHash: bcryptHash,
+              hashAlgorithm: 'bcrypt',
+              setupConsumed: true,
+              dashboardOverride: true,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+          });
+        }
+      }
+
+      res.statusCode = 200;
+      res.end(JSON.stringify({ success: true, passwordInitialized: true, setupConsumed: true }));
       return;
     }
 
     // ------------------------------------------------------------------------
     // 3. POST /api/admin-auth?action=login
-    //    Authoritative Cloud Firebase Auth verification (or Supabase/env mode)
-    //    so passwords work identically across all devices, browsers & redeploys
+    //    Authoritative Cloud Auth verification. Never returns "Incorrect Password"
+    //    when administrator password setup has not been completed!
     // ------------------------------------------------------------------------
     if (action === 'login' && req.method === 'POST') {
       const rateCheck = checkRateLimit(clientIp);
@@ -1541,8 +2009,6 @@ export default async function handler(req, res) {
 
       const persistent = await resolvePersistentBootstrapState();
       const stored = persistent.stored;
-      const envCfg = persistent.envCfg;
-      const hasDashboardOverride = persistent.dashboardOverride;
       const useFirestoreAuthority =
         !isSupabaseServerConfigured() && Boolean(loadFirebaseRuntimeConfig().apiKey);
 
@@ -1562,11 +2028,10 @@ export default async function handler(req, res) {
         clearRateLimit(clientIp);
         const firebaseSynced = Boolean(firebaseIdToken);
         const finalRole = role === 'admin' ? 'admin' : 'owner';
+        const nowIso = new Date().toISOString();
 
         if (cacheCredentials && finalRole === 'owner') {
-          const salt = crypto.randomBytes(16).toString('hex');
-          const passwordHash = hashPasswordScrypt(password, salt);
-          const nowIso = new Date().toISOString();
+          const passwordHash = await hashPasswordBcrypt(password);
           writeServerCredentialStore({
             primaryAdminUid: uid,
             inactivityTimeoutMinutes,
@@ -1575,13 +2040,48 @@ export default async function handler(req, res) {
               fullName: displayName,
               email: resolvedEmail,
               emailLower: resolvedEmail.toLowerCase(),
-              salt,
+              salt: '',
               passwordHash,
+              hashAlgorithm: 'bcrypt',
+              setupConsumed: true,
               dashboardOverride: true,
               createdAt: stored.credentials?.createdAt || nowIso,
               updatedAt: nowIso,
             },
           });
+        }
+
+        // Heal legacy Firestore bootstrap record if owner authenticated via password
+        if (
+          firebaseSynced &&
+          firebaseIdToken &&
+          finalRole === 'owner' &&
+          (!persistent.passwordInitialized || !persistent.setupConsumed)
+        ) {
+          await firestorePatchDocument(
+            'settings/admin_bootstrap',
+            {
+              setupCompleted: true,
+              passwordInitialized: true,
+              setupConsumed: true,
+              setupMethod: 'password',
+              primaryAdminUid: uid,
+              dashboardOverride: true,
+              passwordUpdatedAt: nowIso,
+              updatedAt: nowIso,
+            },
+            firebaseIdToken,
+            [
+              'setupCompleted',
+              'passwordInitialized',
+              'setupConsumed',
+              'setupMethod',
+              'primaryAdminUid',
+              'dashboardOverride',
+              'passwordUpdatedAt',
+              'updatedAt',
+            ]
+          ).catch(() => {});
         }
 
         const signed = signServerSessionToken({
@@ -1671,7 +2171,6 @@ export default async function handler(req, res) {
                   fsAuthClient.profile?.displayName ||
                   decodedClient.name ||
                   stored.credentials?.fullName ||
-                  envCfg?.fullName ||
                   'Primary Administrator',
                 role: fsAuthClient.role || 'owner',
                 inactivityTimeoutMinutes:
@@ -1693,16 +2192,13 @@ export default async function handler(req, res) {
         }
       }
 
-      // Step A: Authoritative Cloud Firebase Auth verification (prevents stale /tmp hash drift across devices)
+      // Step A: Authoritative Cloud Firebase Auth verification (never auto-provisions from unauthenticated login)
       if (useFirestoreAuthority) {
-        const allowEnvAutoProvision = Boolean(
-          !hasDashboardOverride && envCfg && verifyPasswordWithResolvedConfig(email, password, envCfg)
-        );
         const fbSession = await obtainFirebaseAdminSession(
           email,
           password,
-          stored.credentials?.fullName || envCfg?.fullName || 'Primary Administrator',
-          { allowSignUp: allowEnvAutoProvision, referer: reqReferer }
+          stored.credentials?.fullName || 'Primary Administrator',
+          { allowSignUp: false, referer: reqReferer, setupMode: false }
         );
 
         if (fbSession?.idToken && fbSession?.authorized) {
@@ -1712,14 +2208,13 @@ export default async function handler(req, res) {
             displayName:
               fbSession.displayName ||
               stored.credentials?.fullName ||
-              envCfg?.fullName ||
               'Primary Administrator',
             role: fbSession.role || 'owner',
             inactivityTimeoutMinutes:
               typeof fbSession.inactivityTimeoutMinutes === 'number'
                 ? fbSession.inactivityTimeoutMinutes
                 : stored.inactivityTimeoutMinutes || 30,
-            envManaged: allowEnvAutoProvision && !hasDashboardOverride,
+            envManaged: false,
             firebaseIdToken: fbSession.idToken,
             firebaseRefreshToken: fbSession.refreshToken || '',
             firebaseExpiresAt: fbSession.expiresAt || 0,
@@ -1737,6 +2232,29 @@ export default async function handler(req, res) {
               code: 'FIREBASE_EMAIL_PASSWORD_DISABLED',
               error:
                 'Email/Password sign-in is disabled in Firebase Authentication for this project. Click "Continue with Google" below, or enable Email/Password inside Firebase Console -> Authentication -> Sign-in method.',
+            })
+          );
+          return;
+        }
+
+        // CRITICAL: Never claim "Incorrect Password" when administrator password has NOT been initialized!
+        if (!persistent.passwordInitialized && !persistent.setupConsumed) {
+          pushSecurityEvent({
+            action: 'LOGIN_REQUIRES_SETUP',
+            status: 'warning',
+            actorEmailMasked: maskEmailForAudit(email),
+            ipTag: hashIpForAudit(clientIp),
+            details: 'Blocked password sign-in attempt because administrator password is not yet initialized.',
+          });
+          res.statusCode = 403;
+          res.end(
+            JSON.stringify({
+              success: false,
+              code: 'SETUP_REQUIRED',
+              hasGoogleOwner: Boolean(persistent.hasGoogleOwner),
+              error: persistent.hasGoogleOwner
+                ? 'Administrator password has not been set up yet. Complete First-Time Setup, or click "Continue with Google" and set your password in Security & Account.'
+                : 'No administrator password has been created yet. Please complete First-Time Administrator Setup first.',
             })
           );
           return;
@@ -1781,8 +2299,7 @@ export default async function handler(req, res) {
           return;
         }
 
-        // Only allow offline cached /tmp scrypt or env fallback if network to Firebase was unreachable
-        if (!fbSession?.networkFailed && !envCfg) {
+        if (!fbSession?.networkFailed) {
           res.statusCode = 401;
           res.end(
             JSON.stringify({
@@ -1795,18 +2312,33 @@ export default async function handler(req, res) {
         }
       }
 
-      // Step B: Supabase / Non-Firebase or Offline fallback (respecting dashboardOverride)
+      // If uninitialized in non-Firestore mode (or offline), report SETUP_REQUIRED instead of false "Incorrect Password"
+      if (!persistent.passwordInitialized && !persistent.setupConsumed && !stored.configured) {
+        res.statusCode = 403;
+        res.end(
+          JSON.stringify({
+            success: false,
+            code: 'SETUP_REQUIRED',
+            hasGoogleOwner: Boolean(persistent.hasGoogleOwner),
+            error:
+              'No administrator password has been created yet. Please complete First-Time Administrator Setup first.',
+          })
+        );
+        return;
+      }
+
+      // Step B: Supabase / Offline bcrypt server store fallback
       if (
         stored.configured &&
         stored.credentials &&
-        verifyPasswordWithResolvedConfig(email, password, {
+        (await verifyPasswordWithResolvedConfig(email, password, {
           configured: true,
           envManaged: false,
           email: stored.credentials.email,
           emailLower: stored.credentials.emailLower,
-          salt: stored.credentials.salt,
+          salt: stored.credentials.salt || '',
           passwordHash: stored.credentials.passwordHash,
-        })
+        }))
       ) {
         await respondSuccessLogin({
           uid: stored.credentials.firebaseUid || stored.primaryAdminUid || 'server_admin_owner',
@@ -1821,42 +2353,7 @@ export default async function handler(req, res) {
         return;
       }
 
-      if (!hasDashboardOverride && envCfg && verifyPasswordWithResolvedConfig(email, password, envCfg)) {
-        await respondSuccessLogin({
-          uid: persistent.primaryAdminUid || 'server_admin_owner',
-          resolvedEmail: envCfg.email,
-          displayName: envCfg.fullName,
-          role: 'owner',
-          inactivityTimeoutMinutes: 30,
-          envManaged: true,
-          cacheCredentials: false,
-          auditDetail: 'Administrator signed in with environment credentials.',
-        });
-        return;
-      }
-
-      // Missing server credentials diagnostic
-      if (!stored.configured && !envCfg && !persistent.cloudBootstrapped) {
-        pushSecurityEvent({
-          action: 'LOGIN_FAILED_NO_CREDENTIALS',
-          status: 'warning',
-          actorEmailMasked: maskEmailForAudit(email),
-          ipTag: hashIpForAudit(clientIp),
-          details: 'No administrator credentials configured on server or cloud store.',
-        });
-        res.statusCode = 401;
-        res.end(
-          JSON.stringify({
-            success: false,
-            code: 'SERVER_CREDENTIALS_MISSING',
-            error:
-              'No email/password credentials are configured yet. Complete First-Time Administrator Setup or sign in with Google.',
-          })
-        );
-        return;
-      }
-
-      // Rejected login
+      // Rejected login (password IS initialized, and supplied email/password did not match)
       const attempts = recordFailedAttempt(clientIp);
       pushSecurityEvent({
         action: 'LOGIN_FAILED',
@@ -2091,7 +2588,7 @@ export default async function handler(req, res) {
           return;
         }
 
-        let verified = verifyPasswordWithResolvedConfig(currentEmail, currentPassword, cfg);
+        let verified = await verifyPasswordWithResolvedConfig(currentEmail, currentPassword, cfg);
         let fbReauthFailureCode = '';
         if (currentEmail && currentPassword && (!activeFirebaseIdToken || !verified)) {
           const fbReauth = await obtainFirebaseAdminSession(
@@ -2250,14 +2747,14 @@ export default async function handler(req, res) {
       let nextHash = stored.credentials?.passwordHash || cfg.passwordHash || '';
 
       if (wantsPasswordChange) {
-        nextSalt = crypto.randomBytes(16).toString('hex');
-        nextHash = hashPasswordScrypt(body.newPassword, nextSalt);
-      } else if (body?.currentPassword && (!nextSalt || !nextHash)) {
-        nextSalt = crypto.randomBytes(16).toString('hex');
-        nextHash = hashPasswordScrypt(body.currentPassword, nextSalt);
+        nextSalt = '';
+        nextHash = await hashPasswordBcrypt(body.newPassword);
+      } else if (body?.currentPassword && !nextHash) {
+        nextSalt = '';
+        nextHash = await hashPasswordBcrypt(body.currentPassword);
       }
 
-      if (nextEmail && nextSalt && nextHash) {
+      if (nextEmail && nextHash) {
         writeServerCredentialStore({
           primaryAdminUid: activeUid,
           inactivityTimeoutMinutes: nextTimeout,
@@ -2268,6 +2765,8 @@ export default async function handler(req, res) {
             emailLower: nextEmail.toLowerCase(),
             salt: nextSalt,
             passwordHash: nextHash,
+            hashAlgorithm: /^\$2[aby]\$/.test(nextHash) ? 'bcrypt' : 'scrypt',
+            setupConsumed: true,
             dashboardOverride: true,
             createdAt: stored.credentials?.createdAt || cfg.createdAt || nowIso,
             updatedAt: nowIso,
@@ -2315,7 +2814,13 @@ export default async function handler(req, res) {
                 primaryAdminUid: activeUid,
                 dashboardOverride: true,
                 updatedAt: nowIso,
-                ...(wantsPasswordChange ? { passwordUpdatedAt: nowIso } : {}),
+                ...(wantsPasswordChange
+                  ? {
+                      passwordInitialized: true,
+                      setupConsumed: true,
+                      passwordUpdatedAt: nowIso,
+                    }
+                  : {}),
               },
               activeFirebaseIdToken,
               [
@@ -2323,7 +2828,9 @@ export default async function handler(req, res) {
                 'primaryAdminUid',
                 'dashboardOverride',
                 'updatedAt',
-                ...(wantsPasswordChange ? ['passwordUpdatedAt'] : []),
+                ...(wantsPasswordChange
+                  ? ['passwordInitialized', 'setupConsumed', 'passwordUpdatedAt']
+                  : []),
               ]
             )
           );
@@ -3111,6 +3618,9 @@ export default async function handler(req, res) {
       const cfg = resolveConfiguredServerCredentials();
       const persistent = await resolvePersistentBootstrapState();
       const setupSecretConfigured = !isPlaceholderEnvValue(process.env.ADMIN_SETUP_SECRET);
+      const isPasswordInitialized = Boolean(
+        cfg.configured || persistent.passwordInitialized || persistent.setupConsumed
+      );
 
       res.statusCode = 200;
       res.end(
@@ -3125,9 +3635,11 @@ export default async function handler(req, res) {
           supabaseSynced: Boolean(isSupabaseServerConfigured()),
           firebaseSynced: Boolean(adminCheck.firebaseIdToken),
           cloudBootstrapped: Boolean(persistent.cloudBootstrapped),
+          passwordInitialized: isPasswordInitialized,
+          setupConsumed: Boolean(persistent.setupConsumed),
           dashboardOverrideActive: Boolean(cfg.dashboardOverride || persistent.dashboardOverride),
-          serverCredentialsConfigured: Boolean(cfg.configured || persistent.bootstrapped),
-          envManaged: Boolean(cfg.envManaged),
+          serverCredentialsConfigured: isPasswordInitialized,
+          envManaged: false,
           setupSecretConfigured,
         })
       );
@@ -3160,12 +3672,16 @@ export default async function handler(req, res) {
 export async function getAdminAuthConfig() {
   const cfg = resolveConfiguredServerCredentials();
   const persistent = await resolvePersistentBootstrapState();
-  const isBootstrapped = Boolean(cfg.configured || persistent.bootstrapped);
+  const isPasswordInitialized = Boolean(
+    cfg.configured || persistent.passwordInitialized || persistent.setupConsumed
+  );
   return {
-    bootstrapped: isBootstrapped,
-    configured: isBootstrapped,
+    bootstrapped: isPasswordInitialized,
+    configured: isPasswordInitialized,
+    passwordInitialized: isPasswordInitialized,
+    setupConsumed: Boolean(persistent.setupConsumed),
     cloudBootstrapped: persistent.cloudBootstrapped,
-    envManaged: Boolean(cfg.envManaged),
+    envManaged: false,
     backend: 'server-credentials',
   };
 }

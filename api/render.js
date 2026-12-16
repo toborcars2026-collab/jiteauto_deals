@@ -508,11 +508,71 @@ function generateTabMetadata(tab) {
         canonicalUrl,
       };
     }
+    case 'why-jite':
+    case 'why-choose-us': {
+      const title = 'Why Choose Jite Auto Deals | Vehicle Consultancy Nigeria';
+      const description =
+        'Learn how Jite Auto Deals protects Nigerian vehicle buyers against untrusted sellers, hidden faults, and overpricing through dedicated consultancy and physical inspections.';
+      const canonicalUrl = `${cleanBase}/why-jite`;
+      return {
+        title,
+        description,
+        ...baseBrandImageFields,
+        url: canonicalUrl,
+        type: 'website',
+        siteName: DEFAULT_SITE_NAME,
+        locale: DEFAULT_LOCALE,
+        twitterCard: 'summary_large_image',
+        twitterTitle: title,
+        twitterDescription: description,
+        canonicalUrl,
+      };
+    }
     case 'how-it-works': {
       const title = 'How It Works & Vehicle Finance | Jite Auto Deals';
       const description =
         'Learn how our personalized vehicle sourcing, pre-purchase inspection, and auto finance partnership programs work in Nigeria.';
       const canonicalUrl = `${cleanBase}/how-it-works`;
+      return {
+        title,
+        description,
+        ...baseBrandImageFields,
+        url: canonicalUrl,
+        type: 'website',
+        siteName: DEFAULT_SITE_NAME,
+        locale: DEFAULT_LOCALE,
+        twitterCard: 'summary_large_image',
+        twitterTitle: title,
+        twitterDescription: description,
+        canonicalUrl,
+      };
+    }
+    case 'reviews':
+    case 'google-reviews': {
+      const title = 'Verified Google Reviews & Business Profile | Jite Auto Deals';
+      const description =
+        'Read verified customer reviews and access the official Google Business Profile for Jite Auto Deals.';
+      const canonicalUrl = `${cleanBase}/reviews`;
+      return {
+        title,
+        description,
+        ...baseBrandImageFields,
+        url: canonicalUrl,
+        type: 'website',
+        siteName: DEFAULT_SITE_NAME,
+        locale: DEFAULT_LOCALE,
+        twitterCard: 'summary_large_image',
+        twitterTitle: title,
+        twitterDescription: description,
+        canonicalUrl,
+      };
+    }
+    case 'faq':
+    case 'faqs': {
+      const title = 'Frequently Asked Questions | Jite Auto Deals';
+      const description =
+        'Answers to common questions from vehicle buyers about partner dealerships, off-website vehicle sourcing, pre-purchase inspections, and coverage across Nigeria.';
+      const canonicalUrl = `${cleanBase}/faq`;
       return {
         title,
         description,
@@ -1060,7 +1120,13 @@ async function resolveRouteMetadata(urlOrPath, fallbackVehicles = []) {
         ? 'find-car'
         : resolvedTab === 'source-a-car'
           ? 'source-car'
-          : resolvedTab;
+          : resolvedTab === 'why-choose-us'
+            ? 'why-jite'
+            : resolvedTab === 'google-reviews'
+              ? 'reviews'
+              : resolvedTab === 'faqs'
+                ? 'faq'
+                : resolvedTab;
 
   meta.pageType = canonicalPageType;
   meta.structuredData = buildStructuredDataGraph({
@@ -1069,7 +1135,7 @@ async function resolveRouteMetadata(urlOrPath, fallbackVehicles = []) {
     title: meta.title,
     description: meta.description,
     settings: publicData?.settings,
-    faqs: canonicalPageType === 'home' ? publicData?.faqs : undefined,
+    faqs: canonicalPageType === 'faq' ? publicData?.faqs : undefined,
   });
 
   return meta;

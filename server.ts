@@ -411,7 +411,13 @@ async function startServer() {
   app.get("/find-my-car", renderDynamicPage);
   app.get("/source-car", renderDynamicPage);
   app.get("/source-a-car", renderDynamicPage);
+  app.get("/why-jite", renderDynamicPage);
+  app.get("/why-choose-us", renderDynamicPage);
   app.get("/how-it-works", renderDynamicPage);
+  app.get("/reviews", renderDynamicPage);
+  app.get("/google-reviews", renderDynamicPage);
+  app.get("/faq", renderDynamicPage);
+  app.get("/faqs", renderDynamicPage);
   app.get("/about", renderDynamicPage);
   app.get("/admin", renderDynamicPage);
   app.get("/", renderDynamicPage);

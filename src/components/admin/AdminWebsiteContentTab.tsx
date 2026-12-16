@@ -174,10 +174,19 @@ export default function AdminWebsiteContentTab({
       a.click();
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
+      const vehiclesExported = Array.isArray(backup?.data?.vehicles)
+        ? backup.data.vehicles.length
+        : backup?.counts?.vehicles ?? 0;
+      const leadsExported = Array.isArray(backup?.data?.leads)
+        ? backup.data.leads.length
+        : backup?.counts?.leads ?? 0;
+      const inquiriesExported = Array.isArray(backup?.data?.inquiries)
+        ? backup.data.inquiries.length
+        : backup?.counts?.inquiries ?? 0;
       await recordAdminAuditLog({
         action: 'DATABASE_BACKUP_EXPORTED',
         status: 'success',
-        details: `Exported full database backup (${backup?.counts?.vehicles ?? 0} vehicles, ${backup?.counts?.leads ?? 0} leads, ${backup?.counts?.inquiries ?? 0} inquiries).`,
+        details: `Exported full database backup (${vehiclesExported} vehicles, ${leadsExported} leads, ${inquiriesExported} inquiries).`,
       });
       setSaveSuccess('Full database JSON backup downloaded cleanly.');
     } catch (err: any) {
@@ -203,12 +212,20 @@ export default function AdminWebsiteContentTab({
       const leadsCount = Array.isArray(dataNode?.leads) ? dataNode.leads.length : 0;
       const inquiriesCount = Array.isArray(dataNode?.inquiries) ? dataNode.inquiries.length : 0;
 
+      const hasBusiness = Boolean(dataNode?.businessSettings || dataNode?.settings?.business);
+      const hasContent = Boolean(dataNode?.websiteContent || dataNode?.settings?.websiteContent);
+      const hasEditorial = Boolean(
+        (Array.isArray(dataNode?.editorialPosts) && dataNode.editorialPosts.length > 0) ||
+          dataNode?.settings?.editorial
+      );
+
       if (
         vehiclesCount === 0 &&
         leadsCount === 0 &&
         inquiriesCount === 0 &&
-        !dataNode?.settings?.business &&
-        !dataNode?.settings?.websiteContent
+        !hasBusiness &&
+        !hasContent &&
+        !hasEditorial
       ) {
         throw new Error('Selected JSON file does not contain recognized Jite Auto Deals backup records.');
       }
@@ -220,9 +237,9 @@ export default function AdminWebsiteContentTab({
           vehicles: vehiclesCount,
           leads: leadsCount,
           inquiries: inquiriesCount,
-          hasBusinessSettings: Boolean(dataNode?.settings?.business),
-          hasWebsiteContent: Boolean(dataNode?.settings?.websiteContent),
-          hasEditorial: Boolean(dataNode?.settings?.editorial),
+          hasBusinessSettings: hasBusiness,
+          hasWebsiteContent: hasContent,
+          hasEditorial,
         },
       });
     } catch (err: any) {

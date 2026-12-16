@@ -69,11 +69,17 @@ export default function AdminSecuritySection({
     authMode === 'server-credentials' ||
     adminProfile?.authMode === 'server-credentials' ||
     !user;
-  const providerIds =
-    user?.providerData?.map((p) => p.providerId).filter(Boolean) ||
-    currentUser?.providerIds ||
-    ['password'];
-  const hasPasswordLinked = isServerCredsMode ? true : providerIds.includes('password');
+  const providerIds = Array.from(
+    new Set([
+      ...(user?.providerData?.map((p) => p.providerId).filter(Boolean) || []),
+      ...(adminProfile?.authMethods || []),
+      ...(currentUser?.providerIds || []),
+      ...(isServerCredsMode ? ['password'] : []),
+    ])
+  );
+  const [passwordLinkedLocal, setPasswordLinkedLocal] = useState(false);
+  const hasPasswordLinked =
+    isServerCredsMode || passwordLinkedLocal || providerIds.includes('password');
   const hasGoogleLinked = !isServerCredsMode && providerIds.includes('google.com');
   const canManageAdmins =
     !isServerCredsMode || Boolean(adminProfile?.firebaseSynced);
@@ -273,6 +279,9 @@ export default function AdminSecuritySection({
       if (!res.success) {
         showError(res.error || 'Failed to update password.');
         return;
+      }
+      if (!hasPasswordLinked) {
+        setPasswordLinkedLocal(true);
       }
       if (res.profile && onProfileUpdated) {
         onProfileUpdated(res.profile);

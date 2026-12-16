@@ -176,6 +176,9 @@
       "type": "object",
       "properties": {
         "setupCompleted": { "type": "boolean" },
+        "passwordInitialized": { "type": "boolean" },
+        "setupConsumed": { "type": "boolean" },
+        "setupMethod": { "type": "string" },
         "setupCompletedAt": { "type": "string" },
         "updatedAt": { "type": "string" },
         "primaryAdminUid": { "type": "string" },

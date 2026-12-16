@@ -896,6 +896,31 @@ export function generateTabMetadata(
       break;
     }
 
+    case 'why-jite':
+    case 'why-choose-us': {
+      resolvedPageType = 'why-jite';
+      const title = 'Why Choose Jite Auto Deals | Vehicle Consultancy Nigeria';
+      const description =
+        'Learn how Jite Auto Deals protects Nigerian vehicle buyers against untrusted sellers, hidden faults, and overpricing through dedicated consultancy and physical inspections.';
+      const canonicalUrl = `${cleanBase}/why-jite`;
+      result = {
+        title,
+        description,
+        ...baseBrandImageFields,
+        url: canonicalUrl,
+        type: 'website',
+        siteName: DEFAULT_SITE_NAME,
+        locale: DEFAULT_LOCALE,
+        twitterCard: 'summary_large_image',
+        twitterTitle: title,
+        twitterDescription: description,
+        canonicalUrl,
+        pageType: 'why-jite',
+        keywords: 'why Jite Auto Deals, vehicle consultancy Nigeria, car buying representation, pre-purchase inspection',
+      };
+      break;
+    }
+
     case 'how-it-works': {
       resolvedPageType = 'how-it-works';
       const title = 'How It Works & Vehicle Finance | Jite Auto Deals';
@@ -916,6 +941,56 @@ export function generateTabMetadata(
         canonicalUrl,
         pageType: 'how-it-works',
         keywords: 'car buying process Nigeria, vehicle consultancy steps, car inspection, Jite Auto Deals',
+      };
+      break;
+    }
+
+    case 'reviews':
+    case 'google-reviews': {
+      resolvedPageType = 'reviews';
+      const title = 'Verified Google Reviews & Business Profile | Jite Auto Deals';
+      const description =
+        'Read verified customer reviews and access the official Google Business Profile for Jite Auto Deals.';
+      const canonicalUrl = `${cleanBase}/reviews`;
+      result = {
+        title,
+        description,
+        ...baseBrandImageFields,
+        url: canonicalUrl,
+        type: 'website',
+        siteName: DEFAULT_SITE_NAME,
+        locale: DEFAULT_LOCALE,
+        twitterCard: 'summary_large_image',
+        twitterTitle: title,
+        twitterDescription: description,
+        canonicalUrl,
+        pageType: 'reviews',
+        keywords: 'Jite Auto Deals reviews, Google Business Profile Jite Auto Deals, Tobor Jite reviews',
+      };
+      break;
+    }
+
+    case 'faq':
+    case 'faqs': {
+      resolvedPageType = 'faq';
+      const title = 'Frequently Asked Questions | Jite Auto Deals';
+      const description =
+        'Answers to common questions from vehicle buyers about partner dealerships, off-website vehicle sourcing, pre-purchase inspections, and coverage across Nigeria.';
+      const canonicalUrl = `${cleanBase}/faq`;
+      result = {
+        title,
+        description,
+        ...baseBrandImageFields,
+        url: canonicalUrl,
+        type: 'website',
+        siteName: DEFAULT_SITE_NAME,
+        locale: DEFAULT_LOCALE,
+        twitterCard: 'summary_large_image',
+        twitterTitle: title,
+        twitterDescription: description,
+        canonicalUrl,
+        pageType: 'faq',
+        keywords: 'Jite Auto Deals FAQ, vehicle consultancy questions Nigeria, car inspection FAQ',
       };
       break;
     }
@@ -1004,7 +1079,7 @@ export function generateTabMetadata(
     title: result.title,
     description: result.description,
     settings: seoOverrides?.businessSettings,
-    faqs: resolvedPageType === 'home' ? seoOverrides?.faqs : undefined,
+    faqs: resolvedPageType === 'faq' ? seoOverrides?.faqs : undefined,
   });
 
   return result;
@@ -1052,7 +1127,13 @@ export function resolveRouteMetadata(
         ? 'find-car'
         : resolvedTab === 'source-a-car'
           ? 'source-car'
-          : resolvedTab;
+          : resolvedTab === 'why-choose-us'
+            ? 'why-jite'
+            : resolvedTab === 'google-reviews'
+              ? 'reviews'
+              : resolvedTab === 'faqs'
+                ? 'faq'
+                : resolvedTab;
 
   meta.pageType = canonicalPageType;
   meta.structuredData = buildStructuredDataGraph({
@@ -1061,7 +1142,7 @@ export function resolveRouteMetadata(
     title: meta.title,
     description: meta.description,
     settings: seoOverrides?.businessSettings,
-    faqs: canonicalPageType === 'home' ? seoOverrides?.faqs : undefined,
+    faqs: canonicalPageType === 'faq' ? seoOverrides?.faqs : undefined,
   });
   return meta;
 }
