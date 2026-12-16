@@ -292,6 +292,14 @@ function formatMileage(km: number): string {
 
 export function decodeUnicodeEscapes(str: string | undefined | null): string {
   if (!str || typeof str !== 'string') return '';
+  if (
+    !str.includes('\\') &&
+    !str.includes('&#') &&
+    !str.startsWith('2728 ') &&
+    !str.endsWith(' 2728')
+  ) {
+    return str;
+  }
   let res = str;
 
   res = res.replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (_, hex) => {

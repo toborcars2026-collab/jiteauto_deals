@@ -18,6 +18,8 @@ import {
   getBusinessSettings,
   fetchBusinessSettings,
   subscribeToBusinessSettings,
+  fetchPublicBootstrapFast,
+  isConstrainedNetworkClient,
   getWhatsAppLink,
   getGeneralConsultationMessage,
   findVehicleBySlugOrId,
@@ -383,81 +385,127 @@ export default function App() {
     let isDisposed = false;
     let unsubscribeVehicles: (() => void) | null = null;
     let unsubscribeSettings: (() => void) | null = null;
+    let idleCallbackId: number | null = null;
     let syncTimeoutId: number | null = null;
 
-    const startBackgroundSync = () => {
+    const applyLoadedVehicles = (loadedVehicles: Vehicle[]) => {
+      if (isDisposed || !loadedVehicles || loadedVehicles.length === 0) return;
+      setVehicles(loadedVehicles);
+
+      if (route.slugOrId) {
+        const matched = findVehicleBySlugOrId(loadedVehicles, route.slugOrId);
+        if (matched) {
+          const primaryImg = matched.images?.[0];
+          if (primaryImg) {
+            preloadPrimaryImage(
+              getOptimizedImageUrl(primaryImg, 'detail'),
+              getVehicleDetailSrcSet(primaryImg),
+              DETAIL_PRELOAD_SIZES
+            );
+          }
+          if (route.qualify) {
+            setInspectionVehicle((prev) => prev || matched);
+          } else {
+            setSelectedVehicle((prev) => prev || matched);
+            setIsDetailsOpen(true);
+            setIsVehicleLoading(false);
+            setVehicleFetchError(false);
+          }
+        }
+      } else {
+        const heroVehicles = getSlideshowVehicles(loadedVehicles);
+        const rawHeroImg = heroVehicles[0]?.images?.[0];
+        if (rawHeroImg && rawHeroImg !== initialVehiclesList[0]?.images?.[0]) {
+          preloadPrimaryImage(
+            getOptimizedImageUrl(rawHeroImg, 'card'),
+            getVehicleCardSrcSet(rawHeroImg),
+            '(max-width: 640px) 92vw, (max-width: 1024px) 48vw, 560px'
+          );
+        }
+      }
+    };
+
+    const startRealtimeSync = () => {
       if (isDisposed) return;
 
-      fetchVehicles().then((loadedVehicles) => {
-        if (!isDisposed && loadedVehicles && loadedVehicles.length > 0) {
-          setVehicles(loadedVehicles);
+      if (!unsubscribeVehicles) {
+        unsubscribeVehicles = subscribeToVehicles((updatedVehicles) => {
+          applyLoadedVehicles(updatedVehicles);
+        });
+      }
 
-          if (route.slugOrId) {
-            const matched = findVehicleBySlugOrId(loadedVehicles, route.slugOrId);
-            if (matched) {
-              const primaryImg = matched.images?.[0];
-              if (primaryImg) {
-                preloadPrimaryImage(
-                  getOptimizedImageUrl(primaryImg, 'detail'),
-                  getVehicleDetailSrcSet(primaryImg),
-                  DETAIL_PRELOAD_SIZES
-                );
-              }
-              if (route.qualify) {
-                setInspectionVehicle((prev) => prev || matched);
-              } else {
-                setSelectedVehicle((prev) => prev || matched);
-                setIsDetailsOpen(true);
-                setIsVehicleLoading(false);
-                setVehicleFetchError(false);
-              }
-            }
+      if (!unsubscribeSettings) {
+        unsubscribeSettings = subscribeToBusinessSettings((updatedSettings) => {
+          if (!isDisposed && updatedSettings) {
+            setBusinessSettings(updatedSettings);
           }
-        }
-      });
+        });
+      }
+    };
 
-      unsubscribeVehicles = subscribeToVehicles((updatedVehicles) => {
+    const scheduleIdleRealtimeAndPrefetch = (runRealtime: boolean) => {
+      if (isDisposed) return;
+      const constrained = isConstrainedNetworkClient();
+      const onIdle = () => {
         if (isDisposed) return;
-        setVehicles(updatedVehicles);
-        if (route.slugOrId) {
-          const matched = findVehicleBySlugOrId(updatedVehicles, route.slugOrId);
-          if (matched) {
-            if (route.qualify) {
-              setInspectionVehicle((prev) => prev || matched);
-            } else {
-              setSelectedVehicle((prev) => prev || matched);
-              setIsDetailsOpen(true);
-              setIsVehicleLoading(false);
-              setVehicleFetchError(false);
-            }
-          }
+        if (runRealtime && !constrained) {
+          startRealtimeSync();
         }
-      });
+        if (!constrained && initialTab !== 'admin') {
+          import('./components/BrowseCarsPage').catch(() => {});
+          import('./components/VehicleDetailsModal').catch(() => {});
+        }
+      };
 
+      const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+      if (typeof ric === 'function') {
+        idleCallbackId = ric(onIdle, { timeout: 2500 });
+      } else {
+        syncTimeoutId = window.setTimeout(onIdle, 1800);
+      }
+    };
+
+    if (initialTab === 'admin') {
+      fetchVehicles().then(applyLoadedVehicles);
       fetchBusinessSettings().then((loadedSettings) => {
         if (!isDisposed && loadedSettings) {
           setBusinessSettings(loadedSettings);
         }
       });
-
-      unsubscribeSettings = subscribeToBusinessSettings((updatedSettings) => {
-        if (!isDisposed && updatedSettings) {
-          setBusinessSettings(updatedSettings);
-        }
-      });
-    };
-
-    // Defer heavy Firestore SDK download/hydration until after first paint on homepage
-    if (route.slugOrId || initialTab === 'admin') {
-      startBackgroundSync();
+      startRealtimeSync();
     } else {
-      requestAnimationFrame(() => {
-        syncTimeoutId = window.setTimeout(startBackgroundSync, 50);
-      });
+      // Single-round-trip lightweight JSON bootstrap immediately on mount (zero Firebase/Supabase SDK JS needed)
+      fetchPublicBootstrapFast()
+        .then((boot) => {
+          if (isDisposed) return;
+          const hasVehicles = Boolean(boot?.vehicles && boot.vehicles.length > 0);
+          if (hasVehicles && boot?.vehicles) {
+            applyLoadedVehicles(boot.vehicles);
+          }
+          if (boot?.settings) {
+            setBusinessSettings(boot.settings);
+          }
+
+          if (!hasVehicles) {
+            // Immediate fallback to Firestore if /api/bootstrap was empty/unavailable
+            startRealtimeSync();
+            scheduleIdleRealtimeAndPrefetch(false);
+          } else {
+            // Defer Firestore real-time listener attachment until browser is idle
+            scheduleIdleRealtimeAndPrefetch(true);
+          }
+        })
+        .catch(() => {
+          if (!isDisposed) {
+            startRealtimeSync();
+          }
+        });
     }
 
     return () => {
       isDisposed = true;
+      const cic = (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+      if (idleCallbackId !== null && typeof cic === 'function') cic(idleCallbackId);
       if (syncTimeoutId !== null) window.clearTimeout(syncTimeoutId);
       unsubscribeVehicles?.();
       unsubscribeSettings?.();

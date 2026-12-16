@@ -6,10 +6,19 @@
  */
 
 import { FunnelAnalyticsData } from '../types';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { db } from '../firebase';
-import { isSupabaseClientConfigured } from '../lib/supabase';
 import { getActiveAdminBearerToken } from './adminAuth';
+
+function isSupabaseEnvConfigured(): boolean {
+  try {
+    const env = (import.meta as any).env || {};
+    const url = typeof env.VITE_SUPABASE_URL === 'string' ? env.VITE_SUPABASE_URL.trim() : '';
+    const key = typeof env.VITE_SUPABASE_ANON_KEY === 'string' ? env.VITE_SUPABASE_ANON_KEY.trim() : '';
+    if (!url || !key) return false;
+    return !/^MY_[A-Z0-9_]+$/i.test(url) && !/^your[-_]/i.test(url) && !/^https?:\/\/your-project/i.test(url);
+  } catch {
+    return false;
+  }
+}
 
 const ANALYTICS_KEY = 'jite_funnel_analytics_v1';
 
@@ -64,15 +73,17 @@ function saveFunnelMetrics(metrics: FunnelAnalyticsData): void {
   if (typeof window === 'undefined') return;
   saveLocalMetrics(metrics);
 
-  if (isSupabaseClientConfigured()) {
+  if (isSupabaseEnvConfigured()) {
     return;
   }
 
   // Sync to Firestore settings/analytics non-blockingly when Firebase is active
-  try {
-    const docRef = doc(db, 'settings', 'analytics');
-    setDoc(docRef, metrics, { merge: true }).catch(() => {});
-  } catch {}
+  Promise.all([import('firebase/firestore'), import('../firebase-db')])
+    .then(([{ doc, setDoc }, { db }]) => {
+      const docRef = doc(db, 'settings', 'analytics');
+      return setDoc(docRef, metrics, { merge: true });
+    })
+    .catch(() => {});
 }
 
 function postSupabaseAnalyticsEvent(payload: {
@@ -81,7 +92,7 @@ function postSupabaseAnalyticsEvent(payload: {
   vehicleViewKey?: string;
   vehicleEnquiryKey?: string;
 }): void {
-  if (typeof window === 'undefined' || !isSupabaseClientConfigured()) return;
+  if (typeof window === 'undefined' || !isSupabaseEnvConfigured()) return;
   try {
     fetch('/api/analytics', {
       method: 'POST',
@@ -153,7 +164,7 @@ export function trackSearchBrandStats(brand: string): void {
  * Loads analytics from Supabase (via /api/analytics) or Firestore on admin boot.
  */
 export async function syncFunnelFromFirestore(): Promise<FunnelAnalyticsData> {
-  if (isSupabaseClientConfigured()) {
+  if (isSupabaseEnvConfigured()) {
     try {
       const token = await getActiveAdminBearerToken();
       if (token) {
@@ -175,6 +186,10 @@ export async function syncFunnelFromFirestore(): Promise<FunnelAnalyticsData> {
   }
 
   try {
+    const [{ doc, getDoc }, { db }] = await Promise.all([
+      import('firebase/firestore'),
+      import('../firebase-db'),
+    ]);
     const docRef = doc(db, 'settings', 'analytics');
     const snap = await getDoc(docRef);
     if (snap.exists()) {

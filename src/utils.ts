@@ -8,9 +8,26 @@ import {
 
 const loadFirestore = () => import('firebase/firestore');
 const loadStorage = () => import('firebase/storage');
+const loadFirebaseDb = () => import('./firebase-db');
 const loadFirebaseCore = () => import('./firebase');
 const loadSupabaseCore = () => import('./lib/supabase');
 const loadAdminAuth = () => import('./services/adminAuth');
+
+export function isSupabaseEnvConfigured(): boolean {
+  try {
+    const env = (import.meta as any).env || {};
+    const url = typeof env.VITE_SUPABASE_URL === 'string' ? env.VITE_SUPABASE_URL.trim() : '';
+    const key = typeof env.VITE_SUPABASE_ANON_KEY === 'string' ? env.VITE_SUPABASE_ANON_KEY.trim() : '';
+    if (!url || !key) return false;
+    return (
+      !/^MY_[A-Z0-9_]+$/i.test(url) &&
+      !/^your[-_]/i.test(url) &&
+      !/^https?:\/\/your-project/i.test(url)
+    );
+  } catch {
+    return false;
+  }
+}
 
 // LocalStorage Keys (used strictly as offline read-through cache, never overriding authoritative DB state)
 const VEHICLES_KEY = 'jite_vehicles_v14';
@@ -332,6 +349,14 @@ export function formatPortfolioValue(totalNGN: number): string {
  */
 export function decodeUnicodeEscapes(str: string | undefined | null): string {
   if (!str || typeof str !== 'string') return '';
+  if (
+    !str.includes('\\') &&
+    !str.includes('&#') &&
+    !str.startsWith('2728 ') &&
+    !str.endsWith(' 2728')
+  ) {
+    return str;
+  }
   let res = str;
 
   // 1. ES6 bracketed unicode escape: \u{1F1F3} or \u{1F9FE}
@@ -892,12 +917,61 @@ function syncVehiclesCache(list: Vehicle[], authoritative = true): void {
  * Subscribes in real-time to the active database (`vehicles` table in Supabase or collection in Firestore).
  * Any update (add, edit, delete) anywhere immediately updates all connected devices without resurrecting deleted rows.
  */
+/**
+ * Fast single-round-trip bootstrap for public visitors via same-origin cached /api/bootstrap.
+ * Populates vehicles + businessSettings without downloading Firebase or Supabase client SDKs.
+ */
+export async function fetchPublicBootstrapFast(): Promise<{
+  vehicles: Vehicle[] | null;
+  settings: BusinessSettings | null;
+} | null> {
+  if (typeof window === 'undefined') return null;
+  try {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutId = controller ? window.setTimeout(() => controller.abort(), 5000) : null;
+    const res = await fetch('/api/bootstrap', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+      signal: controller?.signal,
+    });
+    if (timeoutId !== null) window.clearTimeout(timeoutId);
+    if (!res.ok) return null;
+
+    const payload = await res.json();
+    if (!payload || typeof payload !== 'object') return null;
+
+    let normalizedVehicles: Vehicle[] | null = null;
+    if (Array.isArray(payload.vehicles) && payload.vehicles.length > 0) {
+      normalizedVehicles = payload.vehicles.map(normalizeVehicleData);
+      syncVehiclesCache(normalizedVehicles, true);
+    }
+
+    let mergedSettings: BusinessSettings | null = null;
+    if (payload.settings && typeof payload.settings === 'object') {
+      mergedSettings = { ...DEFAULT_BUSINESS_SETTINGS, ...payload.settings } as BusinessSettings;
+      try {
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(mergedSettings));
+      } catch {}
+    }
+
+    return { vehicles: normalizedVehicles, settings: mergedSettings };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Subscribes in real-time to the active database (`vehicles` table in Supabase or collection in Firestore).
+ * Any update (add, edit, delete) anywhere immediately updates all connected devices without resurrecting deleted rows.
+ */
 export function subscribeToVehicles(onUpdate: (vehicles: Vehicle[]) => void): () => void {
   let cancelled = false;
   let innerUnsubscribe: (() => void) | null = null;
 
-  loadSupabaseCore()
-    .then(async ({ isSupabaseClientConfigured, getSupabaseClient }) => {
+  (async () => {
+    if (isSupabaseEnvConfigured()) {
+      const { isSupabaseClientConfigured, getSupabaseClient } = await loadSupabaseCore();
       if (cancelled) return;
       if (isSupabaseClientConfigured()) {
         fetchVehicles()
@@ -944,52 +1018,52 @@ export function subscribeToVehicles(onUpdate: (vehicles: Vehicle[]) => void): ()
         }
         return;
       }
+    }
 
-      const [{ collection, onSnapshot }, { db }] = await Promise.all([
-        loadFirestore(),
-        loadFirebaseCore(),
-      ]);
-      if (cancelled) return;
-      const vehiclesCol = collection(db, 'vehicles');
-      innerUnsubscribe = onSnapshot(
-        vehiclesCol,
-        (snapshot) => {
-          if (cancelled) return;
-          const list: Vehicle[] = [];
-          snapshot.forEach((docSnap) => {
-            const data = docSnap.data() as Vehicle;
-            list.push(
-              normalizeVehicleData({
-                ...data,
-                id: docSnap.id || data.id,
-              })
-            );
-          });
-          syncVehiclesCache(list, true);
-          onUpdate(list);
-        },
-        async (error) => {
-          console.warn('[Firestore] Vehicles sync notice:', error?.message || error);
-          try {
-            const res = await fetch('/api/vehicles', { credentials: 'same-origin', cache: 'no-store' });
-            if (res.ok) {
-              const apiList = (await res.json()) as Vehicle[];
-              if (Array.isArray(apiList) && !cancelled) {
-                const normalized = apiList.map(normalizeVehicleData);
-                syncVehiclesCache(normalized, true);
-                onUpdate(normalized);
-                return;
-              }
+    const [{ collection, onSnapshot }, { db }] = await Promise.all([
+      loadFirestore(),
+      loadFirebaseDb(),
+    ]);
+    if (cancelled) return;
+    const vehiclesCol = collection(db, 'vehicles');
+    innerUnsubscribe = onSnapshot(
+      vehiclesCol,
+      (snapshot) => {
+        if (cancelled) return;
+        const list: Vehicle[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as Vehicle;
+          list.push(
+            normalizeVehicleData({
+              ...data,
+              id: docSnap.id || data.id,
+            })
+          );
+        });
+        syncVehiclesCache(list, true);
+        onUpdate(list);
+      },
+      async (error) => {
+        console.warn('[Firestore] Vehicles sync notice:', error?.message || error);
+        try {
+          const res = await fetch('/api/vehicles', { credentials: 'same-origin' });
+          if (res.ok) {
+            const apiList = (await res.json()) as Vehicle[];
+            if (Array.isArray(apiList) && !cancelled) {
+              const normalized = apiList.map(normalizeVehicleData);
+              syncVehiclesCache(normalized, true);
+              onUpdate(normalized);
+              return;
             }
-          } catch {}
-          if (!cancelled) onUpdate(getVehicles());
-        }
-      );
-    })
-    .catch((e) => {
-      console.warn('[Vehicles] Real-time subscription setup fallback:', e);
-      if (!cancelled) onUpdate(getVehicles());
-    });
+          }
+        } catch {}
+        if (!cancelled) onUpdate(getVehicles());
+      }
+    );
+  })().catch((e) => {
+    console.warn('[Vehicles] Real-time subscription setup fallback:', e);
+    if (!cancelled) onUpdate(getVehicles());
+  });
 
   return () => {
     cancelled = true;
@@ -1001,29 +1075,31 @@ export function subscribeToVehicles(onUpdate: (vehicles: Vehicle[]) => void): ()
  * Fetches all vehicles authoritatively from Supabase PostgreSQL / API (or Cloud Firestore).
  */
 export async function fetchVehicles(): Promise<Vehicle[]> {
-  try {
-    const { isSupabaseClientConfigured } = await loadSupabaseCore();
-    if (isSupabaseClientConfigured()) {
-      const headers = await getAdminAuthHeaders().catch(() => ({} as Record<string, string>));
-      const res = await fetch('/api/vehicles', { headers, cache: 'no-store' });
-      if (res.ok) {
-        const srvList = (await res.json()) as Vehicle[];
-        if (Array.isArray(srvList)) {
-          const normalized = srvList.map(normalizeVehicleData);
-          syncVehiclesCache(normalized, true);
-          return normalized;
+  if (isSupabaseEnvConfigured()) {
+    try {
+      const { isSupabaseClientConfigured } = await loadSupabaseCore();
+      if (isSupabaseClientConfigured()) {
+        const headers = await getAdminAuthHeaders().catch(() => ({} as Record<string, string>));
+        const res = await fetch('/api/vehicles', { headers, cache: 'no-store' });
+        if (res.ok) {
+          const srvList = (await res.json()) as Vehicle[];
+          if (Array.isArray(srvList)) {
+            const normalized = srvList.map(normalizeVehicleData);
+            syncVehiclesCache(normalized, true);
+            return normalized;
+          }
         }
+        return getVehicles();
       }
+    } catch {
       return getVehicles();
     }
-  } catch {
-    return getVehicles();
   }
 
   try {
     const [{ collection, getDocs }, { db }] = await Promise.all([
       loadFirestore(),
-      loadFirebaseCore(),
+      loadFirebaseDb(),
     ]);
     const snapshot = await getDocs(collection(db, 'vehicles'));
     const items: Vehicle[] = [];
@@ -1072,24 +1148,26 @@ export async function fetchSingleVehicle(identifier: string): Promise<Vehicle | 
     .replace(/\/+$/, '');
   if (!clean) return null;
 
-  try {
-    const { isSupabaseClientConfigured } = await loadSupabaseCore();
-    if (isSupabaseClientConfigured()) {
-      const cachedList = activeVehiclesCache.length > 0 ? activeVehiclesCache : getVehicles();
-      const fromCache = cachedList.length > 0 ? findVehicleBySlugOrId(cachedList, clean) : undefined;
-      if (fromCache) return fromCache;
+  if (isSupabaseEnvConfigured()) {
+    try {
+      const { isSupabaseClientConfigured } = await loadSupabaseCore();
+      if (isSupabaseClientConfigured()) {
+        const cachedList = activeVehiclesCache.length > 0 ? activeVehiclesCache : getVehicles();
+        const fromCache = cachedList.length > 0 ? findVehicleBySlugOrId(cachedList, clean) : undefined;
+        if (fromCache) return fromCache;
 
-      const list = await fetchVehicles();
-      return findVehicleBySlugOrId(list, clean) || null;
+        const list = await fetchVehicles();
+        return findVehicleBySlugOrId(list, clean) || null;
+      }
+    } catch {
+      const cachedList = activeVehiclesCache.length > 0 ? activeVehiclesCache : getVehicles();
+      return findVehicleBySlugOrId(cachedList, clean) || null;
     }
-  } catch {
-    const cachedList = activeVehiclesCache.length > 0 ? activeVehiclesCache : getVehicles();
-    return findVehicleBySlugOrId(cachedList, clean) || null;
   }
 
   const [{ collection, doc, getDoc, getDocs, query, where, limit }, { db }] = await Promise.all([
     loadFirestore(),
-    loadFirebaseCore(),
+    loadFirebaseDb(),
   ]);
 
   let hadQueryError = false;
@@ -1197,7 +1275,7 @@ export async function fetchSingleVehicle(identifier: string): Promise<Vehicle | 
       (async () => {
         const [{ collection, getDocs }, { db }] = await Promise.all([
           loadFirestore(),
-          loadFirebaseCore(),
+          loadFirebaseDb(),
         ]);
         const snapshot = await getDocs(collection(db, 'vehicles'));
         const list: Vehicle[] = [];
@@ -1331,6 +1409,9 @@ export function getInitialVehicleRoute(): { slugOrId: string | null; qualify: bo
  * Only seeds from INITIAL_VEHICLES prior to any authoritative DB synchronization so deleted/empty catalogs stay empty.
  */
 export function getVehicles(): Vehicle[] {
+  if (hasAuthoritativeVehiclesSync && activeVehiclesCache.length > 0) {
+    return activeVehiclesCache.slice();
+  }
   try {
     const synced = hasAuthoritativeVehiclesSync || localStorage.getItem(VEHICLES_SYNCED_KEY) === '1';
     const data = localStorage.getItem(VEHICLES_KEY);
@@ -3558,11 +3639,13 @@ export async function submitLeadToDatabase(
 
   if (!persistedLead) {
     try {
-      const { isSupabaseClientConfigured } = await loadSupabaseCore();
-      if (!isSupabaseClientConfigured()) {
+      const useSupabase = isSupabaseEnvConfigured()
+        ? (await loadSupabaseCore()).isSupabaseClientConfigured()
+        : false;
+      if (!useSupabase) {
         const [{ doc, setDoc }, { db }] = await Promise.all([
           loadFirestore(),
-          loadFirebaseCore(),
+          loadFirebaseDb(),
         ]);
         await setDoc(doc(db, 'leads', newLead.id), cleanFirestoreData(newLead));
         persistedLead = newLead;
@@ -3884,11 +3967,13 @@ export async function submitInquiryToDatabase(
 
   if (!persistedInquiry) {
     try {
-      const { isSupabaseClientConfigured } = await loadSupabaseCore();
-      if (!isSupabaseClientConfigured()) {
+      const useSupabase = isSupabaseEnvConfigured()
+        ? (await loadSupabaseCore()).isSupabaseClientConfigured()
+        : false;
+      if (!useSupabase) {
         const [{ doc, setDoc }, { db }] = await Promise.all([
           loadFirestore(),
-          loadFirebaseCore(),
+          loadFirebaseDb(),
         ]);
         await setDoc(doc(db, 'inquiries', newInquiry.id), cleanFirestoreData(newInquiry));
         persistedInquiry = newInquiry;
@@ -4083,30 +4168,32 @@ export function getBusinessSettings(): BusinessSettings {
 }
 
 export async function fetchBusinessSettings(): Promise<BusinessSettings> {
-  try {
-    const { isSupabaseClientConfigured } = await loadSupabaseCore();
-    if (isSupabaseClientConfigured()) {
-      const res = await fetch('/api/business-settings', { cache: 'no-store' });
-      if (res.ok) {
-        const json = await res.json();
-        if (json?.settings && typeof json.settings === 'object') {
-          const merged = { ...DEFAULT_BUSINESS_SETTINGS, ...json.settings } as BusinessSettings;
-          try {
-            localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
-          } catch {}
-          return merged;
+  if (isSupabaseEnvConfigured()) {
+    try {
+      const { isSupabaseClientConfigured } = await loadSupabaseCore();
+      if (isSupabaseClientConfigured()) {
+        const res = await fetch('/api/business-settings');
+        if (res.ok) {
+          const json = await res.json();
+          if (json?.settings && typeof json.settings === 'object') {
+            const merged = { ...DEFAULT_BUSINESS_SETTINGS, ...json.settings } as BusinessSettings;
+            try {
+              localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
+            } catch {}
+            return merged;
+          }
         }
+        return getBusinessSettings();
       }
+    } catch {
       return getBusinessSettings();
     }
-  } catch {
-    return getBusinessSettings();
   }
 
   try {
-    const [{ doc, getDoc, setDoc }, { auth, db }] = await Promise.all([
+    const [{ doc, getDoc }, { db }] = await Promise.all([
       loadFirestore(),
-      loadFirebaseCore(),
+      loadFirebaseDb(),
     ]);
     const docRef = doc(db, 'settings', 'business');
     const docSnap = await getDoc(docRef);
@@ -4116,13 +4203,10 @@ export async function fetchBusinessSettings(): Promise<BusinessSettings> {
         localStorage.setItem(SETTINGS_KEY, JSON.stringify(data));
       } catch {}
       return data;
-    } else if (auth.currentUser) {
-      await setDoc(docRef, DEFAULT_BUSINESS_SETTINGS);
-      return DEFAULT_BUSINESS_SETTINGS;
     }
   } catch (error) {
     try {
-      const res = await fetch('/api/business-settings', { cache: 'no-store' });
+      const res = await fetch('/api/business-settings');
       if (res.ok) {
         const json = await res.json();
         if (json?.settings && typeof json.settings === 'object') {
@@ -4143,8 +4227,9 @@ export function subscribeToBusinessSettings(onUpdate: (settings: BusinessSetting
   let cancelled = false;
   let innerUnsubscribe: (() => void) | null = null;
 
-  loadSupabaseCore()
-    .then(async ({ isSupabaseClientConfigured, getSupabaseClient }) => {
+  (async () => {
+    if (isSupabaseEnvConfigured()) {
+      const { isSupabaseClientConfigured, getSupabaseClient } = await loadSupabaseCore();
       if (cancelled) return;
       if (isSupabaseClientConfigured()) {
         fetchBusinessSettings()
@@ -4179,42 +4264,41 @@ export function subscribeToBusinessSettings(onUpdate: (settings: BusinessSetting
         }
         return;
       }
+    }
 
-      const [{ doc, onSnapshot, setDoc }, { auth, db }] = await Promise.all([
-        loadFirestore(),
-        loadFirebaseCore(),
-      ]);
-      if (cancelled) return;
-      const docRef = doc(db, 'settings', 'business');
-      innerUnsubscribe = onSnapshot(
-        docRef,
-        (docSnap) => {
-          if (docSnap.exists()) {
-            const data = { ...DEFAULT_BUSINESS_SETTINGS, ...docSnap.data() } as BusinessSettings;
-            try {
-              localStorage.setItem(SETTINGS_KEY, JSON.stringify(data));
-            } catch {}
-            onUpdate(data);
-          } else {
-            if (auth.currentUser) {
-              setDoc(docRef, DEFAULT_BUSINESS_SETTINGS).catch(() => {});
-            }
-            onUpdate(DEFAULT_BUSINESS_SETTINGS);
-          }
-        },
-        (error) => {
-          console.warn('[Firestore] Settings sync notice:', error?.message || error);
-          fetchBusinessSettings().then((data) => {
+    const [{ doc, onSnapshot }, { db }] = await Promise.all([
+      loadFirestore(),
+      loadFirebaseDb(),
+    ]);
+    if (cancelled) return;
+    const docRef = doc(db, 'settings', 'business');
+    innerUnsubscribe = onSnapshot(
+      docRef,
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = { ...DEFAULT_BUSINESS_SETTINGS, ...docSnap.data() } as BusinessSettings;
+          try {
+            localStorage.setItem(SETTINGS_KEY, JSON.stringify(data));
+          } catch {}
+          onUpdate(data);
+        } else {
+          onUpdate(DEFAULT_BUSINESS_SETTINGS);
+        }
+      },
+      (error) => {
+        console.warn('[Firestore] Settings sync notice:', error?.message || error);
+        fetchBusinessSettings()
+          .then((data) => {
             if (!cancelled) onUpdate(data);
-          }).catch(() => {
+          })
+          .catch(() => {
             if (!cancelled) onUpdate(getBusinessSettings());
           });
-        }
-      );
-    })
-    .catch(() => {
-      if (!cancelled) onUpdate(getBusinessSettings());
-    });
+      }
+    );
+  })().catch(() => {
+    if (!cancelled) onUpdate(getBusinessSettings());
+  });
 
   return () => {
     cancelled = true;
@@ -4573,11 +4657,13 @@ export function getWebsiteContent(): WebsiteContent {
 
 export async function fetchWebsiteContent(): Promise<WebsiteContent> {
   try {
-    const { isSupabaseClientConfigured } = await loadSupabaseCore();
-    if (!isSupabaseClientConfigured()) {
-      const [{ doc, getDoc, setDoc }, { auth, db }] = await Promise.all([
+    const useSupabase = isSupabaseEnvConfigured()
+      ? (await loadSupabaseCore()).isSupabaseClientConfigured()
+      : false;
+    if (!useSupabase) {
+      const [{ doc, getDoc }, { db }] = await Promise.all([
         loadFirestore(),
-        loadFirebaseCore(),
+        loadFirebaseDb(),
       ]);
       const docRef = doc(db, 'settings', 'website_content');
       const docSnap = await getDoc(docRef);
@@ -4587,9 +4673,6 @@ export async function fetchWebsiteContent(): Promise<WebsiteContent> {
           localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(merged));
         } catch {}
         return merged;
-      } else if (auth.currentUser) {
-        await setDoc(docRef, cleanFirestoreData(DEFAULT_WEBSITE_CONTENT));
-        return DEFAULT_WEBSITE_CONTENT;
       }
     }
   } catch {}
@@ -4615,8 +4698,9 @@ export function subscribeToWebsiteContent(onUpdate: (content: WebsiteContent) =>
   let cancelled = false;
   let innerUnsubscribe: (() => void) | null = null;
 
-  loadSupabaseCore()
-    .then(async ({ isSupabaseClientConfigured }) => {
+  (async () => {
+    if (isSupabaseEnvConfigured()) {
+      const { isSupabaseClientConfigured } = await loadSupabaseCore();
       if (cancelled) return;
       if (isSupabaseClientConfigured()) {
         fetchWebsiteContent()
@@ -4628,43 +4712,40 @@ export function subscribeToWebsiteContent(onUpdate: (content: WebsiteContent) =>
           });
         return;
       }
+    }
 
-      const [{ doc, onSnapshot, setDoc }, { auth, db }] = await Promise.all([
-        loadFirestore(),
-        loadFirebaseCore(),
-      ]);
-      if (cancelled) return;
-      const docRef = doc(db, 'settings', 'website_content');
-      innerUnsubscribe = onSnapshot(
-        docRef,
-        (docSnap) => {
-          if (docSnap.exists()) {
-            const merged = mergeWebsiteContent(docSnap.data() as Partial<WebsiteContent>);
-            try {
-              localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(merged));
-            } catch {}
-            onUpdate(merged);
-          } else {
-            if (auth.currentUser) {
-              setDoc(docRef, cleanFirestoreData(DEFAULT_WEBSITE_CONTENT)).catch(() => {});
-            }
-            onUpdate(DEFAULT_WEBSITE_CONTENT);
-          }
-        },
-        () => {
-          fetchWebsiteContent()
-            .then((data) => {
-              if (!cancelled) onUpdate(data);
-            })
-            .catch(() => {
-              if (!cancelled) onUpdate(getWebsiteContent());
-            });
+    const [{ doc, onSnapshot }, { db }] = await Promise.all([
+      loadFirestore(),
+      loadFirebaseDb(),
+    ]);
+    if (cancelled) return;
+    const docRef = doc(db, 'settings', 'website_content');
+    innerUnsubscribe = onSnapshot(
+      docRef,
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const merged = mergeWebsiteContent(docSnap.data() as Partial<WebsiteContent>);
+          try {
+            localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(merged));
+          } catch {}
+          onUpdate(merged);
+        } else {
+          onUpdate(DEFAULT_WEBSITE_CONTENT);
         }
-      );
-    })
-    .catch(() => {
-      if (!cancelled) onUpdate(getWebsiteContent());
-    });
+      },
+      () => {
+        fetchWebsiteContent()
+          .then((data) => {
+            if (!cancelled) onUpdate(data);
+          })
+          .catch(() => {
+            if (!cancelled) onUpdate(getWebsiteContent());
+          });
+      }
+    );
+  })().catch(() => {
+    if (!cancelled) onUpdate(getWebsiteContent());
+  });
 
   return () => {
     cancelled = true;
@@ -4836,29 +4917,31 @@ export function getEditorialPosts(): EditorialPost[] {
 }
 
 export async function fetchEditorialPosts(): Promise<EditorialPost[]> {
-  try {
-    const { isSupabaseClientConfigured } = await loadSupabaseCore();
-    if (isSupabaseClientConfigured()) {
-      const res = await fetch('/api/editorial-posts', { cache: 'no-store' });
-      if (res.ok) {
-        const json = await res.json();
-        if (Array.isArray(json?.posts) && json.posts.length > 0) {
-          try {
-            localStorage.setItem(EDITORIAL_KEY, JSON.stringify(json.posts));
-          } catch {}
-          return json.posts as EditorialPost[];
+  if (isSupabaseEnvConfigured()) {
+    try {
+      const { isSupabaseClientConfigured } = await loadSupabaseCore();
+      if (isSupabaseClientConfigured()) {
+        const res = await fetch('/api/editorial-posts', { cache: 'no-store' });
+        if (res.ok) {
+          const json = await res.json();
+          if (Array.isArray(json?.posts) && json.posts.length > 0) {
+            try {
+              localStorage.setItem(EDITORIAL_KEY, JSON.stringify(json.posts));
+            } catch {}
+            return json.posts as EditorialPost[];
+          }
         }
+        return getEditorialPosts();
       }
+    } catch {
       return getEditorialPosts();
     }
-  } catch {
-    return getEditorialPosts();
   }
 
   try {
     const [{ doc, getDoc }, { db }] = await Promise.all([
       loadFirestore(),
-      loadFirebaseCore(),
+      loadFirebaseDb(),
     ]);
     const docRef = doc(db, 'settings', 'editorial');
     const docSnap = await getDoc(docRef);
@@ -4881,8 +4964,9 @@ export function subscribeToEditorialPosts(onUpdate: (posts: EditorialPost[]) => 
   let cancelled = false;
   let innerUnsubscribe: (() => void) | null = null;
 
-  loadSupabaseCore()
-    .then(async ({ isSupabaseClientConfigured, getSupabaseClient }) => {
+  (async () => {
+    if (isSupabaseEnvConfigured()) {
+      const { isSupabaseClientConfigured, getSupabaseClient } = await loadSupabaseCore();
       if (cancelled) return;
       if (isSupabaseClientConfigured()) {
         fetchEditorialPosts()
@@ -4917,36 +5001,36 @@ export function subscribeToEditorialPosts(onUpdate: (posts: EditorialPost[]) => 
         }
         return;
       }
+    }
 
-      const [{ doc, onSnapshot }, { db }] = await Promise.all([
-        loadFirestore(),
-        loadFirebaseCore(),
-      ]);
-      if (cancelled) return;
-      const docRef = doc(db, 'settings', 'editorial');
-      innerUnsubscribe = onSnapshot(
-        docRef,
-        (docSnap) => {
-          if (docSnap.exists()) {
-            const data = docSnap.data();
-            if (Array.isArray(data?.posts) && data.posts.length > 0) {
-              try {
-                localStorage.setItem(EDITORIAL_KEY, JSON.stringify(data.posts));
-              } catch {}
-              onUpdate(data.posts as EditorialPost[]);
-              return;
-            }
+    const [{ doc, onSnapshot }, { db }] = await Promise.all([
+      loadFirestore(),
+      loadFirebaseDb(),
+    ]);
+    if (cancelled) return;
+    const docRef = doc(db, 'settings', 'editorial');
+    innerUnsubscribe = onSnapshot(
+      docRef,
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          if (Array.isArray(data?.posts) && data.posts.length > 0) {
+            try {
+              localStorage.setItem(EDITORIAL_KEY, JSON.stringify(data.posts));
+            } catch {}
+            onUpdate(data.posts as EditorialPost[]);
+            return;
           }
-          onUpdate(getEditorialPosts());
-        },
-        () => {
-          onUpdate(getEditorialPosts());
         }
-      );
-    })
-    .catch(() => {
-      if (!cancelled) onUpdate(getEditorialPosts());
-    });
+        onUpdate(getEditorialPosts());
+      },
+      () => {
+        onUpdate(getEditorialPosts());
+      }
+    );
+  })().catch(() => {
+    if (!cancelled) onUpdate(getEditorialPosts());
+  });
 
   return () => {
     cancelled = true;

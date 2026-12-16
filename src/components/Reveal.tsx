@@ -18,8 +18,8 @@ export default function Reveal({
   children,
   className = '',
   delay = 0,
-  yOffset = 18,
-  duration = 0.55,
+  yOffset = 8,
+  duration = 0.25,
 }: RevealProps) {
   const { reducedMotion, enableCinematicMotion } = useAdaptiveMotion();
   const ref = useRef<HTMLDivElement | null>(null);
@@ -38,7 +38,7 @@ export default function Reveal({
     }
 
     const rect = node.getBoundingClientRect();
-    if (rect.top < window.innerHeight * 0.98) {
+    if (rect.top < window.innerHeight * 1.15) {
       setHasEntered(true);
       return;
     }
@@ -53,7 +53,7 @@ export default function Reveal({
           }
         }
       },
-      { rootMargin: '0px 0px -4% 0px', threshold: 0.02 }
+      { rootMargin: '120px 0px 120px 0px', threshold: 0.01 }
     );
 
     observer.observe(node);

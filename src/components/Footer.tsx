@@ -20,7 +20,7 @@ export default function Footer({ onNavigate, onOpenConsultation, businessSetting
   const whatsappUrl = getWhatsAppLink(getGeneralConsultationMessage(), businessSettings?.whatsAppNumber);
 
   return (
-    <footer id="site_footer" className="bg-slate-950 text-white border-t border-slate-800">
+    <footer id="site_footer" className="cv-auto bg-slate-950 text-white border-t border-slate-800">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-12 lg:py-16">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-10">
           {/* Brand & Purpose */}

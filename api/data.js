@@ -29,6 +29,87 @@ import { sanitizePublicHttpUrl, sanitizeImageSrcUrl } from '../lib/url-safety.js
 
 const DATA_DIR = path.join(process.cwd(), 'data_store');
 
+const PUBLIC_CACHE_TTL_MS = 15_000;
+const publicMemoryCache = {
+  vehicles: { data: null, expiresAt: 0 },
+  businessSettings: { data: null, expiresAt: 0 },
+};
+
+function invalidatePublicCache(scope = 'all') {
+  if (scope === 'all' || scope === 'vehicles') {
+    publicMemoryCache.vehicles = { data: null, expiresAt: 0 };
+  }
+  if (scope === 'all' || scope === 'business-settings') {
+    publicMemoryCache.businessSettings = { data: null, expiresAt: 0 };
+  }
+}
+
+async function getPublicVehiclesFast(supabaseActive) {
+  const now = Date.now();
+  if (Array.isArray(publicMemoryCache.vehicles.data) && now < publicMemoryCache.vehicles.expiresAt) {
+    return publicMemoryCache.vehicles.data;
+  }
+
+  if (supabaseActive) {
+    try {
+      const vehicles = await fetchVehiclesFromSupabase({ includeHidden: false });
+      publicMemoryCache.vehicles = { data: vehicles, expiresAt: now + PUBLIC_CACHE_TTL_MS };
+      writeStore('vehicles', vehicles);
+      return vehicles;
+    } catch {
+      const cached = readStore('vehicles');
+      return (Array.isArray(cached) ? cached : [])
+        .map(normalizeVehicle)
+        .filter((v) => v && v.id && v.status !== 'Hidden');
+    }
+  }
+
+  const fsVehicles = await firestoreQueryCollection('vehicles');
+  const byId = new Map();
+  for (const fsCar of fsVehicles.map(normalizeVehicle)) {
+    if (!fsCar || !fsCar.id) continue;
+    byId.set(fsCar.id, fsCar);
+  }
+  const allVehicles = Array.from(byId.values());
+  const publicVehicles = allVehicles.filter((v) => v.status !== 'Hidden');
+  publicMemoryCache.vehicles = { data: publicVehicles, expiresAt: now + PUBLIC_CACHE_TTL_MS };
+  writeStore('vehicles', allVehicles);
+  return publicVehicles;
+}
+
+async function getPublicBusinessSettingsFast(supabaseActive) {
+  const now = Date.now();
+  if (publicMemoryCache.businessSettings.data && now < publicMemoryCache.businessSettings.expiresAt) {
+    return publicMemoryCache.businessSettings.data;
+  }
+
+  if (supabaseActive) {
+    try {
+      const rows = await supabaseRest('website_settings?key=eq.business&select=data,updated_at', {
+        useServiceRole: hasSupabaseServiceRole(),
+      });
+      const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+      if (row && row.data && Object.keys(row.data).length > 0) {
+        publicMemoryCache.businessSettings = { data: row.data, expiresAt: now + PUBLIC_CACHE_TTL_MS };
+        writeStore('business-settings', row.data);
+        return row.data;
+      }
+    } catch {}
+  } else {
+    try {
+      const fsDoc = await firestoreGetDocument('settings/business');
+      if (fsDoc) {
+        delete fsDoc._docId;
+        publicMemoryCache.businessSettings = { data: fsDoc, expiresAt: now + PUBLIC_CACHE_TTL_MS };
+        writeStore('business-settings', fsDoc);
+        return fsDoc;
+      }
+    } catch {}
+  }
+
+  return readStore('business-settings') || null;
+}
+
 const RESOURCE_FILES = {
   vehicles: { repo: path.join(DATA_DIR, 'vehicles.json'), tmp: '/tmp/jite_vehicles.json', fallback: [] },
   deleted: { repo: path.join(DATA_DIR, 'deleted_ids.json'), tmp: '/tmp/jite_deleted_ids.json', fallback: [] },
@@ -312,6 +393,27 @@ export default async function handler(req, res) {
 
   try {
     // ------------------------------------------------------------------------
+    // COMBINED PUBLIC BOOTSTRAP (Single round-trip: vehicles + business settings)
+    // ------------------------------------------------------------------------
+    if (resource === 'bootstrap' && req.method === 'GET') {
+      setHeaders(req, res, false);
+      res.setHeader('Cache-Control', 'public, max-age=10, s-maxage=15, stale-while-revalidate=60');
+      const [vehiclesRes, settingsRes] = await Promise.allSettled([
+        getPublicVehiclesFast(supabaseActive),
+        getPublicBusinessSettingsFast(supabaseActive),
+      ]);
+      const vehicles = vehiclesRes.status === 'fulfilled' && Array.isArray(vehiclesRes.value)
+        ? vehiclesRes.value
+        : (readStore('vehicles') || []).map(normalizeVehicle).filter((v) => v && v.id && v.status !== 'Hidden');
+      const settings = settingsRes.status === 'fulfilled'
+        ? settingsRes.value
+        : readStore('business-settings');
+      res.statusCode = 200;
+      res.end(JSON.stringify({ vehicles, settings }));
+      return;
+    }
+
+    // ------------------------------------------------------------------------
     // VEHICLES (Supabase PostgreSQL / Cloud Firestore Authoritative + Local Mirror)
     // ------------------------------------------------------------------------
     if (resource === 'vehicles') {
@@ -325,10 +427,30 @@ export default async function handler(req, res) {
           }
         }
         setHeaders(req, res, isAdminViewer);
+        if (!isAdminViewer) {
+          res.setHeader('Cache-Control', 'public, max-age=10, s-maxage=15, stale-while-revalidate=60');
+        }
+
+        if (!isAdminViewer) {
+          try {
+            const publicVehicles = await getPublicVehiclesFast(supabaseActive);
+            res.statusCode = 200;
+            res.end(JSON.stringify(publicVehicles));
+            return;
+          } catch (err) {
+            res.statusCode = 502;
+            res.end(
+              JSON.stringify({
+                error: err?.message || 'Unable to load live vehicles from central database.',
+              })
+            );
+            return;
+          }
+        }
 
         if (supabaseActive) {
           try {
-            const vehicles = await fetchVehiclesFromSupabase({ includeHidden: isAdminViewer });
+            const vehicles = await fetchVehiclesFromSupabase({ includeHidden: true });
             writeStore('vehicles', vehicles);
             res.statusCode = 200;
             res.end(JSON.stringify(vehicles));
@@ -337,7 +459,7 @@ export default async function handler(req, res) {
             const cached = readStore('vehicles');
             const list = (Array.isArray(cached) ? cached : [])
               .map(normalizeVehicle)
-              .filter((v) => v && v.id && (isAdminViewer || v.status !== 'Hidden'));
+              .filter((v) => v && v.id);
             res.statusCode = 200;
             res.end(JSON.stringify(list));
             return;
@@ -352,10 +474,8 @@ export default async function handler(req, res) {
             byId.set(fsCar.id, fsCar);
           }
 
-          const liveVehicles = Array.from(byId.values()).filter(
-            (v) => isAdminViewer || v.status !== 'Hidden'
-          );
-          writeStore('vehicles', Array.from(byId.values()));
+          const liveVehicles = Array.from(byId.values());
+          writeStore('vehicles', liveVehicles);
           res.statusCode = 200;
           res.end(JSON.stringify(liveVehicles));
           return;
@@ -403,6 +523,7 @@ export default async function handler(req, res) {
         const rawList = readStore('vehicles');
         const filtered = (Array.isArray(rawList) ? rawList : []).filter((v) => v && v.id !== id);
         writeStore('vehicles', filtered);
+        invalidatePublicCache('vehicles');
         res.statusCode = 200;
         res.end(JSON.stringify({ success: true, deletedId: id, remaining: filtered.length }));
         return;
@@ -495,6 +616,7 @@ export default async function handler(req, res) {
             list.unshift(vehicle);
           }
           writeStore('vehicles', list);
+          invalidatePublicCache('vehicles');
           res.statusCode = 200;
           res.end(JSON.stringify({ success: true, vehicle }));
           return;
@@ -524,6 +646,7 @@ export default async function handler(req, res) {
           const rawList = readStore('vehicles');
           const filtered = (Array.isArray(rawList) ? rawList : []).filter((v) => v && v.id !== id);
           writeStore('vehicles', filtered);
+          invalidatePublicCache('vehicles');
           res.statusCode = 200;
           res.end(JSON.stringify({ success: true, deletedId: id, remaining: filtered.length }));
           return;
@@ -797,36 +920,8 @@ export default async function handler(req, res) {
     if (resource === 'business-settings') {
       if (req.method === 'GET') {
         setHeaders(req, res, false);
-        if (supabaseActive) {
-          try {
-            const rows = await supabaseRest('website_settings?key=eq.business&select=data,updated_at', {
-              useServiceRole: hasSupabaseServiceRole(),
-            });
-            const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
-            if (row && row.data && Object.keys(row.data).length > 0) {
-              writeStore('business-settings', row.data);
-              res.statusCode = 200;
-              res.end(JSON.stringify({ settings: row.data }));
-              return;
-            }
-          } catch {
-            // Fall through to local cache
-          }
-        } else {
-          try {
-            const fsDoc = await firestoreGetDocument('settings/business');
-            if (fsDoc) {
-              delete fsDoc._docId;
-              writeStore('business-settings', fsDoc);
-              res.statusCode = 200;
-              res.end(JSON.stringify({ settings: fsDoc }));
-              return;
-            }
-          } catch {
-            // Fall back to local cache
-          }
-        }
-        const settings = readStore('business-settings');
+        res.setHeader('Cache-Control', 'public, max-age=10, s-maxage=15, stale-while-revalidate=60');
+        const settings = await getPublicBusinessSettingsFast(supabaseActive);
         res.statusCode = 200;
         res.end(JSON.stringify({ settings }));
         return;
@@ -873,6 +968,7 @@ export default async function handler(req, res) {
           await firestorePatchDocument('settings/business', settings, adminCheck.firebaseIdToken);
         }
         writeStore('business-settings', settings);
+        invalidatePublicCache('business-settings');
         res.statusCode = 200;
         res.end(JSON.stringify({ success: true, settings }));
         return;
@@ -1421,6 +1517,7 @@ export default async function handler(req, res) {
           }
         }
 
+        invalidatePublicCache('all');
         res.statusCode = 200;
         res.end(JSON.stringify({ success: true, restored: counts }));
         return;

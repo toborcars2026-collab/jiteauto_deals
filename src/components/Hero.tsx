@@ -472,7 +472,7 @@ export default function Hero({
                             />
                           ) : (
                             <>
-                              {getLqipImageUrl(veh.images?.[0]) && (
+                              {(idx === trackIndex || Math.abs(idx - trackIndex) <= 1) && getLqipImageUrl(veh.images?.[0]) && (
                                 <img
                                   src={getLqipImageUrl(veh.images?.[0])!}
                                   alt=""
@@ -492,7 +492,7 @@ export default function Hero({
                                 height={440}
                                 alt={`${veh.year} ${veh.make} ${veh.model}`}
                                 referrerPolicy="no-referrer"
-                                loading={idx === trackIndex || idx === trackIndex + 1 ? 'eager' : 'lazy'}
+                                loading={idx === trackIndex ? 'eager' : 'lazy'}
                                 fetchPriority={idx === trackIndex ? 'high' : 'low'}
                                 decoding="async"
                                 onError={() =>

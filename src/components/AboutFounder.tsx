@@ -25,7 +25,7 @@ export default function AboutFounder({ onReadFullStory, businessSettings }: Abou
   ];
 
   return (
-    <section id="about_founder_section" className="py-16 sm:py-20 lg:py-24 bg-slate-900 text-white relative overflow-hidden">
+    <section id="about_founder_section" className="cv-auto py-16 sm:py-20 lg:py-24 bg-slate-900 text-white relative overflow-hidden">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 relative z-10">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-center">
           {/* Tobor Jite's Photograph */}

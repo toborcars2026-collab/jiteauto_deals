@@ -58,7 +58,7 @@ export default function FeaturedVehicles({
         {/* Vehicles Grid */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8 mt-10">
           {featuredList.map((vehicle, idx) => (
-            <Reveal key={vehicle.id} delay={Math.min(idx * 0.05, 0.2)}>
+            <Reveal key={vehicle.id} delay={idx < 3 ? 0 : 0.04}>
               <VehicleCard
                 vehicle={vehicle}
                 onViewDetails={onViewDetails}

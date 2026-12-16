@@ -164,12 +164,20 @@ function saveVehiclesStore(vehicles: any[]) {
   return normalized;
 }
 
-// API Anti-Cache Middleware
+// API Anti-Cache Middleware (preserve edge/SWR caching for public read-only catalog endpoints)
 app.use((req, res, next) => {
   if (req.path.startsWith("/api/")) {
-    res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
-    res.setHeader("Pragma", "no-cache");
-    res.setHeader("Expires", "0");
+    const isPublicCatalogRead =
+      req.method === "GET" &&
+      (req.path === "/api/bootstrap" ||
+        req.path === "/api/vehicles" ||
+        req.path === "/api/business-settings") &&
+      !req.headers.authorization;
+    if (!isPublicCatalogRead) {
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      res.setHeader("Pragma", "no-cache");
+      res.setHeader("Expires", "0");
+    }
   }
   next();
 });
@@ -194,6 +202,11 @@ app.all("/api/upload-vehicle-image", async (req, res) => {
 });
 
 // Unified Cloud Firestore + Local Mirror API Routes (exact parity with Vercel api/data.js)
+app.get("/api/bootstrap", async (req, res) => {
+  req.query = { ...req.query, resource: "bootstrap", action: "" };
+  return dataHandler(req, res);
+});
+
 app.get("/api/vehicles", async (req, res) => {
   req.query = { ...req.query, resource: "vehicles", action: "" };
   return dataHandler(req, res);

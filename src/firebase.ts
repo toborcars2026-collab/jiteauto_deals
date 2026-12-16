@@ -1,18 +1,9 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth, setPersistence, browserLocalPersistence, onAuthStateChanged, type User } from 'firebase/auth';
-import { getFirestore, setLogLevel, doc, getDocFromServer, type Firestore } from 'firebase/firestore';
+import { doc, getDocFromServer } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
-import firebaseConfig from '../firebase-applet-config.json';
+import { app, db } from './firebase-db';
 
-try {
-  setLogLevel('silent');
-} catch {
-  // Ignore if already set
-}
-
-export const app = !getApps().length ? initializeApp(firebaseConfig) : getApp();
-
-export const db: Firestore = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export { app, db };
 
 // IndexedDB local persistence so verified sessions survive page reloads & browser reopenings,
 // paired with mandatory server RS256 verification and inactivity timeout expiry checks.

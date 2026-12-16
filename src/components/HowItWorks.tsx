@@ -36,7 +36,7 @@ export default function HowItWorks({ onLearnMore }: HowItWorksProps) {
   ];
 
   return (
-    <section id="how_it_works" className="py-16 sm:py-20 bg-slate-50 border-b border-slate-100">
+    <section id="how_it_works" className="cv-auto py-16 sm:py-20 bg-slate-50 border-b border-slate-100">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <Reveal>
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 max-w-3xl">

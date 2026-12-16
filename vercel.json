@@ -87,6 +87,10 @@
       "destination": "/api/admin-auth?action=:action"
     },
     {
+      "source": "/api/bootstrap",
+      "destination": "/api/data?resource=bootstrap"
+    },
+    {
       "source": "/api/vehicles/:action",
       "destination": "/api/data?resource=vehicles&action=:action"
     },
