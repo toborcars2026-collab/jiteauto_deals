@@ -112,6 +112,9 @@
         "instagramUrl": { "type": "string" },
         "tikTokUrl": { "type": "string" },
         "facebookUrl": { "type": "string" },
+        "googleBusinessProfileUrl": { "type": "string" },
+        "googleWriteReviewUrl": { "type": "string" },
+        "googlePlaceId": { "type": "string" },
         "homepageCtaText": { "type": "string" },
         "footerText": { "type": "string" },
         "updatedAt": { "type": "string" }

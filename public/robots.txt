@@ -15,3 +15,6 @@ Allow: /favicon.png
 Allow: /pwa-192x192.png
 Allow: /pwa-512x512.png
 Allow: /apple-touch-icon.png
+
+Sitemap: https://www.jiteautodeals.com.ng/sitemap.xml
+

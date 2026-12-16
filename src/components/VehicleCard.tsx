@@ -108,7 +108,7 @@ export default function VehicleCard({
               src={activeImageUrl}
               srcSet={activeSrcSet}
               sizes="(max-width: 640px) 92vw, (max-width: 1024px) 46vw, 400px"
-              alt={`${vehicle.year} ${vehicle.make} ${vehicle.model}`}
+              alt={`${vehicle.year} ${vehicle.make} ${vehicle.model} — ${vehicle.condition || 'Foreign Used'} in ${vehicle.location || 'Nigeria'} | Jite Auto Deals`}
               width={480}
               height={300}
               loading={priority && currentImgIdx === 0 ? 'eager' : 'lazy'}

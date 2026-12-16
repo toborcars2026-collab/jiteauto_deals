@@ -2,26 +2,41 @@ import React from 'react';
 import { MessageSquare, Check, ArrowRight } from 'lucide-react';
 import toborPhoto from '../assets/images/tobor_jite_consultant.webp';
 import Reveal from './Reveal';
-import { BusinessSettings } from '../types';
-import { getWhatsAppLink, getGeneralConsultationMessage } from '../utils';
+import { BusinessSettings, WebsiteContent } from '../types';
 
 interface AboutFounderProps {
+  websiteContent?: WebsiteContent;
   onTalkToConsultant?: () => void;
   onReadFullStory?: () => void;
   businessSettings?: BusinessSettings;
 }
 
-export default function AboutFounder({ onReadFullStory, businessSettings }: AboutFounderProps) {
-  const whatsappUrl = getWhatsAppLink(
-    getGeneralConsultationMessage(),
-    businessSettings?.whatsAppNumber
-  );
+export default function AboutFounder({
+  websiteContent,
+  onTalkToConsultant,
+  onReadFullStory,
+  businessSettings,
+}: AboutFounderProps) {
+  const sec = websiteContent?.sections;
+  const about = websiteContent?.about;
+
+  const founderName = about?.founderName || businessSettings?.consultantName || 'Tobor Jite';
+  const founderTitle = about?.founderTitle || 'Founder & Lead Vehicle Consultant';
+  const eyebrow = sec?.aboutEyebrow || 'Founder & Consultancy Story';
+  const headline = sec?.aboutHeadline || 'Real Accountability Behind Every Vehicle Search.';
+  const quote =
+    about?.founderQuote ||
+    'My role is to guide you patiently—helping you avoid untrusted sellers, inspect properly, and choose a vehicle you genuinely feel confident paying for.';
+  const story =
+    sec?.aboutStory ||
+    'Tobor Jite founded Jite Auto Deals to help Nigerian car buyers replace dealer guesswork with clear guidance, trusted dealership connections, and proper physical inspections before any money changes hands.';
+  const ctaLabel = sec?.aboutCtaText || 'Read Full Company Story';
 
   const highlights = [
     '1-on-1 Buyer Guidance',
-    'Physical Inspections Arranged',
-    'Custom Vehicle Sourcing',
-    'Financing Guidance Where Available',
+    'Trusted Dealership Connections',
+    'Custom Off-Website Sourcing',
+    'Inspect & Test Drive Before Paying',
   ];
 
   return (
@@ -33,8 +48,8 @@ export default function AboutFounder({ onReadFullStory, businessSettings }: Abou
             <div className="relative w-full max-w-md lg:max-w-none">
               <div className="relative rounded-3xl overflow-hidden bg-slate-950 border border-slate-800 shadow-2xl group">
                 <img
-                  src={toborPhoto}
-                  alt="Tobor Jite - Vehicle Consultant at Jite Auto Deals"
+                  src={about?.founderPhotoUrl || toborPhoto}
+                  alt={`${founderName} — ${founderTitle} at Jite Auto Deals`}
                   width={960}
                   height={1280}
                   className="w-full h-auto aspect-[3/4] sm:aspect-[4/5] object-cover object-top filter contrast-[1.02] brightness-[1.01] transition-transform duration-500 group-hover:scale-[1.02]"
@@ -45,13 +60,13 @@ export default function AboutFounder({ onReadFullStory, businessSettings }: Abou
                 {/* Gradient Scrim Overlay at Bottom */}
                 <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950 via-slate-950/80 to-transparent p-6 sm:p-7 pt-16 flex flex-col justify-end">
                   <span className="text-[11px] font-mono font-bold uppercase tracking-[0.18em] text-amber-400 mb-1">
-                    Verified Vehicle Consultant
+                    {founderTitle}
                   </span>
                   <p className="font-display text-xl sm:text-2xl font-bold text-white tracking-tight">
-                    Tobor Jite
+                    {founderName}
                   </p>
                   <p className="text-slate-300 text-xs sm:text-sm font-medium mt-0.5">
-                    Founder · Jite Auto Deals
+                    Jite Auto Deals · Vehicle Consultancy
                   </p>
                 </div>
               </div>
@@ -61,22 +76,22 @@ export default function AboutFounder({ onReadFullStory, businessSettings }: Abou
           {/* Bio, Philosophy & Action CTAs */}
           <Reveal delay={0.08} className="lg:col-span-7 space-y-6">
             <p className="text-xs font-mono font-bold uppercase tracking-[0.18em] text-amber-400">
-              Human Trust & Representation
+              {eyebrow}
             </p>
 
             <div className="space-y-3">
               <h2 className="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-white leading-tight">
-                There's a real person behind Jite Auto Deals.
+                {headline}
               </h2>
               <div className="h-1 w-16 bg-amber-500 rounded-full" />
             </div>
 
             <div className="space-y-4 text-slate-300 text-base sm:text-lg font-light leading-relaxed">
               <p className="text-white font-medium italic">
-                "Whether you already know the vehicle you want or you're still searching, my role is to help you navigate the process, explore suitable options and connect you with the right vehicle."
+                &ldquo;{quote}&rdquo;
               </p>
               <p className="text-sm sm:text-base text-slate-300 leading-relaxed font-light">
-                Car buying shouldn't be stressful or filled with uncertainty. I work with buyers to understand their requirements, evaluate available options and guide them through the process.
+                {story}
               </p>
             </div>
 
@@ -95,18 +110,18 @@ export default function AboutFounder({ onReadFullStory, businessSettings }: Abou
 
             {/* Action Buttons */}
             <div className="pt-4 flex flex-col sm:flex-row items-stretch sm:items-center gap-3 sm:gap-4">
-              <a
-                href={whatsappUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                id="btn_talk_consultant_founder"
-                aria-label="Chat with a Jite Auto Deals consultant on WhatsApp"
-                className="inline-flex items-center justify-center gap-2.5 min-h-[46px] px-7 py-3.5 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-bold rounded-2xl shadow-xl shadow-amber-500/20 text-sm sm:text-base transition-all cursor-pointer select-none group"
-              >
-                <MessageSquare size={18} />
-                <span>Talk to a Consultant</span>
-                <ArrowRight size={16} className="group-hover:translate-x-1 transition-transform" />
-              </a>
+              {onTalkToConsultant && (
+                <button
+                  type="button"
+                  id="btn_talk_consultant_founder"
+                  onClick={onTalkToConsultant}
+                  className="inline-flex items-center justify-center gap-2.5 min-h-[46px] px-7 py-3.5 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-bold rounded-2xl shadow-xl shadow-amber-500/20 text-sm sm:text-base transition-all cursor-pointer select-none group"
+                >
+                  <MessageSquare size={18} />
+                  <span>Talk to a Consultant</span>
+                  <ArrowRight size={16} className="group-hover:translate-x-1 transition-transform" />
+                </button>
+              )}
 
               {onReadFullStory && (
                 <button
@@ -115,7 +130,7 @@ export default function AboutFounder({ onReadFullStory, businessSettings }: Abou
                   onClick={onReadFullStory}
                   className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-3 text-xs sm:text-sm font-semibold text-slate-300 hover:text-amber-400 transition-colors cursor-pointer"
                 >
-                  <span>Read Our Story & Process</span>
+                  <span>{ctaLabel}</span>
                   <ArrowRight size={14} />
                 </button>
               )}

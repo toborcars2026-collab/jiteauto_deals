@@ -1,79 +1,117 @@
 import React from 'react';
-import { ShieldCheck, FileCheck, CheckCircle2, MapPin } from 'lucide-react';
+import { ShieldCheck, FileCheck, SearchCheck, MapPin, ArrowRight } from 'lucide-react';
+import Reveal from './Reveal';
 
-export default function RealProofSection() {
-  const activities = [
+interface RealProofSectionProps {
+  onFindMyCar?: () => void;
+  onSourceCar?: () => void;
+}
+
+export default function RealProofSection({ onFindMyCar, onSourceCar }: RealProofSectionProps) {
+  const pillars = [
+    {
+      icon: SearchCheck,
+      kicker: '01 · Off-Website Search',
+      title: 'Custom Sourcing Beyond Public Listings',
+      description:
+        'Need a specific year, trim, or budget not currently displayed online? We search across trusted partner dealerships and verified sellers in Abuja, Lagos, and beyond.',
+      location: 'Nationwide Sourcing Desk',
+    },
     {
       icon: ShieldCheck,
-      tag: 'Inspection In Action',
-      title: 'Physical & Diagnostic Checks',
-      description: 'Physical inspection and OBD-II computerized diagnostics arranged before payment commitment, verifying engine, transmission, and body condition.',
-      location: 'Lagos & Abuja Stands',
+      kicker: '02 · Pre-Purchase Inspection',
+      title: 'Physical & Diagnostic Checks Arranged',
+      description:
+        'Before any payment is made, we coordinate an in-person inspection covering engine health, transmission shifts, cooling, suspension, and OBD-II fault scanning.',
+      location: 'Abuja, Lagos & Partner Stands',
     },
     {
       icon: FileCheck,
-      tag: 'Documentation Check',
-      title: 'Customs & VIN Verification',
-      description: 'Review of authentic Nigerian Customs duty clearance documents and VIN history check to avoid impoundment risks and documentation issues.',
-      location: 'Port & Terminal Verification',
-    },
-    {
-      icon: CheckCircle2,
-      tag: 'Buyer Representation',
-      title: 'Test-Drive & Handover Guidance',
-      description: 'Accompanying the buyer through the test-drive, checking driving dynamics, verifying options, and finalizing a safe, transparent transaction.',
-      location: 'Nationwide Client Guidance',
+      kicker: '03 · Paperwork & Test Drive',
+      title: 'Documentation Review & Road Test',
+      description:
+        'We guide buyers through VIN verification, customs duty document review, and an on-road test drive so you satisfy yourself before settling with the seller.',
+      location: 'Direct Buyer Protection',
     },
   ];
 
   return (
-    <section id="real_activity_section" className="py-16 sm:py-20 bg-slate-50 border-b border-slate-200/80">
+    <section
+      id="sourcing_inspection_section"
+      className="cv-auto py-16 sm:py-20 bg-white border-b border-slate-200/80"
+    >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div className="text-center max-w-3xl mx-auto space-y-3">
-          <div className="inline-flex items-center gap-2 text-xs font-mono font-bold uppercase tracking-wider text-amber-700">
-            <span>Proof of Process</span>
-          </div>
-          <h2 className="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-slate-950">
-            Real Cars. Real Conversations. Real Guidance.
-          </h2>
-          <p className="text-slate-600 text-sm sm:text-base font-light leading-relaxed">
-            Transparent vehicle consultation in action. Real vehicles evaluated, inspected, and guided across Lagos, Abuja, and nationwide.
-          </p>
-        </div>
+        <Reveal>
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+            <div className="space-y-2 max-w-3xl">
+              <p className="text-xs font-mono font-bold uppercase tracking-[0.18em] text-amber-700">
+                Sourcing & Inspection Standards
+              </p>
+              <h2 className="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-slate-950">
+                Vehicle Sourcing & Inspection Information
+              </h2>
+              <p className="text-slate-600 text-sm sm:text-base font-light leading-relaxed">
+                How our consultancy coordinates external vehicle sourcing, physical inspections, documentation checks, and road tests prior to purchase.
+              </p>
+            </div>
 
-        {/* Real Activity Pillars */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 sm:gap-8 mt-12">
-          {activities.map((act, idx) => {
+            {(onFindMyCar || onSourceCar) && (
+              <div className="flex flex-wrap items-center gap-3 self-start md:self-auto">
+                {onFindMyCar && (
+                  <button
+                    type="button"
+                    onClick={onFindMyCar}
+                    className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <span>Find Me a Vehicle</span>
+                    <ArrowRight size={13} className="text-amber-400" />
+                  </button>
+                )}
+                {onSourceCar && (
+                  <button
+                    type="button"
+                    onClick={onSourceCar}
+                    className="inline-flex items-center gap-1.5 min-h-[44px] px-4 py-2 rounded-xl border border-slate-300 hover:border-amber-500 text-slate-900 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <span>Evaluate External Car</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </Reveal>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 sm:gap-8 mt-10">
+          {pillars.map((act, idx) => {
             const Icon = act.icon;
             return (
-              <div
-                key={idx}
-                className="p-7 sm:p-8 rounded-2xl bg-white border border-slate-200 shadow-sm hover:border-amber-400 hover:shadow-md transition-all flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-center justify-between mb-4">
-                    <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-amber-700 bg-amber-50 px-2.5 py-1 rounded-md border border-amber-200/60">
-                      {act.tag}
-                    </span>
-                    <div className="w-9 h-9 rounded-xl bg-slate-900 text-amber-400 flex items-center justify-center">
-                      <Icon size={18} />
+              <Reveal key={idx} delay={idx * 0.05}>
+                <div className="h-full p-7 sm:p-8 rounded-2xl bg-slate-50/70 border border-slate-200 hover:bg-white hover:border-amber-400 hover:shadow-md transition-all flex flex-col justify-between">
+                  <div>
+                    <div className="flex items-center justify-between mb-4">
+                      <span className="text-[11px] font-mono font-bold uppercase tracking-[0.16em] text-amber-700">
+                        {act.kicker}
+                      </span>
+                      <div className="w-9 h-9 rounded-xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0">
+                        <Icon size={18} />
+                      </div>
                     </div>
+
+                    <h3 className="font-display text-lg font-bold text-slate-950">
+                      {act.title}
+                    </h3>
+
+                    <p className="mt-2 text-xs sm:text-sm text-slate-600 font-light leading-relaxed">
+                      {act.description}
+                    </p>
                   </div>
 
-                  <h3 className="font-display text-lg font-bold text-slate-950">
-                    {act.title}
-                  </h3>
-
-                  <p className="mt-2 text-xs sm:text-sm text-slate-600 font-light leading-relaxed">
-                    {act.description}
-                  </p>
+                  <div className="mt-6 pt-4 border-t border-slate-200/80 flex items-center gap-1.5 text-xs text-slate-500 font-medium">
+                    <MapPin size={13} className="text-amber-600 shrink-0" />
+                    <span>{act.location}</span>
+                  </div>
                 </div>
-
-                <div className="mt-6 pt-4 border-t border-slate-100 flex items-center gap-1.5 text-xs text-slate-400 font-medium">
-                  <MapPin size={13} className="text-amber-500 shrink-0" />
-                  <span>{act.location}</span>
-                </div>
-              </div>
+              </Reveal>
             );
           })}
         </div>

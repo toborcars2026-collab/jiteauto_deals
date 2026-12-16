@@ -403,6 +403,32 @@ export default function AdminSettingsTab({
                     className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-mono text-slate-800 focus:outline-none focus:border-amber-500 shadow-2xs"
                   />
                 </div>
+
+                <div className="space-y-1.5 md:col-span-2">
+                  <label className="text-xs uppercase tracking-wider text-slate-600 font-bold">
+                    Google Business Profile URL (Official Reviews Link)
+                  </label>
+                  <input
+                    type="url"
+                    value={settings.googleBusinessProfileUrl || ''}
+                    onChange={(e) => handleChange('googleBusinessProfileUrl', e.target.value)}
+                    placeholder="https://share.google/M5FxM2tqRNU0NiD6X"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-mono text-slate-800 focus:outline-none focus:border-amber-500 shadow-2xs"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs uppercase tracking-wider text-slate-600 font-bold">
+                    Google Place ID (Optional Direct Review Link)
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.googlePlaceId || ''}
+                    onChange={(e) => handleChange('googlePlaceId', e.target.value.trim())}
+                    placeholder="e.g. ChIJ..."
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 text-xs font-mono text-slate-800 focus:outline-none focus:border-amber-500 shadow-2xs"
+                  />
+                </div>
               </div>
             </div>
 

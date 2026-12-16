@@ -1,43 +1,60 @@
 import React from 'react';
 import { Car, Search, Share2, ArrowRight } from 'lucide-react';
+import { WebsiteContent } from '../types';
 import Reveal from './Reveal';
 
 interface ThreePathsProps {
+  websiteContent?: WebsiteContent;
   onBrowse?: () => void;
   onBrowseCars?: () => void;
   onFindMyCar: () => void;
   onSourceCar: () => void;
 }
 
-export default function ThreePaths({ onBrowse, onBrowseCars, onFindMyCar, onSourceCar }: ThreePathsProps) {
+export default function ThreePaths({
+  websiteContent,
+  onBrowse,
+  onBrowseCars,
+  onFindMyCar,
+  onSourceCar,
+}: ThreePathsProps) {
   const handleBrowse = onBrowseCars || onBrowse || (() => {});
+  const sec = websiteContent?.sections;
+  const eyebrow = sec?.threePathsEyebrow || 'Vehicle Consultancy Services';
+  const headline = sec?.threePathsHeadline || 'What Jite Auto Deals Does For You';
+  const subheadline =
+    sec?.threePathsSubheadline ||
+    'Explore vehicles currently available through our partner network, ask us to source a vehicle off-website, or have us help evaluate a car you spotted elsewhere.';
 
   const services = [
     {
       id: 'browse',
       icon: Car,
       number: '01',
-      title: 'Browse Cars',
-      description: 'See vehicles currently available through Jite Auto Deals.',
-      cta: 'Browse Cars',
+      title: 'Browse Available Vehicles',
+      description:
+        'Review foreign used and Nigerian used vehicles currently available across our trusted partner dealerships and verified network.',
+      cta: 'Browse Available Vehicles',
       action: handleBrowse,
     },
     {
       id: 'find',
       icon: Search,
       number: '02',
-      title: 'Find My Car',
-      description: "Tell us your budget, preferred vehicle and requirements. We'll help you identify suitable options.",
-      cta: 'Find My Car',
+      title: 'Find Me a Vehicle (Off-Website Sourcing)',
+      description:
+        'Looking for a specific model, trim, or budget not currently listed here? Share your brief and we search across trusted dealers and private sources.',
+      cta: 'Request Custom Sourcing',
       action: onFindMyCar,
     },
     {
       id: 'source',
       icon: Share2,
       number: '03',
-      title: 'Source a Car',
-      description: "Found a vehicle on Instagram, TikTok, Facebook, WhatsApp or elsewhere? Send it to us and we'll help you evaluate and pursue it.",
-      cta: 'Source a Car',
+      title: 'Source or Evaluate an External Listing',
+      description:
+        'Spotted a vehicle on Instagram, TikTok, Facebook, or another lot? Send us the details so we can help verify the source and arrange inspection.',
+      cta: 'Evaluate a Listing',
       action: onSourceCar,
     },
   ];
@@ -46,15 +63,15 @@ export default function ThreePaths({ onBrowse, onBrowseCars, onFindMyCar, onSour
     <section id="how_can_we_help_section" className="py-16 sm:py-20 bg-white border-b border-slate-100">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <Reveal>
-          <div className="text-center max-w-2xl mx-auto space-y-3">
+          <div className="text-center max-w-3xl mx-auto space-y-3">
             <p className="text-xs font-mono font-bold uppercase tracking-[0.18em] text-amber-700">
-              Tailored Vehicle Services
+              {eyebrow}
             </p>
             <h2 className="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-slate-950">
-              How Can We Help?
+              {headline}
             </h2>
-            <p className="text-slate-600 text-sm sm:text-base font-light">
-              Choose the path that best matches where you are in your vehicle journey.
+            <p className="text-slate-600 text-sm sm:text-base font-light leading-relaxed">
+              {subheadline}
             </p>
           </div>
         </Reveal>
@@ -75,7 +92,7 @@ export default function ThreePaths({ onBrowse, onBrowseCars, onFindMyCar, onSour
                       </span>
                     </div>
 
-                    <h3 className="mt-6 font-display text-xl sm:text-2xl font-bold tracking-tight text-slate-950">
+                    <h3 className="mt-6 font-display text-xl font-bold tracking-tight text-slate-950">
                       {service.title}
                     </h3>
 

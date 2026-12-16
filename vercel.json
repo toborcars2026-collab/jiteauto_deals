@@ -79,6 +79,10 @@
   ],
   "rewrites": [
     {
+      "source": "/sitemap.xml",
+      "destination": "/api/render?sitemap=1"
+    },
+    {
       "source": "/api/resolve-image",
       "destination": "/api/resolve-image"
     },

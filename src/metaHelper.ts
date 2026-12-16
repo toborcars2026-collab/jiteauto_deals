@@ -1,4 +1,5 @@
-import type { Vehicle } from './types';
+import type { Vehicle, BusinessSettings, FaqItemContent } from './types';
+import { buildStructuredDataGraph } from '../lib/seo-schema.js';
 
 export interface ImageDimensionsInfo {
   width?: number;
@@ -11,6 +12,8 @@ export interface DynamicSeoOverrides {
   homeMetaDescription?: string;
   defaultOgImageUrl?: string;
   businessName?: string;
+  businessSettings?: Partial<BusinessSettings>;
+  faqs?: FaqItemContent[];
 }
 
 export interface PageMetadata {
@@ -33,6 +36,8 @@ export interface PageMetadata {
   twitterImageAlt: string;
   canonicalUrl: string;
   keywords?: string;
+  pageType?: string;
+  structuredData?: Record<string, unknown>;
   vehicle?: Vehicle | null;
   requestedVehicleSlug?: string | null;
   vehicleLookupStatus?: 'found' | 'not_found' | 'error';
@@ -745,6 +750,14 @@ export function generateVehicleMetadata(
     DEFAULT_SITE_NAME,
   ].filter(Boolean);
 
+  const structuredData = buildStructuredDataGraph({
+    pageType: 'vehicle',
+    url: canonicalUrl,
+    title,
+    description,
+    vehicle,
+  });
+
   return {
     title,
     description,
@@ -765,6 +778,8 @@ export function generateVehicleMetadata(
     twitterImageAlt: imageAlt,
     canonicalUrl,
     keywords: keywordParts.join(', '),
+    pageType: 'vehicle',
+    structuredData,
     vehicle,
   };
 }
@@ -797,16 +812,20 @@ export function generateTabMetadata(
     twitterImageAlt: `${brandSiteName} — Trusted Vehicle Consultant`,
   };
 
+  let result: PageMetadata;
+  let resolvedPageType = cleanTab;
+
   switch (cleanTab) {
     case 'browse':
     case 'inventory':
     case 'catalog':
     case 'cars': {
+      resolvedPageType = 'browse';
       const title = 'Verified Vehicle Catalog & Inventory | Jite Auto Deals';
       const description =
-        'Browse inspected, duty-paid foreign used (Tokunbo) and verified Nigerian used vehicles in Lagos and Abuja. Sourced and vetted by Jite Auto Deals.';
+        'Browse available foreign used (Tokunbo) and Nigerian used vehicles across Jite Auto Deals trusted partner dealerships in Abuja, Lagos, and nationwide.';
       const canonicalUrl = `${cleanBase}/browse`;
-      return {
+      result = {
         title,
         description,
         ...baseBrandImageFields,
@@ -818,18 +837,21 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        pageType: 'browse',
         keywords:
           'buy car Nigeria, foreign used cars Lagos, Tokunbo cars Abuja, verified vehicle catalog, Toyota, Mercedes-Benz, Lexus, Jite Auto Deals',
       };
+      break;
     }
 
     case 'find-car':
     case 'find-my-car': {
+      resolvedPageType = 'find-car';
       const title = 'Find My Car | Custom Vehicle Specification Finder - Jite Auto Deals';
       const description =
-        'Specify your exact vehicle brand, model, target budget, and condition. We source verified vehicles directly across Lagos and Abuja.';
+        'Specify your exact vehicle brand, model, target budget, and condition. We source suitable vehicles through trusted dealerships across Nigeria.';
       const canonicalUrl = `${cleanBase}/find-car`;
-      return {
+      result = {
         title,
         description,
         ...baseBrandImageFields,
@@ -841,18 +863,21 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        pageType: 'find-car',
         keywords:
           'vehicle finder Nigeria, car sourcing request Lagos Abuja, custom vehicle inspection, Jite Auto Deals',
       };
+      break;
     }
 
     case 'source-car':
     case 'source-a-car': {
-      const title = 'Source a Car | External Listing Verification - Jite Auto Deals';
+      resolvedPageType = 'source-car';
+      const title = 'Source a Car | External Listing Guidance & Inspection - Jite Auto Deals';
       const description =
-        'Found a car online or at another dealership? Send us the link or details for complete verification, duty check, and physical pre-purchase inspection.';
+        'Found a car online or at another dealership? Send us the link or details so we can help you verify the seller, arrange physical inspection, and guide your purchase.';
       const canonicalUrl = `${cleanBase}/source-car`;
-      return {
+      result = {
         title,
         description,
         ...baseBrandImageFields,
@@ -864,17 +889,20 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        pageType: 'source-car',
         keywords:
-          'car verification Nigeria, pre-purchase car inspection Lagos, customs duty verification, Tobor Jite, Jite Auto Deals',
+          'car verification Nigeria, pre-purchase car inspection Lagos Abuja, Tobor Jite, Jite Auto Deals',
       };
+      break;
     }
 
     case 'how-it-works': {
+      resolvedPageType = 'how-it-works';
       const title = 'How It Works & Vehicle Finance | Jite Auto Deals';
       const description =
-        'Learn how our personalized vehicle sourcing, pre-purchase inspection, and auto finance partnership programs work in Nigeria.';
+        'Learn how Jite Auto Deals connects buyers with trusted dealerships, arranges physical inspections and test drives, and supports direct seller settlement.';
       const canonicalUrl = `${cleanBase}/how-it-works`;
-      return {
+      result = {
         title,
         description,
         ...baseBrandImageFields,
@@ -886,16 +914,19 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
-        keywords: 'car financing Nigeria, vehicle purchase process, car inspection steps, Jite Auto Deals',
+        pageType: 'how-it-works',
+        keywords: 'car buying process Nigeria, vehicle consultancy steps, car inspection, Jite Auto Deals',
       };
+      break;
     }
 
     case 'about': {
+      resolvedPageType = 'about';
       const title = 'About Tobor Jite | Jite Auto Deals - Vehicle Consultant';
       const description =
-        'Meet Tobor Jite, dedicated vehicle consultant and sourcing specialist in Nigeria helping individuals and corporate clients buy quality cars with total confidence.';
+        'Meet Tobor Jite, Founder of Jite Auto Deals—a vehicle consultancy company helping buyers across Nigeria find trusted vehicle sources and buy with confidence.';
       const canonicalUrl = `${cleanBase}/about`;
-      return {
+      result = {
         title,
         description,
         ...baseBrandImageFields,
@@ -907,17 +938,20 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        pageType: 'about',
         keywords:
-          'Tobor Jite, vehicle consultant Nigeria, automotive sourcing consultant Lagos Abuja, Jite Auto Deals founder',
+          'Tobor Jite, vehicle consultant Nigeria, vehicle consultancy Lagos Abuja, Jite Auto Deals founder',
       };
+      break;
     }
 
     case 'admin': {
+      resolvedPageType = 'admin';
       const title = 'Admin Portal | Jite Auto Deals';
       const description =
         'Secure administration management portal for Jite Auto Deals inventory, leads, and inquiries.';
       const canonicalUrl = `${cleanBase}/admin`;
-      return {
+      result = {
         title,
         description,
         ...baseBrandImageFields,
@@ -929,18 +963,22 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        pageType: 'admin',
       };
+      break;
     }
 
     case 'home':
     default: {
+      resolvedPageType = 'home';
       const title =
-        (seoOverrides?.siteTitle || '').trim() || `${brandSiteName} | Trusted Vehicle Consultant`;
+        (seoOverrides?.siteTitle || '').trim() ||
+        `${brandSiteName} | Your Trusted Vehicle Consultant in Nigeria`;
       const description =
         (seoOverrides?.homeMetaDescription || '').trim() ||
-        'Buying a car in Nigeria shouldn’t feel like a gamble. Avoid untrusted sellers, hidden faults and costly mistakes. Jite Auto Deals helps you find, source and choose the right vehicle with greater confidence.';
+        'Jite Auto Deals is a trusted vehicle consultancy company in Nigeria. Connect with trusted vehicle sources, request custom car sourcing, and book physical inspections with confidence.';
       const canonicalUrl = `${cleanBase}/`;
-      return {
+      result = {
         title,
         description,
         ...baseBrandImageFields,
@@ -952,11 +990,24 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        pageType: 'home',
         keywords:
-          'Jite Auto Deals, vehicle consultant Nigeria, car dealer Lagos, car dealer Abuja, buy foreign used cars Nigeria, buy Tokunbo cars, Toyota, Mercedes-Benz, Lexus, Honda, vehicle inspection Nigeria',
+          'Jite Auto Deals, vehicle consultant Nigeria, vehicle consultancy company, buy cars Nigeria, Tokunbo cars Abuja, car dealer Lagos, custom vehicle sourcing, pre-purchase car inspection Nigeria',
       };
+      break;
     }
   }
+
+  result.structuredData = buildStructuredDataGraph({
+    pageType: resolvedPageType,
+    url: result.canonicalUrl,
+    title: result.title,
+    description: result.description,
+    settings: seoOverrides?.businessSettings,
+    faqs: resolvedPageType === 'home' ? seoOverrides?.faqs : undefined,
+  });
+
+  return result;
 }
 
 /**
@@ -988,16 +1039,31 @@ export function resolveRouteMetadata(
 
   const searchParams = parsedUrl.searchParams;
   const tabQuery = searchParams.get('tab');
-  if (tabQuery) {
-    return generateTabMetadata(tabQuery, DEFAULT_BASE_URL, parsedUrl.toString(), seoOverrides);
-  }
+  const resolvedTab =
+    tabQuery ||
+    parsedUrl.pathname.replace(/^\/+/, '').replace(/\/+$/, '').toLowerCase() ||
+    'home';
 
-  const cleanPath = parsedUrl.pathname.replace(/^\/+/, '').replace(/\/+$/, '').toLowerCase();
-  if (cleanPath) {
-    return generateTabMetadata(cleanPath, DEFAULT_BASE_URL, parsedUrl.toString(), seoOverrides);
-  }
+  const meta = generateTabMetadata(resolvedTab, DEFAULT_BASE_URL, parsedUrl.toString(), seoOverrides);
+  const canonicalPageType =
+    resolvedTab === 'inventory' || resolvedTab === 'catalog' || resolvedTab === 'cars'
+      ? 'browse'
+      : resolvedTab === 'find-my-car'
+        ? 'find-car'
+        : resolvedTab === 'source-a-car'
+          ? 'source-car'
+          : resolvedTab;
 
-  return generateTabMetadata('home', DEFAULT_BASE_URL, parsedUrl.toString(), seoOverrides);
+  meta.pageType = canonicalPageType;
+  meta.structuredData = buildStructuredDataGraph({
+    pageType: canonicalPageType,
+    url: meta.canonicalUrl,
+    title: meta.title,
+    description: meta.description,
+    settings: seoOverrides?.businessSettings,
+    faqs: canonicalPageType === 'home' ? seoOverrides?.faqs : undefined,
+  });
+  return meta;
 }
 
 // ============================================================================
@@ -1462,9 +1528,27 @@ async function fetchPublicSeoSettingsFromRest(): Promise<DynamicSeoOverrides> {
       fetchDoc('settings/business'),
       fetchDoc('settings/website_content'),
     ]);
-    const bizName = bizDoc?.fields?.businessName?.stringValue;
-    if (typeof bizName === 'string' && bizName.trim()) {
-      overrides.businessName = bizName.trim();
+    const bizFields = bizDoc?.fields;
+    if (bizFields) {
+      const getBizStr = (k: string) =>
+        typeof bizFields[k]?.stringValue === 'string' && bizFields[k].stringValue.trim()
+          ? bizFields[k].stringValue.trim()
+          : undefined;
+      const bizName = getBizStr('businessName');
+      if (bizName) overrides.businessName = bizName;
+      overrides.businessSettings = {
+        businessName: bizName,
+        brandTagline: getBizStr('brandTagline'),
+        consultantName: getBizStr('consultantName'),
+        phoneDisplay: getBizStr('phoneDisplay'),
+        phoneCallUrl: getBizStr('phoneCallUrl'),
+        email: getBizStr('email'),
+        address: getBizStr('address'),
+        instagramUrl: getBizStr('instagramUrl'),
+        tikTokUrl: getBizStr('tikTokUrl'),
+        facebookUrl: getBizStr('facebookUrl'),
+        googleBusinessProfileUrl: getBizStr('googleBusinessProfileUrl'),
+      };
     }
     const seoMap = contentDoc?.fields?.seo?.mapValue?.fields;
     if (seoMap) {
@@ -1483,6 +1567,21 @@ async function fetchPublicSeoSettingsFromRest(): Promise<DynamicSeoOverrides> {
       ) {
         overrides.defaultOgImageUrl = seoMap.defaultOgImageUrl.stringValue.trim();
       }
+    }
+    const faqValues = contentDoc?.fields?.faqs?.arrayValue?.values;
+    if (Array.isArray(faqValues)) {
+      overrides.faqs = faqValues
+        .map((item: any, i: number) => {
+          const mf = item?.mapValue?.fields;
+          if (!mf) return null;
+          return {
+            id: mf.id?.stringValue || `faq-${i}`,
+            question: mf.question?.stringValue || '',
+            answer: mf.answer?.stringValue || '',
+            isPublished: typeof mf.isPublished?.booleanValue === 'boolean' ? mf.isPublished.booleanValue : true,
+          };
+        })
+        .filter((f: any): f is FaqItemContent => Boolean(f && f.question && f.answer));
     }
   } catch {
     // Non-blocking fallback
@@ -1609,6 +1708,19 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
     hydrationScriptTag = `\n    <script id="__JITE_INITIAL_ROUTE__" type="application/json">${payload}</script>`;
   }
 
+  const structuredPayload =
+    meta.structuredData ||
+    buildStructuredDataGraph({
+      pageType: meta.pageType || 'home',
+      url: meta.canonicalUrl || meta.url,
+      title: meta.title,
+      description: meta.description,
+      vehicle: meta.vehicle || null,
+    });
+  const jsonLdScriptTag = `\n    <script id="__JITE_STRUCTURED_DATA__" type="application/ld+json">${JSON.stringify(
+    structuredPayload
+  ).replace(/</g, '\\u003c')}</script>`;
+
   const newMetaBlock = `
     <!-- Primary SEO Meta Tags -->
     <title>${safeTitle}</title>
@@ -1633,9 +1745,9 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
     <meta name="twitter:title" content="${safeTwitterTitle}" />
     <meta name="twitter:description" content="${safeTwitterDesc}" />
     <meta name="twitter:image" content="${safeTwitterImage}" />
-    <meta name="twitter:image:alt" content="${safeTwitterImageAlt}" />${hydrationScriptTag}`;
+    <meta name="twitter:image:alt" content="${safeTwitterImageAlt}" />${jsonLdScriptTag}${hydrationScriptTag}`;
 
-  // Remove existing title, canonical, conflicting og/twitter tags, and prior hydration script in the HTML
+  // Remove existing title, canonical, conflicting og/twitter tags, and prior hydration/JSON-LD scripts in the HTML
   const cleaned = html
     .replace(/<title>[\s\S]*?<\/title>/gi, '')
     .replace(/<meta\s+name=["']title["'][\s\S]*?>/gi, '')
@@ -1644,6 +1756,7 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
     .replace(/<meta\s+property=["']og:[^"']+["'][\s\S]*?>/gi, '')
     .replace(/<meta\s+name=["']twitter:[^"']+["'][\s\S]*?>/gi, '')
     .replace(/<link\s+rel=["']canonical["'][\s\S]*?>/gi, '')
+    .replace(/<script\s+id=["']__JITE_STRUCTURED_DATA__["'][\s\S]*?<\/script>/gi, '')
     .replace(/<script\s+id=["']__JITE_INITIAL_ROUTE__["'][\s\S]*?<\/script>/gi, '');
 
   if (cleaned.includes('<head>')) {
@@ -1753,4 +1866,25 @@ export function updateClientMeta(meta: PageMetadata): void {
     document.head.appendChild(canonicalEl);
   }
   canonicalEl.setAttribute('href', meta.canonicalUrl || meta.url);
+
+  // Dynamic Schema.org JSON-LD update
+  if (meta.structuredData || meta.pageType || meta.vehicle) {
+    const ldData =
+      meta.structuredData ||
+      buildStructuredDataGraph({
+        pageType: meta.pageType || 'home',
+        url: meta.canonicalUrl || meta.url,
+        title: meta.title,
+        description: meta.description,
+        vehicle: meta.vehicle || null,
+      });
+    let ldEl = document.getElementById('__JITE_STRUCTURED_DATA__') as HTMLScriptElement | null;
+    if (!ldEl) {
+      ldEl = document.createElement('script');
+      ldEl.id = '__JITE_STRUCTURED_DATA__';
+      ldEl.type = 'application/ld+json';
+      document.head.appendChild(ldEl);
+    }
+    ldEl.textContent = JSON.stringify(ldData);
+  }
 }

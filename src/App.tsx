@@ -6,10 +6,14 @@ import ProblemSolution from './components/ProblemSolution';
 import ThreePaths from './components/ThreePaths';
 import FeaturedVehicles from './components/FeaturedVehicles';
 import WhyChooseUs from './components/WhyChooseUs';
+import GoogleReviewsSection from './components/GoogleReviewsSection';
 import HowItWorks from './components/HowItWorks';
+import RealProofSection from './components/RealProofSection';
 import AboutFounder from './components/AboutFounder';
+import FaqSection from './components/FaqSection';
+import FinalConversionSection from './components/FinalConversionSection';
 import Footer from './components/Footer';
-import { Vehicle, NavigationTab, BusinessSettings } from './types';
+import { Vehicle, NavigationTab, BusinessSettings, WebsiteContent } from './types';
 import {
   getVehicles,
   fetchVehicles,
@@ -18,6 +22,8 @@ import {
   getBusinessSettings,
   fetchBusinessSettings,
   subscribeToBusinessSettings,
+  getWebsiteContent,
+  subscribeToWebsiteContent,
   fetchPublicBootstrapFast,
   isConstrainedNetworkClient,
   getWhatsAppLink,
@@ -86,10 +92,80 @@ if (initialMatchedVehicle?.images?.[0]) {
   }
 }
 
+function getTabPath(tab: NavigationTab): string {
+  switch (tab) {
+    case 'browse':
+      return '/browse';
+    case 'find-car':
+      return '/find-car';
+    case 'source-car':
+      return '/source-car';
+    case 'how-it-works':
+      return '/how-it-works';
+    case 'about':
+      return '/about';
+    case 'admin':
+      return '/admin';
+    case 'home':
+    default:
+      return '/';
+  }
+}
+
+function resolveTabFromLocation(): NavigationTab {
+  if (typeof window === 'undefined') return 'home';
+  const searchParams = new URLSearchParams(window.location.search);
+  const tabParam = (searchParams.get('tab') || '').toLowerCase().trim();
+  const pathnameClean = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  const hashClean = window.location.hash.toLowerCase();
+
+  if (pathnameClean === '/admin' || hashClean === '#admin' || hashClean === '#/admin') {
+    return 'admin';
+  }
+
+  const pathTabMap: Record<string, NavigationTab> = {
+    '/browse': 'browse',
+    '/inventory': 'browse',
+    '/catalog': 'browse',
+    '/cars': 'browse',
+    '/find-car': 'find-car',
+    '/find-my-car': 'find-car',
+    '/source-car': 'source-car',
+    '/source-a-car': 'source-car',
+    '/how-it-works': 'how-it-works',
+    '/about': 'about',
+    '/admin': 'admin',
+  };
+
+  if (pathTabMap[pathnameClean]) {
+    return pathTabMap[pathnameClean];
+  }
+
+  const validTabs: NavigationTab[] = ['home', 'browse', 'find-car', 'source-car', 'how-it-works', 'about', 'admin'];
+  if (tabParam && validTabs.includes(tabParam as NavigationTab)) {
+    return tabParam as NavigationTab;
+  }
+
+  return 'home';
+}
+
 export default function App() {
-  const [currentTab, setCurrentTab] = useState<NavigationTab>('home');
+  const [currentTab, setCurrentTab] = useState<NavigationTab>(() => resolveTabFromLocation());
   const [vehicles, setVehicles] = useState<Vehicle[]>(() => initialVehiclesList);
   const [businessSettings, setBusinessSettings] = useState<BusinessSettings>(() => getBusinessSettings());
+  const [websiteContent, setWebsiteContent] = useState<WebsiteContent>(() => getWebsiteContent());
+
+  const buildSeoOverrides = (
+    settingsOverride: BusinessSettings = businessSettings,
+    contentOverride: WebsiteContent = websiteContent
+  ) => ({
+    businessName: settingsOverride.businessName,
+    siteTitle: contentOverride.seo?.siteTitle,
+    homeMetaDescription: contentOverride.seo?.homeMetaDescription,
+    defaultOgImageUrl: contentOverride.seo?.defaultOgImageUrl,
+    businessSettings: settingsOverride,
+    faqs: contentOverride.faqs,
+  });
 
   // Modal states - instantly initialized from URL if a vehicle link was tapped
   const [selectedVehicle, setSelectedVehicle] = useState<Vehicle | null>(() => {
@@ -122,7 +198,7 @@ export default function App() {
     return null;
   });
 
-  // Tab navigation handler with clean history stack
+  // Tab navigation handler with clean URL stack
   const handleTabChange = (newTab: NavigationTab, replace: boolean = false) => {
     // If already on the same tab and no modal is open, smooth scroll to top
     if (currentTab === newTab && !isDetailsOpen && !isConsultantOpen && !isInspectionOpen) {
@@ -134,7 +210,7 @@ export default function App() {
       tab: newTab,
       modal: null,
     };
-    const newUrl = newTab === 'home' ? '/' : `/?tab=${newTab}`;
+    const newUrl = getTabPath(newTab);
 
     try {
       if (replace) {
@@ -158,9 +234,9 @@ export default function App() {
       sessionStorage.removeItem('jite_browse_scroll_y');
     } catch {}
 
-    // Dynamic metadata update
+    // Dynamic metadata & Schema.org JSON-LD update
     const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
-    const meta = generateTabMetadata(newTab, origin);
+    const meta = generateTabMetadata(newTab, origin, newUrl, buildSeoOverrides());
     updateClientMeta(meta);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -207,10 +283,10 @@ export default function App() {
     setIsVehicleLoading(false);
     setVehicleFetchError(false);
     const targetTab = currentTab || 'home';
-    const targetUrl = targetTab === 'home' ? '/' : `/?tab=${targetTab}`;
+    const targetUrl = getTabPath(targetTab);
 
     const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
-    const meta = generateTabMetadata(targetTab, origin);
+    const meta = generateTabMetadata(targetTab, origin, targetUrl, buildSeoOverrides());
     updateClientMeta(meta);
 
     try {
@@ -261,7 +337,7 @@ export default function App() {
     setIsInspectionOpen(false);
     setInspectionVehicle(null);
     const targetTab = currentTab || 'home';
-    const targetUrl = targetTab === 'home' ? '/' : `/?tab=${targetTab}`;
+    const targetUrl = getTabPath(targetTab);
 
     try {
       const histState = window.history.state as AppHistoryState | null;
@@ -282,25 +358,10 @@ export default function App() {
     } catch {}
   };
 
-  // Backwards compatibility for any legacy callers
-  const handleOpenQualifier = handleOpenInspection;
-  const handleCloseQualifier = handleCloseInspection;
-
   // 1. Initial Page Load and Data Prioritization
   useEffect(() => {
     const route = getInitialVehicleRoute();
-    const searchParams = new URLSearchParams(window.location.search);
-    const tabParam = searchParams.get('tab') as NavigationTab | null;
-    const pathnameClean = window.location.pathname.replace(/\/+$/, '').toLowerCase();
-    const hashClean = window.location.hash.toLowerCase();
-
-    const validTabs: NavigationTab[] = ['home', 'browse', 'find-car', 'source-car', 'how-it-works', 'about', 'admin'];
-    let initialTab: NavigationTab = 'home';
-    if (pathnameClean === '/admin' || hashClean === '#admin' || hashClean === '#/admin') {
-      initialTab = 'admin';
-    } else if (tabParam && validTabs.includes(tabParam)) {
-      initialTab = tabParam;
-    }
+    const initialTab = resolveTabFromLocation();
     setCurrentTab(initialTab);
 
     // Direct entry navigation state management
@@ -320,8 +381,10 @@ export default function App() {
           tab: initialTab,
           modal: null,
         };
-        const initialNavUrl = initialTab === 'home' ? '/' : `/?tab=${initialTab}`;
+        const initialNavUrl = getTabPath(initialTab);
         window.history.replaceState(initialNavState, '', initialNavUrl);
+        const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
+        updateClientMeta(generateTabMetadata(initialTab, origin, initialNavUrl, buildSeoOverrides()));
       }
     } catch {}
 
@@ -385,6 +448,7 @@ export default function App() {
     let isDisposed = false;
     let unsubscribeVehicles: (() => void) | null = null;
     let unsubscribeSettings: (() => void) | null = null;
+    let unsubscribeContent: (() => void) | null = null;
     let idleCallbackId: number | null = null;
     let syncTimeoutId: number | null = null;
 
@@ -441,6 +505,14 @@ export default function App() {
           }
         });
       }
+
+      if (!unsubscribeContent) {
+        unsubscribeContent = subscribeToWebsiteContent((updatedContent) => {
+          if (!isDisposed && updatedContent) {
+            setWebsiteContent(updatedContent);
+          }
+        });
+      }
     };
 
     const scheduleIdleRealtimeAndPrefetch = (runRealtime: boolean) => {
@@ -485,6 +557,9 @@ export default function App() {
           if (boot?.settings) {
             setBusinessSettings(boot.settings);
           }
+          if (boot?.websiteContent) {
+            setWebsiteContent(boot.websiteContent);
+          }
 
           if (!hasVehicles) {
             // Immediate fallback to Firestore if /api/bootstrap was empty/unavailable
@@ -509,6 +584,7 @@ export default function App() {
       if (syncTimeoutId !== null) window.clearTimeout(syncTimeoutId);
       unsubscribeVehicles?.();
       unsubscribeSettings?.();
+      unsubscribeContent?.();
     };
   }, []);
 
@@ -569,6 +645,14 @@ export default function App() {
     return () => window.removeEventListener('popstate', handlePopState);
   }, [vehicles]);
 
+  // Sync dynamic client meta & Schema.org JSON-LD when settings or CMS content finish hydrating
+  useEffect(() => {
+    if (isDetailsOpen || isVehicleLoading) return;
+    const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
+    const path = getTabPath(currentTab);
+    updateClientMeta(generateTabMetadata(currentTab, origin, path, buildSeoOverrides()));
+  }, [currentTab, businessSettings, websiteContent, isDetailsOpen, isVehicleLoading]);
+
   return (
     <div className="min-h-screen bg-slate-950 flex flex-col font-sans text-slate-900 selection:bg-amber-400 selection:text-slate-950">
       {/* Top Header Navigation */}
@@ -581,49 +665,88 @@ export default function App() {
 
       {/* Main Content Router */}
       <main className="flex-grow">
-        {/* TAB: HOME */}
+        {/* TAB: HOME (11 Structured Consultancy & Credibility Sections) */}
         {currentTab === 'home' && (
           <div>
+            {/* 1. Hero */}
             <Hero
               vehicles={vehicles}
+              websiteContent={websiteContent}
               onBrowseCars={() => handleTabChange('browse')}
               onTalkToConsultant={() => handleOpenConsultant(null)}
               onFindMyCar={() => handleTabChange('find-car')}
               onViewVehicleDetails={handleViewDetails}
             />
 
+            {/* 2. Buyer Problems & Consultancy Positioning */}
             <ProblemSolution
+              websiteContent={websiteContent}
               onTalkToConsultant={() => handleOpenConsultant(null)}
               onFindMyCar={() => handleTabChange('find-car')}
             />
 
+            {/* 3. Introduction to Jite Auto Deals & Vehicle Consultancy Services */}
             <ThreePaths
+              websiteContent={websiteContent}
               onBrowseCars={() => handleTabChange('browse')}
               onFindMyCar={() => handleTabChange('find-car')}
               onSourceCar={() => handleTabChange('source-car')}
             />
 
-            <FeaturedVehicles
-              vehicles={vehicles}
-              onViewDetails={handleViewDetails}
-              onBrowseAll={() => handleTabChange('browse')}
-              onBookInspection={handleOpenInspection}
-            />
-
+            {/* 4. Why Customers Should Use Jite Auto Deals */}
             <WhyChooseUs
-              onLearnMore={() => handleTabChange('about')}
-              onOpenConsultant={() => handleOpenConsultant(null)}
-            />
-
-            <HowItWorks
+              websiteContent={websiteContent}
               onLearnMore={() => handleTabChange('how-it-works')}
               onOpenConsultant={() => handleOpenConsultant(null)}
             />
 
+            {/* 5. Featured & Available Vehicles (Partner Network) */}
+            <FeaturedVehicles
+              vehicles={vehicles}
+              websiteContent={websiteContent}
+              onViewDetails={handleViewDetails}
+              onBrowseAll={() => handleTabChange('browse')}
+              onBookInspection={handleOpenInspection}
+              onFindMyCar={() => handleTabChange('find-car')}
+            />
+
+            {/* 6. Dedicated Google Business Profile & Customer Reviews */}
+            <GoogleReviewsSection businessSettings={businessSettings} />
+
+            {/* 7. How the Vehicle Purchasing Process Works */}
+            <HowItWorks
+              websiteContent={websiteContent}
+              onLearnMore={() => handleTabChange('how-it-works')}
+              onOpenConsultant={() => handleOpenConsultant(null)}
+            />
+
+            {/* 8. Vehicle Sourcing & Inspection Information */}
+            <RealProofSection
+              onFindMyCar={() => handleTabChange('find-car')}
+              onSourceCar={() => handleTabChange('source-car')}
+            />
+
+            {/* 9. Founder / Company Story & Brand Introduction */}
             <AboutFounder
+              websiteContent={websiteContent}
               onReadFullStory={() => handleTabChange('about')}
               onTalkToConsultant={() => handleOpenConsultant(null)}
               businessSettings={businessSettings}
+            />
+
+            {/* 10. Frequently Asked Questions */}
+            <FaqSection
+              websiteContent={websiteContent}
+              onFindMyCar={() => handleTabChange('find-car')}
+              onTalkToConsultant={() => handleOpenConsultant(null)}
+            />
+
+            {/* 11. Final Call to Action */}
+            <FinalConversionSection
+              websiteContent={websiteContent}
+              onBrowseCars={() => handleTabChange('browse')}
+              onFindMyCar={() => handleTabChange('find-car')}
+              onTalkToConsultant={() => handleOpenConsultant(null)}
             />
           </div>
         )}
@@ -706,6 +829,7 @@ export default function App() {
         onNavigate={handleTabChange}
         onOpenConsultation={() => handleOpenConsultant(null)}
         businessSettings={businessSettings}
+        websiteContent={websiteContent}
       />
 
       {/* Vehicle Details Modal - Lazy-loaded unless needed or viewing vehicle route */}

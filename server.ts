@@ -345,6 +345,11 @@ app.get("/api/render", async (req, res) => {
   return renderPageHandler(req, res);
 });
 
+app.get("/sitemap.xml", async (req, res) => {
+  req.query = { ...req.query, sitemap: "1" };
+  return renderPageHandler(req, res);
+});
+
 async function startServer() {
   let vite: any = null;
   if (process.env.NODE_ENV !== "production") {

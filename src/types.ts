@@ -138,6 +138,9 @@ export interface BusinessSettings {
   instagramUrl: string;
   tikTokUrl: string;
   facebookUrl: string;
+  googleBusinessProfileUrl?: string;
+  googleWriteReviewUrl?: string;
+  googlePlaceId?: string;
   homepageCtaText: string;
   footerText: string;
   updatedAt?: string;

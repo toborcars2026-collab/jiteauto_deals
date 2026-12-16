@@ -33,6 +33,7 @@ const PUBLIC_CACHE_TTL_MS = 15_000;
 const publicMemoryCache = {
   vehicles: { data: null, expiresAt: 0 },
   businessSettings: { data: null, expiresAt: 0 },
+  websiteContent: { data: null, expiresAt: 0 },
 };
 
 function invalidatePublicCache(scope = 'all') {
@@ -41,6 +42,9 @@ function invalidatePublicCache(scope = 'all') {
   }
   if (scope === 'all' || scope === 'business-settings') {
     publicMemoryCache.businessSettings = { data: null, expiresAt: 0 };
+  }
+  if (scope === 'all' || scope === 'website-content') {
+    publicMemoryCache.websiteContent = { data: null, expiresAt: 0 };
   }
 }
 
@@ -108,6 +112,39 @@ async function getPublicBusinessSettingsFast(supabaseActive) {
   }
 
   return readStore('business-settings') || null;
+}
+
+async function getPublicWebsiteContentFast(supabaseActive) {
+  const now = Date.now();
+  if (publicMemoryCache.websiteContent.data && now < publicMemoryCache.websiteContent.expiresAt) {
+    return publicMemoryCache.websiteContent.data;
+  }
+
+  if (supabaseActive) {
+    try {
+      const rows = await supabaseRest('website_settings?key=eq.website_content&select=data,updated_at', {
+        useServiceRole: hasSupabaseServiceRole(),
+      });
+      const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+      if (row && row.data && Object.keys(row.data).length > 0) {
+        publicMemoryCache.websiteContent = { data: row.data, expiresAt: now + PUBLIC_CACHE_TTL_MS };
+        writeStore('website-content', row.data);
+        return row.data;
+      }
+    } catch {}
+  } else {
+    try {
+      const fsDoc = await firestoreGetDocument('settings/website_content');
+      if (fsDoc) {
+        delete fsDoc._docId;
+        publicMemoryCache.websiteContent = { data: fsDoc, expiresAt: now + PUBLIC_CACHE_TTL_MS };
+        writeStore('website-content', fsDoc);
+        return fsDoc;
+      }
+    } catch {}
+  }
+
+  return readStore('website-content') || null;
 }
 
 const RESOURCE_FILES = {
@@ -398,9 +435,10 @@ export default async function handler(req, res) {
     if (resource === 'bootstrap' && req.method === 'GET') {
       setHeaders(req, res, false);
       res.setHeader('Cache-Control', 'public, max-age=10, s-maxage=15, stale-while-revalidate=60');
-      const [vehiclesRes, settingsRes] = await Promise.allSettled([
+      const [vehiclesRes, settingsRes, contentRes] = await Promise.allSettled([
         getPublicVehiclesFast(supabaseActive),
         getPublicBusinessSettingsFast(supabaseActive),
+        getPublicWebsiteContentFast(supabaseActive),
       ]);
       const vehicles = vehiclesRes.status === 'fulfilled' && Array.isArray(vehiclesRes.value)
         ? vehiclesRes.value
@@ -408,8 +446,11 @@ export default async function handler(req, res) {
       const settings = settingsRes.status === 'fulfilled'
         ? settingsRes.value
         : readStore('business-settings');
+      const websiteContent = contentRes.status === 'fulfilled'
+        ? contentRes.value
+        : readStore('website-content');
       res.statusCode = 200;
-      res.end(JSON.stringify({ vehicles, settings }));
+      res.end(JSON.stringify({ vehicles, settings, websiteContent }));
       return;
     }
 
@@ -1055,6 +1096,7 @@ export default async function handler(req, res) {
           await firestorePatchDocument('settings/website_content', content, adminCheck.firebaseIdToken);
         }
         writeStore('website-content', content);
+        invalidatePublicCache('website-content');
         res.statusCode = 200;
         res.end(JSON.stringify({ success: true, content }));
         return;

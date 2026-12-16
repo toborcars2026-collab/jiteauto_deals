@@ -1,29 +1,41 @@
 import React from 'react';
-import { Phone, MessageSquare, Shield, Lock, MapPin } from 'lucide-react';
-import { NavigationTab, BusinessSettings } from '../types';
+import { Phone, MessageSquare, Shield, Lock, MapPin, Mail, ExternalLink } from 'lucide-react';
+import { NavigationTab, BusinessSettings, WebsiteContent } from '../types';
 import {
   getBusinessPhoneDisplay,
   getBusinessPhoneCallUrl,
   getWhatsAppLink,
   getGeneralConsultationMessage,
+  getGoogleBusinessProfileUrl,
 } from '../utils';
 
 interface FooterProps {
   onNavigate: (tab: NavigationTab) => void;
   onOpenConsultation: () => void;
   businessSettings?: BusinessSettings;
+  websiteContent?: WebsiteContent;
 }
 
-export default function Footer({ onNavigate, onOpenConsultation, businessSettings }: FooterProps) {
+export default function Footer({
+  onNavigate,
+  onOpenConsultation,
+  businessSettings,
+  websiteContent,
+}: FooterProps) {
   const phoneDisplay = getBusinessPhoneDisplay(businessSettings);
   const phoneCallUrl = getBusinessPhoneCallUrl(businessSettings);
   const whatsappUrl = getWhatsAppLink(getGeneralConsultationMessage(), businessSettings?.whatsAppNumber);
+  const googleProfileUrl = getGoogleBusinessProfileUrl(businessSettings);
+  const businessEmail = businessSettings?.email?.trim() || 'hello@jiteautodeals.com.ng';
+  const brandSummary =
+    websiteContent?.headerFooter?.footerBrandSummary ||
+    'Jite Auto Deals is a vehicle consultancy company in Nigeria connecting buyers with trusted dealerships and guiding inspections, sourcing, and confident vehicle purchases.';
 
   return (
     <footer id="site_footer" className="cv-auto bg-slate-950 text-white border-t border-slate-800">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-12 lg:py-16">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-10">
-          {/* Brand & Purpose */}
+          {/* Brand & Consultancy Identity */}
           <div className="lg:col-span-4 space-y-4">
             <div className="flex flex-col">
               <span className="font-display font-black text-2xl tracking-tight text-white">
@@ -39,90 +51,117 @@ export default function Footer({ onNavigate, onOpenConsultation, businessSetting
             </div>
 
             <p className="text-slate-400 text-xs sm:text-sm font-light leading-relaxed max-w-sm">
-              We help serious vehicle buyers in Nigeria find, source, and navigate vehicle purchases with clarity and confidence.
+              {brandSummary}
             </p>
 
-            <div className="pt-2 text-xs text-amber-400 font-mono">
-              Driving Value · Delivering Excellence
+            <div className="pt-1">
+              <a
+                href={googleProfileUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                id="footer_google_reviews_link"
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400 hover:text-amber-300 transition-colors"
+              >
+                <span>Verified Google Business Profile & Reviews</span>
+                <ExternalLink size={12} />
+              </a>
             </div>
           </div>
 
           {/* Navigation Links */}
           <div className="lg:col-span-3 space-y-3">
-            <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300">
+            <h2 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300">
               Explore & Sourcing
-            </h4>
+            </h2>
             <ul className="space-y-2 text-xs sm:text-sm text-slate-400">
               <li>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('home')}
+                <a
+                  href="/"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigate('home');
+                  }}
                   className="hover:text-amber-400 transition-colors cursor-pointer"
                 >
                   Home
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('browse')}
+                <a
+                  href="/browse"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigate('browse');
+                  }}
                   className="hover:text-amber-400 transition-colors cursor-pointer"
                 >
                   Browse Available Vehicles
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('find-car')}
+                <a
+                  href="/find-car"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigate('find-car');
+                  }}
                   className="hover:text-amber-400 transition-colors cursor-pointer"
                 >
-                  Find My Car (Spec Finder)
-                </button>
+                  Find Me a Vehicle (Spec Finder)
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('source-car')}
+                <a
+                  href="/source-car"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigate('source-car');
+                  }}
                   className="hover:text-amber-400 transition-colors cursor-pointer"
                 >
                   Source a Car (Found Elsewhere)
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('how-it-works')}
+                <a
+                  href="/how-it-works"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigate('how-it-works');
+                  }}
                   className="hover:text-amber-400 transition-colors cursor-pointer"
                 >
                   How It Works & Finance
-                </button>
+                </a>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('about')}
+                <a
+                  href="/about"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigate('about');
+                  }}
                   className="hover:text-amber-400 transition-colors cursor-pointer"
                 >
                   About Tobor Jite
-                </button>
+                </a>
               </li>
             </ul>
           </div>
 
           {/* Contact & Consultation */}
           <div className="lg:col-span-5 space-y-4">
-            <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300">
-              Direct Contact & Advisory
-            </h4>
+            <h2 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300">
+              Official Contact & Advisory
+            </h2>
 
-            <div className="space-y-3 text-xs text-slate-300">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs text-slate-300">
               <div className="flex items-center gap-3">
                 <div className="w-7 h-7 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-amber-400 shrink-0">
                   <Phone size={13} />
                 </div>
                 <div>
-                  <span className="text-[10px] text-slate-400 block uppercase font-mono">Direct Phone Line</span>
+                  <span className="text-[10px] text-slate-400 block uppercase font-mono">Telephone</span>
                   <a
                     href={phoneCallUrl}
                     id="footer_call_link"
@@ -139,7 +178,7 @@ export default function Footer({ onNavigate, onOpenConsultation, businessSetting
                   <MessageSquare size={13} />
                 </div>
                 <div>
-                  <span className="text-[10px] text-slate-400 block uppercase font-mono">WhatsApp Consultation</span>
+                  <span className="text-[10px] text-slate-400 block uppercase font-mono">WhatsApp</span>
                   <a
                     href={whatsappUrl}
                     target="_blank"
@@ -155,14 +194,29 @@ export default function Footer({ onNavigate, onOpenConsultation, businessSetting
 
               <div className="flex items-center gap-3">
                 <div className="w-7 h-7 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-amber-400 shrink-0">
+                  <Mail size={13} />
+                </div>
+                <div className="min-w-0">
+                  <span className="text-[10px] text-slate-400 block uppercase font-mono">Email</span>
+                  <a
+                    href={`mailto:${businessEmail}`}
+                    className="text-slate-200 hover:text-amber-400 transition-colors truncate block"
+                  >
+                    {businessEmail}
+                  </a>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                <div className="w-7 h-7 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-amber-400 shrink-0">
                   <MapPin size={13} />
                 </div>
                 <div>
-                  <span className="text-[10px] text-slate-400 block uppercase font-mono">Operations Hub</span>
+                  <span className="text-[10px] text-slate-400 block uppercase font-mono">Coverage</span>
                   <span className="text-slate-200 font-medium">
                     {!businessSettings?.address ||
                     businessSettings.address.trim() === 'Lagos, Nigeria (Serving Clients Nationwide)'
-                      ? 'Abuja, Nigeria (Serving Clients Nationwide)'
+                      ? 'Abuja, Nigeria (Nationwide)'
                       : businessSettings.address}
                   </span>
                 </div>
@@ -170,17 +224,15 @@ export default function Footer({ onNavigate, onOpenConsultation, businessSetting
             </div>
 
             <div className="pt-2">
-              <a
-                href={whatsappUrl}
-                target="_blank"
-                rel="noopener noreferrer"
+              <button
+                type="button"
                 id="footer_btn_consult"
-                aria-label="Chat with a Jite Auto Deals consultant on WhatsApp"
+                onClick={onOpenConsultation}
                 className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 rounded-xl text-xs font-bold shadow-sm transition-all cursor-pointer select-none"
               >
                 <MessageSquare size={14} />
-                <span>Talk to a Consultant</span>
-              </a>
+                <span>Request a Consultation</span>
+              </button>
             </div>
           </div>
         </div>
@@ -189,7 +241,7 @@ export default function Footer({ onNavigate, onOpenConsultation, businessSetting
         <div className="mt-12 pt-6 border-t border-slate-900 flex items-start sm:items-center gap-3 text-[11px] text-slate-400 font-light">
           <Shield size={16} className="text-amber-400 shrink-0 mt-0.5 sm:mt-0" />
           <p>
-            <strong className="text-slate-200 font-medium">Safe Purchase Reassurance:</strong> Jite Auto Deals does not process vehicle payments online. All vehicle acquisitions are concluded safely after physical viewing, diagnostic inspection, and confirmation by the buyer.
+            <strong className="text-slate-200 font-medium">Direct Seller Settlement:</strong> Jite Auto Deals does not process vehicle payments online. Buyers inspect, test-drive, and satisfy themselves before completing payment directly with the appropriate seller.
           </p>
         </div>
 
@@ -200,13 +252,16 @@ export default function Footer({ onNavigate, onOpenConsultation, businessSetting
           </p>
 
           <div className="flex items-center gap-4">
-            <button
-              type="button"
-              onClick={() => onNavigate('about')}
+            <a
+              href="/about"
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate('about');
+              }}
               className="hover:text-amber-400 transition-colors cursor-pointer"
             >
-              Privacy & Guidance
-            </button>
+              Consultancy Standards
+            </a>
 
             <span aria-hidden="true">·</span>
 

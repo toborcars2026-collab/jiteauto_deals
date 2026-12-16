@@ -157,7 +157,7 @@ export function getVehicleSlug(vehicle: Vehicle, allVehicles: Vehicle[] = active
 export function getVehicleShareUrl(vehicle: Vehicle): string {
   if (!vehicle) return '';
   const slug = getVehicleSlug(vehicle);
-  return `https://jiteautodeals.com.ng/vehicles/${encodeURIComponent(slug)}`;
+  return `https://www.jiteautodeals.com.ng/vehicles/${encodeURIComponent(slug)}`;
 }
 
 /**
@@ -166,7 +166,7 @@ export function getVehicleShareUrl(vehicle: Vehicle): string {
 export function getVehiclePathUrl(vehicle: Vehicle): string {
   if (!vehicle) return '';
   const slug = getVehicleSlug(vehicle);
-  return `https://jiteautodeals.com.ng/vehicles/${slug}`;
+  return `https://www.jiteautodeals.com.ng/vehicles/${slug}`;
 }
 
 /**
@@ -924,6 +924,7 @@ function syncVehiclesCache(list: Vehicle[], authoritative = true): void {
 export async function fetchPublicBootstrapFast(): Promise<{
   vehicles: Vehicle[] | null;
   settings: BusinessSettings | null;
+  websiteContent: WebsiteContent | null;
 } | null> {
   if (typeof window === 'undefined') return null;
   try {
@@ -955,7 +956,15 @@ export async function fetchPublicBootstrapFast(): Promise<{
       } catch {}
     }
 
-    return { vehicles: normalizedVehicles, settings: mergedSettings };
+    let mergedContent: WebsiteContent | null = null;
+    if (payload.websiteContent && typeof payload.websiteContent === 'object') {
+      mergedContent = mergeWebsiteContent(payload.websiteContent as Partial<WebsiteContent>);
+      try {
+        localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(mergedContent));
+      } catch {}
+    }
+
+    return { vehicles: normalizedVehicles, settings: mergedSettings, websiteContent: mergedContent };
   } catch {
     return null;
   }
@@ -4137,9 +4146,11 @@ export function updateInquiry(inquiryId: string, updates: Partial<Inquiry>): Inq
 // CENTRAL BUSINESS SETTINGS FIRESTORE INTEGRATION
 // ============================================================================
 
+export const OFFICIAL_GOOGLE_BUSINESS_PROFILE_URL = 'https://share.google/M5FxM2tqRNU0NiD6X';
+
 export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
   businessName: 'Jite Auto Deals',
-  brandTagline: 'Vehicle Consultant in Nigeria | Find, Source & Navigate',
+  brandTagline: 'Your Trusted Vehicle Consultant.',
   consultantName: 'Tobor Jite',
   phoneDisplay: '08180823197',
   phoneCallUrl: 'tel:+2348180823197',
@@ -4147,13 +4158,16 @@ export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
   email: 'toborcars2026@gmail.com',
   address: 'Abuja, Nigeria (Serving Clients Nationwide)',
   businessHours: 'Mon – Sat · 8:30 AM – 6:30 PM WAT',
-  secondaryLocations: 'Abuja • Port Harcourt • Benin • Nationwide Delivery',
-  warrantyNote: 'Pre-purchase diagnostic & paperwork verification included on every sourced vehicle.',
+  secondaryLocations: 'Abuja • Lagos • Port Harcourt • Benin • Nationwide Delivery',
+  warrantyNote: 'Physical inspection and test drive arranged before final buyer decision with the seller.',
   instagramUrl: 'https://instagram.com/jiteautodeals',
   tikTokUrl: 'https://tiktok.com/@jiteautodeals',
   facebookUrl: 'https://facebook.com/jiteautodeals',
+  googleBusinessProfileUrl: OFFICIAL_GOOGLE_BUSINESS_PROFILE_URL,
+  googleWriteReviewUrl: OFFICIAL_GOOGLE_BUSINESS_PROFILE_URL,
+  googlePlaceId: '',
   homepageCtaText: 'Talk to a Vehicle Consultant',
-  footerText: '© 2026 Jite Auto Deals. All rights reserved. Registered automotive sourcing consultancy in Nigeria.',
+  footerText: '© 2026 Jite Auto Deals. All rights reserved. Vehicle Consultancy in Nigeria.',
   updatedAt: new Date().toISOString(),
 };
 
@@ -4376,216 +4390,216 @@ export async function saveBusinessSettingsToFirestore(settings: Partial<Business
 export const DEFAULT_WEBSITE_CONTENT: WebsiteContent = {
   promoBanner: {
     enabled: false,
-    badge: 'Featured Offer',
-    headline: 'Verified Pre-Purchase Vehicle Inspections Nationwide',
-    message: 'Full computer diagnostics, customs duty checks, and honest price negotiation before you pay.',
-    ctaLabel: 'Explore Cars',
+    badge: 'Consultancy Desk',
+    headline: 'Looking for a Specific Vehicle Across Nigeria?',
+    message: 'Share your budget and preferred model—we connect you with trusted dealerships and arrange physical inspection before purchase.',
+    ctaLabel: 'Browse Available Vehicles',
     ctaAction: 'browse',
     ctaUrl: '',
     bannerImageUrl: '',
   },
   hero: {
-    eyebrow: 'Verified Automotive Consultancy · Nigeria',
-    headline: 'Your Trusted Vehicle',
-    highlightWord: 'Consultant.',
+    eyebrow: 'Jite Auto Deals · Your Trusted Vehicle Consultant',
+    headline: 'Your Next Vehicle. The Right Guidance.',
+    highlightWord: 'Right Guidance.',
     subheadline:
-      'Skip the hidden accident cars, inflated dealer markups, and endless guesswork. Tell us your target budget, and let us inspect, verify, and help you acquire the right car cleanly.',
-    primaryCtaText: 'Find a Car For Me',
-    secondaryCtaText: 'Talk to Tobor',
-    browseCtaText: 'Explore Live Inventory',
+      'Finding the right vehicle should be an exciting experience, not a gamble. Jite Auto Deals connects you with trusted vehicle sources and provides guidance throughout your vehicle-buying journey.',
+    primaryCtaText: 'Browse Available Vehicles',
+    secondaryCtaText: 'Find Me a Vehicle',
+    browseCtaText: 'Browse Available Vehicles',
     heroImageUrl: '',
-    trustPoint1: 'Direct Dealer & Verified Sourcing',
-    trustPoint2: 'Full Mechanical & Customs Inspection',
-    trustPoint3: 'Zero Pressure, Honest Advisory',
+    trustPoint1: 'Trusted Dealership Network',
+    trustPoint2: 'Physical Inspection Arranged',
+    trustPoint3: 'Test Drive Before Purchase',
   },
   sections: {
-    problemEyebrow: 'Why Car Buying Feels Exhausting',
-    problemHeadline: 'Buying a Car Should Not Feel Like a Gamble.',
+    problemEyebrow: 'Buyer Challenges',
+    problemHeadline: 'Buying a car should not feel like a gamble.',
     problemDescription:
-      'From doctored odometers to forged customs papers and concealed flood damage, one careless purchase costs millions in repairs.',
-    solutionEyebrow: 'The Jite Auto Deals Standard',
-    solutionHeadline: 'Independent Advisory Before Naira Leaves Your Account.',
+      'From untrusted sellers and hidden mechanical faults to overpriced vehicles and endless searching, buying without clear guidance exposes your money to avoidable risk.',
+    solutionEyebrow: 'Vehicle Consultancy Company',
+    solutionHeadline: 'Honest Guidance Across Trusted Vehicle Sources.',
     solutionDescription:
-      'We act strictly on your side — inspecting mechanically, confirming clean title paperwork, and benchmarking fair market pricing before recommending any vehicle.',
-    threePathsEyebrow: 'How Can We Help You Today?',
-    threePathsHeadline: 'Three Clear Paths to Your Next Vehicle',
+      'Jite Auto Deals is a vehicle consultancy company—not an ordinary car lot. We help you find suitable vehicles, connect with trusted dealerships and sellers, arrange inspections and test drives, and guide you safely to purchase.',
+    threePathsEyebrow: 'Vehicle Consultancy Services',
+    threePathsHeadline: 'What Jite Auto Deals Does For You',
     threePathsSubheadline:
-      'Whether browsing our live inspected catalog, requesting bespoke sourcing, or verifying a listing you spotted elsewhere.',
-    featuredEyebrow: 'Curated & Inspected Listings',
-    featuredHeadline: 'Featured Vehicles Ready for Acquisition',
+      'Explore vehicles currently available through our network, ask us to source a vehicle off-website, or have us help evaluate a car you spotted elsewhere.',
+    featuredEyebrow: 'Partner Network Availability',
+    featuredHeadline: 'Available Vehicles Across Trusted Sources',
     featuredSubheadline:
-      'Each vehicle below undergoes multi-point mechanical verification and paperwork vetting.',
-    featuredEmptyTitle: 'Fresh Verified Inventory Loading Soon',
+      'Vehicles listed below are sourced through our trusted dealership partners and vehicle network. Every buyer inspects, test-drives, and satisfies themselves before completing purchase with the appropriate seller.',
+    featuredEmptyTitle: 'New Partner Vehicles Being Updated',
     featuredEmptyMessage:
-      'Every listed vehicle undergoes strict physical inspection before going live. Tell us your preferred car and budget for bespoke sourcing.',
-    whyChooseEyebrow: 'Why Clients Trust Us',
-    whyChooseHeadline: 'Engineered for Buyers Who Value Peace of Mind',
+      'Tell us your preferred vehicle, model year, and realistic budget—our consultancy desk sources options beyond what is currently displayed here.',
+    whyChooseEyebrow: 'Why Jite Auto Deals',
+    whyChooseHeadline: 'Dedicated Representation for Serious Vehicle Buyers',
     whyChooseItems: [
       {
-        title: 'Multi-Point Mechanical & Scanner Audit',
+        title: 'We Guide the Buyer, Not a Single Lot',
         description:
-          'OBD-II deep diagnostics, compression checks, transmission load tests, and AC inspection before approval.',
-        badge: 'Inspection',
+          'Unlike dealerships trying to offload whatever sits on one compound, we search across trusted partner dealerships and verified sources to match your brief.',
+        badge: 'Buyer Advocacy',
       },
       {
-        title: 'Verified Customs & Title Documentation',
+        title: 'Inspect and Test-Drive Before Paying',
         description:
-          'Authentic customs duty verification, chassis matching, and clean ownership chain on every unit.',
-        badge: 'Documentation',
+          'We arrange physical viewings, independent diagnostic checks, and road tests so you examine the vehicle thoroughly before making payment.',
+        badge: 'Physical Checks',
       },
       {
-        title: 'Transparent Pricing Without Games',
+        title: 'Custom Off-Website Vehicle Sourcing',
         description:
-          'Honest market valuation and direct negotiation guidance so you never overpay for cosmetic polish.',
-        badge: 'Transparency',
+          'If your ideal vehicle is not displayed on our catalog—or you found one elsewhere—we help locate, vet the source, and coordinate inspection.',
+        badge: 'Custom Sourcing',
       },
       {
-        title: 'Nationwide Logistics & Support',
+        title: 'Direct Settlement Transparency',
         description:
-          'Inspections and secure handover coordinated seamlessly across Lagos, Abuja, Port Harcourt, and nationwide.',
-        badge: 'Nationwide',
+          'No hidden online checkout pressure. After you inspect and satisfy yourself, you complete your purchase directly with the appropriate seller.',
+        badge: 'Transparent Terms',
       },
     ],
-    howItWorksEyebrow: 'Our Process',
-    howItWorksHeadline: 'From Consultation to Keys in 5 Disciplined Steps',
+    howItWorksEyebrow: 'Purchase Journey',
+    howItWorksHeadline: 'How Buying With Jite Auto Deals Works',
     howItWorksSubheadline:
-      'Every acquisition follows a transparent, client-first verification protocol.',
-    aboutEyebrow: 'Meet Your Consultant',
-    aboutHeadline: 'Built on Straight Answers and Real Mechanical Proof.',
+      'A clear, transparent consultancy process from initial vehicle search through inspection and direct seller settlement.',
+    aboutEyebrow: 'Founder & Consultancy Story',
+    aboutHeadline: 'Real Accountability Behind Every Vehicle Search.',
     aboutStory:
-      'After seeing too many everyday buyers burn hard-earned capital on concealed accident cars and dubious customs papers, Tobor Jite founded Jite Auto Deals to put real transparency, patience, and mechanical truth first.',
-    aboutCtaText: 'Read Our Story',
+      'Tobor Jite founded Jite Auto Deals to help Nigerian car buyers replace dealer guesswork with clear guidance, trusted dealership connections, and proper physical inspections before any money changes hands.',
+    aboutCtaText: 'Read Full Company Story',
   },
   services: {
     steps: [
       {
         stepNumber: '01',
-        title: 'Share Your Budget & Preferences',
+        title: 'Share Your Requirement or Pick a Vehicle',
         description:
-          'Tell us your preferred make, model, budget ceiling, and primary usage via our online form or WhatsApp.',
-        highlight: '15-Min Discovery',
+          'Browse vehicles from our partner network, submit a Find Me a Vehicle request, or send us an external car listing you are considering.',
+        highlight: 'Direct Guidance',
       },
       {
         stepNumber: '02',
-        title: 'Curated Sourcing & Shortlisting',
+        title: 'Match With Trusted Vehicle Sources',
         description:
-          'We filter trusted dealer stock and verified private sellers to present only sound candidates within budget.',
-        highlight: 'Clean Market Search',
+          'We connect you with reliable partner dealerships and verified sellers matching your model, condition, and realistic budget.',
+        highlight: 'Trusted Network',
       },
       {
         stepNumber: '03',
-        title: 'Physical & Diagnostic Inspection',
+        title: 'Arrange Physical Inspection & Test Drive',
         description:
-          'Independent computer scan, engine & gearbox health audit, paint depth evaluation, and road test.',
-        highlight: 'Full Inspection Report',
+          'We coordinate an in-person viewing, technician/OBD-II diagnostic inspection, document review, and test drive before any commitment.',
+        highlight: 'Inspect First',
       },
       {
         stepNumber: '04',
-        title: 'Fair Price Negotiation & Documentation',
+        title: 'Satisfy Yourself & Complete Purchase',
         description:
-          'We verify customs papers/registration and negotiate fair market value before any commitment.',
-        highlight: 'Verified Title',
-      },
-      {
-        stepNumber: '05',
-        title: 'Seamless Handover & Servicing Guidance',
-        description:
-          'Complete collection or interstate delivery coordination plus day-one preventative maintenance advice.',
-        highlight: 'Confidence Delivered',
+          'Once you inspect the car and are fully satisfied, you finalize payment directly with the appropriate seller with our ongoing guidance.',
+        highlight: 'Safe Handover',
       },
     ],
     paymentOptions: [
       {
-        title: 'Outright Cash Acquisition',
+        title: 'Outright Direct Purchase',
         description:
-          'Fastest clearance and strongest negotiating leverage for clean Foreign Used (Tokunbo) and inspected Nigerian Used cars.',
-        badge: 'Preferred Rate',
+          'Completed directly with the appropriate seller only after physical viewing, inspection, and buyer satisfaction.',
+        badge: 'Direct Settlement',
       },
       {
-        title: 'Structured Payment & Advisory Support',
+        title: 'Vehicle Finance Advisory',
         description:
-          'Need structured partner payment guidance or staged acquisition planning? Speak with our desk for eligible vehicles.',
-        badge: 'Flexible Guidance',
+          'Need structured payment options? Speak with a consultant about eligible partner vehicles and available financing pathways.',
+        badge: 'Where Eligible',
       },
     ],
   },
   faqs: [
     {
-      id: 'faq-inspection-before-payment',
-      question: 'Can I request an independent inspection before paying for a vehicle?',
+      id: 'faq-what-jite-does',
+      question: 'What is Jite Auto Deals—are you a regular car lot or a vehicle consultancy?',
       answer:
-        'Yes. Physical inspection, diagnostic computer scanning, and documentation verification are always conducted prior to finalizing acquisition funds.',
+        'Jite Auto Deals is a vehicle consultancy company. Rather than only pushing vehicles from one lot, we help you find the right vehicle across trusted dealerships and verified sources, source off-website options, arrange inspections and test drives, and guide you through the purchase.',
       isPublished: true,
     },
     {
-      id: 'faq-found-car-elsewhere',
-      question: 'I saw a car on Jiji, Instagram, or another lot — can Jite Auto Deals verify it for me?',
+      id: 'faq-inspect-before-pay',
+      question: 'Do I inspect and test-drive the vehicle before paying?',
       answer:
-        'Absolutely. Use our "Source A Car" request form with the listing link or screenshot, and we will verify condition, paperwork, and true market worth.',
+        'Yes. You do not make vehicle payments blindly online. We arrange physical inspection and a test drive—and encourage diagnostic/mechanic checks—so you inspect and satisfy yourself before completing purchase directly with the appropriate seller.',
       isPublished: true,
     },
     {
-      id: 'faq-nationwide-delivery',
-      question: 'Do you assist buyers outside Lagos or Abuja?',
+      id: 'faq-off-website-sourcing',
+      question: 'Can you help me source a vehicle that is not currently listed on the website?',
       answer:
-        'Yes. We regularly inspect, acquire, and coordinate insured nationwide transit to Abuja, Port Harcourt, Benin, Ibadan, Enugu, and across Nigeria.',
+        'Yes. Use our "Find Me a Vehicle" request with your preferred model and budget, or "Source a Car" if you already saw a listing on Instagram, TikTok, or elsewhere and want guidance evaluating and pursuing it.',
       isPublished: true,
     },
     {
-      id: 'faq-tokunbo-customs',
-      question: 'How do you confirm genuine customs papers on Foreign Used (Tokunbo) vehicles?',
+      id: 'faq-google-reviews',
+      question: 'Where can I read genuine customer reviews for Jite Auto Deals?',
       answer:
-        'Every imported unit undergoes chassis VIN verification against entry customs paperwork and physical stamp checks prior to customer commitment.',
+        'You can read verified customer reviews—and leave your own review after working with us—directly on our official Google Business Profile linked in the Google Reviews section on this page.',
+      isPublished: true,
+    },
+    {
+      id: 'faq-nationwide-support',
+      question: 'Which locations in Nigeria do you cover?',
+      answer:
+        'Our core operations serve Abuja and Lagos, and we regularly assist buyers in Port Harcourt, Benin, Ibadan, and across Nigeria with sourcing, inspection coordination, and delivery arrangements.',
       isPublished: true,
     },
   ],
   about: {
-    heroHeadline: 'Honest Automotive Guidance Without Dealer Tricks.',
+    heroHeadline: 'Honest Vehicle Consultancy Built Around the Buyer.',
     heroSubheadline:
-      'Jite Auto Deals was founded to replace automotive guesswork with verified inspection reports, transparent valuation, and lifelong client trust.',
+      'Jite Auto Deals connects buyers in Nigeria with trusted vehicle sources and guides every step from selection to physical inspection and handover.',
     founderName: 'Tobor Jite',
-    founderTitle: 'Founder & Lead Automotive Consultant',
+    founderTitle: 'Founder & Lead Vehicle Consultant',
     founderPhotoUrl: '',
     founderQuote:
-      'My job is not simply to sell you any car on a lot — my job is to make sure the car you drive away in protects your capital and serves your family reliably.',
+      'My role is to guide you patiently—helping you avoid untrusted sellers, inspect properly, and choose a vehicle you genuinely feel confident paying for.',
     storyParagraphs: [
-      'Buying a reliable vehicle in Nigeria shouldn’t require luck or insider favors. Too often, buyers face rolled-back odometers, painted-over accident damage, and hurried sales pitches.',
-      'Jite Auto Deals bridges that trust gap with disciplined pre-purchase inspections, direct wholesale and trusted dealership access, and straightforward human consultation from first call to key handover.',
+      'Buying a vehicle in Nigeria should not feel stressful or uncertain. Too many buyers run into unreliable sellers, hidden faults, or overpriced vehicles simply because they lack trustworthy representation.',
+      'Jite Auto Deals works alongside buyers as an independent vehicle consultancy—connecting clients with trusted partner dealerships, sourcing vehicles beyond public listings, and facilitating physical inspections and test drives prior to purchase.',
     ],
     missionStatement:
-      'To empower every Nigerian car buyer with honest mechanical proof, clean documentation verification, and dependable vehicles tailored to their budget.',
+      'To give vehicle buyers clear guidance, access to trusted vehicle sources, and confidence before completing every purchase.',
     values: [
       {
-        title: 'Uncompromising Transparency',
-        description: 'We disclose every real finding from diagnostics and paint checks openly — good or bad.',
+        title: 'Buyer-First Guidance',
+        description: 'Our recommendations prioritize fit, mechanical transparency, and long-term value over a quick sale.',
       },
       {
-        title: 'Capital Protection First',
-        description: 'Walking away from a questionable car is always better than rushing into costly repairs.',
+        title: 'Inspect Before You Commit',
+        description: 'Buyers always inspect, test-drive, and satisfy themselves before completing payment with the seller.',
       },
       {
-        title: 'Direct Accountability',
-        description: 'You work directly with experienced human consultants — zero call-centre scripts or disappearing middlemen.',
+        title: 'Accountable Human Support',
+        description: 'Work directly with Tobor Jite and our consultancy team—never anonymous call centres.',
       },
     ],
   },
   headerFooter: {
-    navBrowseLabel: 'Browse Cars',
+    navBrowseLabel: 'Inventory',
     navFindCarLabel: 'Find My Car',
-    navSourceCarLabel: 'Source A Car',
+    navSourceCarLabel: 'Source a Car',
     navHowItWorksLabel: 'How It Works',
     navAboutLabel: 'About',
-    headerPrimaryCta: 'Find My Car',
+    headerPrimaryCta: 'Talk to a Consultant',
     footerBrandSummary:
-      'Trusted automotive sourcing, independent inspection, and vehicle acquisition consultancy serving buyers across Nigeria.',
-    footerCtaHeadline: 'Ready to Find Your Next Verified Vehicle?',
+      'Jite Auto Deals is a vehicle consultancy company in Nigeria connecting buyers with trusted dealerships and guiding inspections, sourcing, and confident vehicle purchases.',
+    footerCtaHeadline: 'Ready to Find Your Next Vehicle With Guidance?',
     footerCtaSubtext:
-      'Tell us your preferred make and realistic budget — get clear, honest recommendations within hours.',
+      'Browse current partner availability or tell us what you want to buy—we will help you navigate your options.',
   },
   seo: {
-    siteTitle: 'Jite Auto Deals — Your Trusted Vehicle Consultant in Nigeria',
+    siteTitle: 'Jite Auto Deals | Your Trusted Vehicle Consultant in Nigeria',
     homeMetaDescription:
-      'Browse inspected Tokunbo & Nigerian used cars, request bespoke vehicle sourcing, and book verified pre-purchase car inspections across Nigeria.',
+      'Jite Auto Deals is a trusted vehicle consultancy company in Nigeria. Connect with trusted vehicle sources, request custom car sourcing, and book physical inspections with confidence.',
     defaultOgImageUrl: '',
   },
   updatedAt: new Date().toISOString(),
@@ -5493,6 +5507,32 @@ export function normalizeWhatsAppNumber(rawPhone?: string): string {
     return digits;
   }
   return digits;
+}
+
+export function getGoogleBusinessProfileUrl(customSettings?: BusinessSettings): string {
+  const configured = customSettings?.googleBusinessProfileUrl?.trim();
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return configured;
+  }
+  try {
+    const saved = getBusinessSettings()?.googleBusinessProfileUrl?.trim();
+    if (saved && /^https?:\/\//i.test(saved)) {
+      return saved;
+    }
+  } catch {}
+  return OFFICIAL_GOOGLE_BUSINESS_PROFILE_URL;
+}
+
+export function getGoogleWriteReviewUrl(customSettings?: BusinessSettings): string {
+  const placeId = (customSettings?.googlePlaceId || getBusinessSettings()?.googlePlaceId || '').trim();
+  if (placeId) {
+    return `https://search.google.com/local/writereview?placeid=${encodeURIComponent(placeId)}`;
+  }
+  const configured = customSettings?.googleWriteReviewUrl?.trim();
+  if (configured && /^https?:\/\//i.test(configured)) {
+    return configured;
+  }
+  return getGoogleBusinessProfileUrl(customSettings);
 }
 
 /**

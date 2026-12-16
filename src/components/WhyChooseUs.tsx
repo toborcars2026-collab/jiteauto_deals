@@ -1,30 +1,47 @@
 import React from 'react';
-import { ShieldCheck, Eye, Network, ArrowRight } from 'lucide-react';
+import { ShieldCheck, Eye, Network, CheckCircle2, ArrowRight } from 'lucide-react';
+import { WebsiteContent } from '../types';
 import Reveal from './Reveal';
 
 interface WhyChooseUsProps {
+  websiteContent?: WebsiteContent;
   onLearnMore?: () => void;
   onOpenConsultant?: () => void;
 }
 
-export default function WhyChooseUs({ onLearnMore }: WhyChooseUsProps) {
-  const pillars = [
-    {
-      icon: ShieldCheck,
-      title: 'We Represent the Buyer',
-      description: 'Unlike single-lot dealerships trying to sell down their existing inventory, we work for you to find the right vehicle across all trusted car stands in Nigeria.',
-    },
-    {
-      icon: Eye,
-      title: 'Inspect & Test-Drive First',
-      description: 'Zero online vehicle deposits. We verify vehicle history, arrange physical inspections, and accompany you on test-drives before any payment is made.',
-    },
-    {
-      icon: Network,
-      title: 'Broad Sourcing Network',
-      description: 'Looking for a specific trim, year, or budget? Or spotted a car on social media? We tap our established stand relationships to inspect and negotiate on your behalf.',
-    },
-  ];
+const DEFAULT_PILLARS = [
+  {
+    title: 'We Guide the Buyer, Not a Single Lot',
+    description:
+      'Unlike dealerships trying to push whatever sits on one compound, we search across trusted partner dealerships and verified sources to match your brief.',
+  },
+  {
+    title: 'Inspect and Test-Drive Before Paying',
+    description:
+      'Zero blind online deposits. We arrange physical viewings, diagnostic inspections, and test-drives so you examine the vehicle before any payment is made.',
+  },
+  {
+    title: 'Custom Off-Website Vehicle Sourcing',
+    description:
+      'If your preferred vehicle is not displayed on our website—or you found one elsewhere—we help locate, check the source, and coordinate physical inspection.',
+  },
+  {
+    title: 'Direct Settlement Transparency',
+    description:
+      'Once you have inspected the car, taken a test drive, and satisfied yourself with its condition, you finalize payment directly with the appropriate seller.',
+  },
+];
+
+export default function WhyChooseUs({ websiteContent, onLearnMore }: WhyChooseUsProps) {
+  const sec = websiteContent?.sections;
+  const eyebrow = sec?.whyChooseEyebrow || 'Why Jite Auto Deals';
+  const headline = sec?.whyChooseHeadline || 'Dedicated Representation for Serious Vehicle Buyers';
+  const pillars =
+    Array.isArray(sec?.whyChooseItems) && sec.whyChooseItems.length > 0
+      ? sec.whyChooseItems
+      : DEFAULT_PILLARS;
+
+  const icons = [ShieldCheck, Eye, Network, CheckCircle2];
 
   return (
     <section id="trust_section" className="cv-auto py-16 sm:py-20 bg-white border-b border-slate-100">
@@ -33,29 +50,33 @@ export default function WhyChooseUs({ onLearnMore }: WhyChooseUsProps) {
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 max-w-3xl">
             <div className="space-y-2">
               <p className="text-xs font-mono font-bold uppercase tracking-[0.18em] text-amber-700">
-                Our Purpose
+                {eyebrow}
               </p>
               <h2 className="font-display text-2xl sm:text-3xl lg:text-4xl font-extrabold tracking-tight text-slate-950">
-                Why Jite Auto Deals Exists
+                {headline}
               </h2>
               <p className="text-slate-600 text-sm sm:text-base leading-relaxed font-light">
-                We replace guesswork and pressure with honest consultancy, independent verification, and buyer protection.
+                We replace guesswork and pressure with honest consultancy, trusted dealership connections, and thorough physical checks before purchase.
               </p>
             </div>
           </div>
         </Reveal>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6 sm:gap-8 mt-10">
+        <div
+          className={`grid grid-cols-1 sm:grid-cols-2 ${
+            pillars.length >= 4 ? 'lg:grid-cols-4' : 'lg:grid-cols-3'
+          } gap-6 mt-10`}
+        >
           {pillars.map((pillar, index) => {
-            const Icon = pillar.icon;
+            const Icon = icons[index % icons.length];
             return (
-              <Reveal key={index} delay={index * 0.06}>
-                <div className="h-full relative rounded-2xl border border-slate-200/80 bg-slate-50/60 p-7 hover:shadow-md hover:bg-white hover:border-amber-300 transition-all flex flex-col justify-between">
+              <Reveal key={index} delay={index * 0.05}>
+                <div className="h-full relative rounded-2xl border border-slate-200/80 bg-slate-50/60 p-6 sm:p-7 hover:shadow-md hover:bg-white hover:border-amber-300 transition-all flex flex-col justify-between">
                   <div>
-                    <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-amber-500/10 text-amber-600 mb-5">
-                      <Icon size={24} className="stroke-[2.2]" />
+                    <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500/10 text-amber-600 mb-4">
+                      <Icon size={22} className="stroke-[2.2]" />
                     </div>
-                    <h3 className="text-lg font-bold font-display text-slate-950">
+                    <h3 className="text-base sm:text-lg font-bold font-display text-slate-950 leading-snug">
                       {pillar.title}
                     </h3>
                     <p className="mt-2 text-slate-600 text-xs sm:text-sm leading-relaxed font-light">
@@ -71,11 +92,11 @@ export default function WhyChooseUs({ onLearnMore }: WhyChooseUsProps) {
         <Reveal delay={0.1}>
           <div className="mt-10 flex flex-col sm:flex-row items-center justify-between gap-4 p-6 rounded-2xl bg-slate-900 text-white">
             <div className="space-y-1 text-center sm:text-left">
-              <h4 className="font-display text-base font-bold text-white">
-                Want to understand our complete verification & sourcing standard?
-              </h4>
+              <h3 className="font-display text-base font-bold text-white">
+                Want to see how our vehicle consultancy works step by step?
+              </h3>
               <p className="text-xs text-slate-400 font-light">
-                Explore how we protect buyers and review customs documentation.
+                Learn how we coordinate trusted partner dealerships, documentation checks, and inspections.
               </p>
             </div>
             <button
@@ -83,7 +104,7 @@ export default function WhyChooseUs({ onLearnMore }: WhyChooseUsProps) {
               onClick={onLearnMore}
               className="inline-flex items-center gap-2 px-5 min-h-[44px] py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition-all active:scale-95 cursor-pointer shrink-0 whitespace-nowrap"
             >
-              <span>Learn About Our Standard</span>
+              <span>Learn How We Work</span>
               <ArrowRight size={14} />
             </button>
           </div>

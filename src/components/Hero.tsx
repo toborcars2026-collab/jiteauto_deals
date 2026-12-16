@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { ChevronLeft, ChevronRight, Car, MessageSquare, Check, MapPin, ArrowRight } from 'lucide-react';
-import { Vehicle } from '../types';
+import { ChevronLeft, ChevronRight, Car, Search, MessageSquare, Check, MapPin } from 'lucide-react';
+import { Vehicle, WebsiteContent } from '../types';
 import {
   formatCurrency,
   getOptimizedImageUrl,
@@ -15,6 +15,7 @@ import VehicleImageFallback from './VehicleImageFallback';
 
 interface HeroProps {
   vehicles: Vehicle[];
+  websiteContent?: WebsiteContent;
   onBrowseCars: () => void;
   onTalkToConsultant: () => void;
   onFindMyCar: () => void;
@@ -23,6 +24,7 @@ interface HeroProps {
 
 export default function Hero({
   vehicles,
+  websiteContent,
   onBrowseCars,
   onTalkToConsultant,
   onFindMyCar,
@@ -31,6 +33,18 @@ export default function Hero({
   const { reducedMotion, enableCinematicMotion } = useAdaptiveMotion();
   const slideshowVehicles = useMemo(() => getSlideshowVehicles(vehicles), [vehicles]);
   const count = slideshowVehicles.length;
+
+  const heroCfg = websiteContent?.hero;
+  const eyebrow = heroCfg?.eyebrow || 'Jite Auto Deals · Vehicle Consultancy';
+  const headline = heroCfg?.headline || 'Your Next Vehicle. The Right Guidance.';
+  const subheadline =
+    heroCfg?.subheadline ||
+    'Finding the right vehicle should be an exciting experience, not a gamble. Jite Auto Deals connects you with trusted vehicle sources and provides guidance throughout your vehicle-buying journey.';
+  const primaryCtaText = heroCfg?.browseCtaText || heroCfg?.primaryCtaText || 'Browse Available Vehicles';
+  const secondaryCtaText = heroCfg?.secondaryCtaText || 'Find Me a Vehicle';
+  const trustPoint1 = heroCfg?.trustPoint1 || 'Trusted Dealership Network';
+  const trustPoint2 = heroCfg?.trustPoint2 || 'Physical Inspection Arranged';
+  const trustPoint3 = heroCfg?.trustPoint3 || 'Test Drive Before Purchase';
 
   const [activeVehicleIndex, setActiveVehicleIndex] = useState(0);
   const [trackIndex, setTrackIndex] = useState(count > 1 ? 1 : 0);
@@ -352,14 +366,12 @@ export default function Hero({
 
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 relative z-10">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
-          {/* Left Column: Cinematic Proposition & Action CTAs */}
+          {/* Left Column: Clear Consultancy Positioning & Primary CTAs */}
           <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
-            {/* Clean Unboxed Position Eyebrow */}
             <p className="text-xs font-mono font-semibold uppercase tracking-[0.2em] text-amber-400">
-              Jite Auto Deals · Your Trusted Vehicle Consultant
+              {eyebrow}
             </p>
 
-            {/* Primary Cinematic Headline */}
             <h1
               className="font-display font-black tracking-tight text-white leading-[1.08] max-w-2xl"
               style={{
@@ -367,67 +379,66 @@ export default function Hero({
                 textWrap: 'balance',
               }}
             >
-              More Than a Vehicle. A Better Way to Buy.
+              {headline}
             </h1>
 
-            {/* Supporting Narrative */}
             <p className="text-slate-200 text-base sm:text-lg font-light leading-relaxed max-w-2xl">
-              Discover quality vehicles, connect with trusted automotive companies and make your next vehicle purchase with greater confidence.
+              {subheadline}
             </p>
 
-            {/* Primary & Secondary CTAs */}
+            {/* Primary & Secondary CTAs (Browse + Find Me a Vehicle prioritized) */}
             <div className="flex flex-col sm:flex-row gap-3 sm:gap-4 pt-1">
               <button
                 type="button"
                 id="hero_btn_browse_cars"
                 onClick={onBrowseCars}
-                className="inline-flex items-center justify-center gap-2.5 min-h-[48px] px-7 py-3.5 bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-extrabold rounded-xl shadow-lg shadow-amber-500/20 text-xs sm:text-sm tracking-wide transition-all cursor-pointer select-none whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-2.5 min-h-[48px] px-7 py-3.5 bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-extrabold rounded-xl shadow-lg shadow-amber-500/20 text-sm tracking-wide transition-all cursor-pointer select-none whitespace-nowrap"
               >
                 <Car size={17} />
-                <span>BROWSE AVAILABLE VEHICLES</span>
+                <span>{primaryCtaText}</span>
               </button>
-
-              <button
-                type="button"
-                id="hero_btn_talk_consultant"
-                onClick={onTalkToConsultant}
-                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3.5 bg-slate-900/90 hover:bg-slate-800 active:scale-[0.98] text-white border border-slate-700 hover:border-amber-500/50 font-bold rounded-xl text-xs sm:text-sm tracking-wide transition-all cursor-pointer select-none whitespace-nowrap"
-              >
-                <MessageSquare size={17} className="text-amber-400" />
-                <span>TALK TO A CONSULTANT</span>
-              </button>
-            </div>
-
-            {/* Subtle Trust Markers & Spec-Finder Shortcut */}
-            <div className="pt-2 flex flex-wrap items-center justify-between gap-4 border-t border-slate-800/80">
-              <div className="flex flex-wrap items-center gap-y-2 gap-x-5 text-xs sm:text-sm text-slate-300 font-medium">
-                <div className="flex items-center gap-1.5">
-                  <Check size={15} className="text-amber-400 stroke-[2.5]" />
-                  <span>Physical Inspections</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Check size={15} className="text-amber-400 stroke-[2.5]" />
-                  <span>Test Drive First</span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Check size={15} className="text-amber-400 stroke-[2.5]" />
-                  <span>Buyer Representation</span>
-                </div>
-              </div>
 
               <button
                 type="button"
                 id="hero_btn_find_my_car"
                 onClick={onFindMyCar}
+                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3.5 bg-slate-900/90 hover:bg-slate-800 active:scale-[0.98] text-white border border-slate-700 hover:border-amber-500/50 font-bold rounded-xl text-sm tracking-wide transition-all cursor-pointer select-none whitespace-nowrap"
+              >
+                <Search size={17} className="text-amber-400" />
+                <span>{secondaryCtaText}</span>
+              </button>
+            </div>
+
+            {/* Trust Markers & Secondary Consultant Inquiry Trigger */}
+            <div className="pt-2 flex flex-wrap items-center justify-between gap-4 border-t border-slate-800/80">
+              <div className="flex flex-wrap items-center gap-y-2 gap-x-5 text-xs sm:text-sm text-slate-300 font-medium">
+                <div className="flex items-center gap-1.5">
+                  <Check size={15} className="text-amber-400 stroke-[2.5]" />
+                  <span>{trustPoint1}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Check size={15} className="text-amber-400 stroke-[2.5]" />
+                  <span>{trustPoint2}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <Check size={15} className="text-amber-400 stroke-[2.5]" />
+                  <span>{trustPoint3}</span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                id="hero_btn_talk_consultant"
+                onClick={onTalkToConsultant}
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap"
               >
-                <span>Need sourcing? Request Find My Car</span>
-                <ArrowRight size={13} />
+                <MessageSquare size={13} />
+                <span>Talk to a Consultant</span>
               </button>
             </div>
           </div>
 
-          {/* Right Column: Live Inventory Spotlight Frame */}
+          {/* Right Column: Live Partner Availability Spotlight */}
           {activeVehicle && (
             <div className="lg:col-span-5 flex flex-col justify-center">
               <div className="relative rounded-2xl overflow-hidden bg-slate-900/95 border border-slate-800 shadow-2xl">
@@ -460,6 +471,7 @@ export default function Hero({
                       const imageSrc = getOptimizedImageUrl(veh.images?.[0], 'card') || FALLBACK_VEHICLE_IMAGE;
                       const slideKey = `${veh.id}-${idx}`;
                       const isErrored = Boolean(failedImages[slideKey]);
+                      const descriptiveAlt = `${veh.year} ${veh.make} ${veh.model} (${veh.condition || 'Foreign Used'}) in ${veh.location || 'Nigeria'} — Jite Auto Deals`;
                       return (
                         <div
                           key={slideKey}
@@ -490,7 +502,7 @@ export default function Hero({
                                 sizes="(max-width: 640px) 92vw, (max-width: 1024px) 48vw, 560px"
                                 width={640}
                                 height={440}
-                                alt={`${veh.year} ${veh.make} ${veh.model}`}
+                                alt={descriptiveAlt}
                                 referrerPolicy="no-referrer"
                                 loading={idx === trackIndex ? 'eager' : 'lazy'}
                                 fetchPriority={idx === trackIndex ? 'high' : 'low'}
@@ -507,7 +519,7 @@ export default function Hero({
                           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-slate-950/20 pointer-events-none" />
 
                           <div className="absolute top-3.5 left-3.5 z-10 pointer-events-none">
-                            <span className="px-2.5 py-1 text-[11px] font-mono font-bold uppercase tracking-wider rounded-lg bg-slate-950/85 text-amber-300 border border-white/10 backdrop-blur-sm">
+                            <span className="px-2.5 py-1 text-[11px] font-mono font-bold uppercase tracking-wider rounded-md bg-slate-950/85 text-amber-300 border border-white/10 backdrop-blur-sm">
                               {veh.condition || 'Foreign Used'}
                             </span>
                           </div>
@@ -551,14 +563,14 @@ export default function Hero({
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0 flex-1">
                       <span className="text-[11px] font-mono uppercase tracking-wider text-amber-400 font-semibold block">
-                        Spotlight Selection
+                        Partner Network Highlight
                       </span>
-                      <h3
+                      <h2
                         onClick={() => onViewVehicleDetails(activeVehicle)}
                         className="font-display text-lg font-bold text-white hover:text-amber-400 transition-colors cursor-pointer truncate mt-0.5"
                       >
                         {activeVehicle.year} {activeVehicle.make} {activeVehicle.model}
-                      </h3>
+                      </h2>
                       <div className="flex items-center gap-2 text-xs text-slate-400 mt-1 truncate">
                         <span>{activeVehicle.transmission || 'Automatic'}</span>
                         <span aria-hidden="true">·</span>
@@ -566,7 +578,7 @@ export default function Hero({
                         <span aria-hidden="true">·</span>
                         <span className="inline-flex items-center gap-1 truncate">
                           <MapPin size={11} className="text-amber-400 shrink-0" />
-                          <span className="truncate">{activeVehicle.location || 'Lagos'}</span>
+                          <span className="truncate">{activeVehicle.location || 'Abuja'}</span>
                         </span>
                       </div>
                     </div>
@@ -587,7 +599,7 @@ export default function Hero({
                       onClick={() => onViewVehicleDetails(activeVehicle)}
                       className="text-xs font-bold text-amber-400 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      View Details & Inspection →
+                      View Details & Book Inspection →
                     </button>
                     {count > 1 && (
                       <div className="flex items-center gap-1.5">

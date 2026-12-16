@@ -4,8 +4,6 @@ import { NavigationTab, BusinessSettings } from '../types';
 import {
   getBusinessPhoneDisplay,
   getBusinessPhoneCallUrl,
-  getWhatsAppLink,
-  getGeneralConsultationMessage,
 } from '../utils';
 
 interface HeaderProps {
@@ -25,10 +23,6 @@ export default function Header({
 
   const phoneDisplay = getBusinessPhoneDisplay(businessSettings);
   const phoneCallUrl = getBusinessPhoneCallUrl(businessSettings);
-  const whatsAppConsultUrl = getWhatsAppLink(
-    getGeneralConsultationMessage(),
-    businessSettings?.whatsAppNumber
-  );
 
   const navigationItems: { id: NavigationTab; label: string; icon: any }[] = [
     { id: 'home', label: 'Home', icon: Car },
@@ -133,17 +127,17 @@ export default function Header({
               <Phone size={15} />
             </a>
 
-            <a
-              href={whatsAppConsultUrl}
-              target="_blank"
-              rel="noopener noreferrer"
+            <button
+              type="button"
               id="mobile_btn_talk_consultant_quick"
-              aria-label="Chat with a Jite Auto Deals consultant on WhatsApp"
-              className="flex items-center gap-1.5 bg-amber-500 text-slate-950 px-3 min-h-[40px] rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer"
+              onClick={onOpenConsultation}
+              onTouchStart={handlePrefetchConsultant}
+              aria-label="Talk to a Jite Auto Deals consultant"
+              className="flex items-center gap-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 px-3 min-h-[40px] rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer"
             >
               <MessageSquare size={13} />
               <span>Consult</span>
-            </a>
+            </button>
 
             <button
               type="button"

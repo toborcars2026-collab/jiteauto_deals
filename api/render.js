@@ -6,18 +6,20 @@ import {
   supabaseRest,
   mapVehicleRowToApp,
 } from '../lib/supabase-rest.js';
+import { buildStructuredDataGraph, buildSitemapXml } from '../lib/seo-schema.js';
+import { firestoreGetDocument } from './firestore-rest.js';
 
 const DEFAULT_BRAND_IMAGE =
   'https://res.cloudinary.com/xh0efm5e/image/upload/c_fill,w_1200,h_630,q_auto:good,f_jpg/v1790903435/wide_cinematic_high_contrast_promotional_banner.jpg';
 const DEFAULT_BRAND_IMAGE_TYPE = 'image/jpeg';
 const DEFAULT_BRAND_IMAGE_WIDTH = 1200;
 const DEFAULT_BRAND_IMAGE_HEIGHT = 630;
-const DEFAULT_BRAND_IMAGE_ALT = 'Jite Auto Deals — Trusted Vehicle Consultant in Nigeria';
+const DEFAULT_BRAND_IMAGE_ALT = 'Jite Auto Deals — Your Trusted Vehicle Consultant in Nigeria';
 const DEFAULT_SITE_NAME = 'Jite Auto Deals';
 const DEFAULT_LOCALE = 'en_NG';
 const DEFAULT_BASE_URL = 'https://www.jiteautodeals.com.ng';
 const DEFAULT_HOME_DESCRIPTION =
-  'Buying a car in Nigeria shouldn’t feel like a gamble. Avoid untrusted sellers, hidden faults and costly mistakes. Jite Auto Deals helps you find, source and choose the right vehicle with greater confidence.';
+  'Jite Auto Deals is a trusted vehicle consultancy company in Nigeria. Connect with trusted vehicle sources, request custom car sourcing, and book physical inspections with confidence.';
 
 const FIREBASE_PROJECT_ID = process.env.VITE_FIREBASE_PROJECT_ID || 'gen-lang-client-0327661147';
 const FIRESTORE_DATABASE_ID =
@@ -416,6 +418,14 @@ function generateVehicleMetadata(vehicle, requestUrl) {
     twitterImageAlt: imageAlt,
     canonicalUrl,
     keywords: keywordParts.join(', '),
+    pageType: 'vehicle',
+    structuredData: buildStructuredDataGraph({
+      pageType: 'vehicle',
+      url: canonicalUrl,
+      title,
+      description,
+      vehicle,
+    }),
     vehicle,
   };
 }
@@ -556,7 +566,7 @@ function generateTabMetadata(tab) {
     }
     case 'home':
     default: {
-      const title = 'Jite Auto Deals | Trusted Vehicle Consultant';
+      const title = 'Jite Auto Deals | Your Trusted Vehicle Consultant in Nigeria';
       const description = DEFAULT_HOME_DESCRIPTION;
       const canonicalUrl = `${cleanBase}/`;
       return {
@@ -571,6 +581,7 @@ function generateTabMetadata(tab) {
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        pageType: 'home',
       };
     }
   }
@@ -922,8 +933,56 @@ function loadFallbackVehicles() {
   return [];
 }
 
+let renderSettingsCache = null;
+let renderSettingsCacheTime = 0;
+
+async function fetchPublicSettingsAndFaqsForRender() {
+  const now = Date.now();
+  if (renderSettingsCache && now - renderSettingsCacheTime < FIRESTORE_CACHE_TTL_MS) {
+    return renderSettingsCache;
+  }
+
+  let settings = null;
+  let faqs = null;
+  let seo = null;
+
+  try {
+    if (isSupabaseServerConfigured()) {
+      const useSvc = hasSupabaseServiceRole();
+      const [bizRows, contentRows] = await Promise.all([
+        supabaseRest('website_settings?key=eq.business&select=data', { useServiceRole: useSvc }).catch(() => []),
+        supabaseRest('website_settings?key=eq.website_content&select=data', { useServiceRole: useSvc }).catch(() => []),
+      ]);
+      settings = Array.isArray(bizRows) && bizRows[0]?.data ? bizRows[0].data : null;
+      const wc = Array.isArray(contentRows) && contentRows[0]?.data ? contentRows[0].data : null;
+      faqs = Array.isArray(wc?.faqs) ? wc.faqs : null;
+      seo = wc?.seo || null;
+    } else {
+      const [bizDoc, contentDoc] = await Promise.all([
+        firestoreGetDocument('settings/business').catch(() => null),
+        firestoreGetDocument('settings/website_content').catch(() => null),
+      ]);
+      if (bizDoc) {
+        delete bizDoc._docId;
+        settings = bizDoc;
+      }
+      if (contentDoc) {
+        faqs = Array.isArray(contentDoc.faqs) ? contentDoc.faqs : null;
+        seo = contentDoc.seo || null;
+      }
+    }
+  } catch {}
+
+  renderSettingsCache = { settings, faqs, seo };
+  renderSettingsCacheTime = now;
+  return renderSettingsCache;
+}
+
 async function resolveRouteMetadata(urlOrPath, fallbackVehicles = []) {
-  const vehicleIdentifier = extractVehicleIdentifierFromUrl(urlOrPath);
+  const [vehicleIdentifier, publicData] = await Promise.all([
+    Promise.resolve(extractVehicleIdentifierFromUrl(urlOrPath)),
+    fetchPublicSettingsAndFaqsForRender().catch(() => ({ settings: null, faqs: null, seo: null })),
+  ]);
 
   if (vehicleIdentifier) {
     const cleanId = safeDecodeURIComponent(vehicleIdentifier)
@@ -936,6 +995,14 @@ async function resolveRouteMetadata(urlOrPath, fallbackVehicles = []) {
       const matched = await fetchSingleVehicle(cleanId, fallbackVehicles);
       if (matched) {
         const meta = generateVehicleMetadata(matched, urlOrPath);
+        meta.structuredData = buildStructuredDataGraph({
+          pageType: 'vehicle',
+          url: meta.canonicalUrl,
+          title: meta.title,
+          description: meta.description,
+          vehicle: matched,
+          settings: publicData?.settings,
+        });
         meta.requestedVehicleSlug = cleanId;
         meta.vehicleLookupStatus = 'found';
         return meta;
@@ -971,16 +1038,41 @@ async function resolveRouteMetadata(urlOrPath, fallbackVehicles = []) {
   }
 
   const tabQuery = parsedUrl.searchParams.get('tab');
-  if (tabQuery) {
-    return generateTabMetadata(tabQuery);
-  }
-
   const cleanPath = parsedUrl.pathname.replace(/^\/+/, '').replace(/\/+$/, '').toLowerCase();
-  if (cleanPath) {
-    return generateTabMetadata(cleanPath);
+  const resolvedTab = tabQuery || cleanPath || 'home';
+  const meta = generateTabMetadata(resolvedTab);
+
+  if (resolvedTab === 'home' && publicData?.seo) {
+    if (typeof publicData.seo.siteTitle === 'string' && publicData.seo.siteTitle.trim()) {
+      meta.title = publicData.seo.siteTitle.trim();
+      meta.twitterTitle = meta.title;
+    }
+    if (typeof publicData.seo.homeMetaDescription === 'string' && publicData.seo.homeMetaDescription.trim()) {
+      meta.description = publicData.seo.homeMetaDescription.trim();
+      meta.twitterDescription = meta.description;
+    }
   }
 
-  return generateTabMetadata('home');
+  const canonicalPageType =
+    resolvedTab === 'inventory' || resolvedTab === 'catalog' || resolvedTab === 'cars'
+      ? 'browse'
+      : resolvedTab === 'find-my-car'
+        ? 'find-car'
+        : resolvedTab === 'source-a-car'
+          ? 'source-car'
+          : resolvedTab;
+
+  meta.pageType = canonicalPageType;
+  meta.structuredData = buildStructuredDataGraph({
+    pageType: canonicalPageType,
+    url: meta.canonicalUrl,
+    title: meta.title,
+    description: meta.description,
+    settings: publicData?.settings,
+    faqs: canonicalPageType === 'home' ? publicData?.faqs : undefined,
+  });
+
+  return meta;
 }
 
 function injectMetadataIntoHtml(html, meta) {
@@ -1032,6 +1124,19 @@ function injectMetadataIntoHtml(html, meta) {
     hydrationScriptTag = `\n    <script id="__JITE_INITIAL_ROUTE__" type="application/json">${payload}</script>`;
   }
 
+  const structuredPayload =
+    meta.structuredData ||
+    buildStructuredDataGraph({
+      pageType: meta.pageType || 'home',
+      url: meta.canonicalUrl || meta.url,
+      title: meta.title,
+      description: meta.description,
+      vehicle: meta.vehicle || null,
+    });
+  const jsonLdScriptTag = `\n    <script id="__JITE_STRUCTURED_DATA__" type="application/ld+json">${JSON.stringify(
+    structuredPayload
+  ).replace(/</g, '\\u003c')}</script>`;
+
   const newMetaBlock = `
     <!-- Primary SEO Meta Tags -->
     <title>${safeTitle}</title>
@@ -1056,7 +1161,7 @@ function injectMetadataIntoHtml(html, meta) {
     <meta name="twitter:title" content="${safeTwitterTitle}" />
     <meta name="twitter:description" content="${safeTwitterDesc}" />
     <meta name="twitter:image" content="${safeTwitterImage}" />
-    <meta name="twitter:image:alt" content="${safeTwitterImageAlt}" />${hydrationScriptTag}`;
+    <meta name="twitter:image:alt" content="${safeTwitterImageAlt}" />${jsonLdScriptTag}${hydrationScriptTag}`;
 
   const cleaned = html
     .replace(/<title>[\s\S]*?<\/title>/gi, '')
@@ -1066,6 +1171,7 @@ function injectMetadataIntoHtml(html, meta) {
     .replace(/<meta\s+property=["']og:[^"']+["'][\s\S]*?>/gi, '')
     .replace(/<meta\s+name=["']twitter:[^"']+["'][\s\S]*?>/gi, '')
     .replace(/<link\s+rel=["']canonical["'][\s\S]*?>/gi, '')
+    .replace(/<script\s+id=["']__JITE_STRUCTURED_DATA__["'][\s\S]*?<\/script>/gi, '')
     .replace(/<script\s+id=["']__JITE_INITIAL_ROUTE__["'][\s\S]*?<\/script>/gi, '');
 
   if (cleaned.includes('<head>')) {
@@ -1166,6 +1272,22 @@ export default async function handler(req, res) {
       parsedReqUrl = new URL(rawUrl, DEFAULT_BASE_URL);
     } catch {
       parsedReqUrl = new URL('/', DEFAULT_BASE_URL);
+    }
+
+    if (
+      parsedReqUrl.searchParams.get('sitemap') === '1' ||
+      req.query?.sitemap === '1' ||
+      parsedReqUrl.pathname === '/sitemap.xml'
+    ) {
+      const liveVehicles = await fetchAllVehicles().catch(() => []);
+      const fallbackVehicles = loadFallbackVehicles();
+      const vehicles = liveVehicles.length > 0 ? liveVehicles : fallbackVehicles;
+      const xml = buildSitemapXml({ vehicles, baseUrl: DEFAULT_BASE_URL });
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=600, stale-while-revalidate=3600');
+      res.end(xml);
+      return;
     }
 
     const rewrittenPath = parsedReqUrl.searchParams.get('path');
