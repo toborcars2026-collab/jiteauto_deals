@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
   Search,
   X,
@@ -9,7 +9,6 @@ import {
 } from 'lucide-react';
 import { Vehicle } from '../types';
 import VehicleCard from './VehicleCard';
-import { formatCurrency } from '../utils';
 
 interface BrowseCarsPageProps {
   vehicles: Vehicle[];
@@ -57,8 +56,9 @@ export default function BrowseCarsPage({
 
   // Mobile Drawer State
   const [isFilterDrawerOpen, setIsFilterDrawerOpen] = useState(false);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
-  // Track and restore scroll position inside Browse Showroom
+  // Track and restore scroll position inside Browse Showroom (rAF + debounced to prevent synchronous scroll jank)
   useEffect(() => {
     try {
       const saved = sessionStorage.getItem(BROWSE_SCROLL_STORAGE_KEY);
@@ -70,14 +70,31 @@ export default function BrowseCarsPage({
       }
     } catch {}
 
-    const handleScroll = () => {
+    let scrollTimer: ReturnType<typeof setTimeout> | null = null;
+    let scrollRaf = 0;
+
+    const persistScroll = () => {
       try {
         sessionStorage.setItem(BROWSE_SCROLL_STORAGE_KEY, String(window.scrollY));
       } catch {}
     };
 
+    const handleScroll = () => {
+      if (scrollRaf) return;
+      scrollRaf = requestAnimationFrame(() => {
+        scrollRaf = 0;
+        if (scrollTimer) clearTimeout(scrollTimer);
+        scrollTimer = setTimeout(persistScroll, 180);
+      });
+    };
+
     window.addEventListener('scroll', handleScroll, { passive: true });
-    return () => window.removeEventListener('scroll', handleScroll);
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+      if (scrollRaf) cancelAnimationFrame(scrollRaf);
+      if (scrollTimer) clearTimeout(scrollTimer);
+      persistScroll();
+    };
   }, []);
 
   // When brand changes, reset model filter
@@ -152,6 +169,15 @@ export default function BrowseCarsPage({
     }
   };
 
+  // Precompute timestamp map so newest sort never parses Date strings inside comparator
+  const createdTsById = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const v of vehicles) {
+      map.set(v.id, v.createdAt ? new Date(v.createdAt).getTime() || 0 : 0);
+    }
+    return map;
+  }, [vehicles]);
+
   // Filter & Sort Pipeline
   const filteredVehicles = useMemo(() => {
     return vehicles
@@ -216,11 +242,11 @@ export default function BrowseCarsPage({
         if (sortBy === 'price_desc') return b.price - a.price;
         if (sortBy === 'year_desc') return b.year - a.year;
         if (sortBy === 'year_asc') return a.year - b.year;
-        // Default newest
-        return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+        return (createdTsById.get(b.id) || 0) - (createdTsById.get(a.id) || 0);
       });
   }, [
     vehicles,
+    createdTsById,
     searchTerm,
     selectedBrand,
     selectedModel,
@@ -288,6 +314,27 @@ export default function BrowseCarsPage({
     maxYear,
     sortBy,
   ]);
+
+  // Auto-advance progressive vehicle batches cleanly as the visitor scrolls toward the end
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || filteredVehicles.length <= visibleLimit || typeof IntersectionObserver === 'undefined') {
+      return;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setVisibleLimit((prev) => Math.min(filteredVehicles.length, prev + PAGE_BATCH_SIZE));
+            break;
+          }
+        }
+      },
+      { rootMargin: '500px 0px', threshold: 0.01 }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [filteredVehicles.length, visibleLimit]);
 
   const handleResetFilters = () => {
     setSearchTerm('');
@@ -727,7 +774,7 @@ export default function BrowseCarsPage({
             </div>
 
             {filteredVehicles.length > visibleLimit && (
-              <div className="mt-10 text-center">
+              <div ref={loadMoreSentinelRef} className="mt-10 text-center">
                 <button
                   type="button"
                   onClick={() => setVisibleLimit((prev) => prev + PAGE_BATCH_SIZE)}

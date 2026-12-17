@@ -929,6 +929,20 @@ export function getVehicleDetailSrcSet(url: string | undefined | null): string |
 // CLOUD FIRESTORE INTEGRATION & REAL-TIME SYNC
 // ============================================================================
 
+export interface PublicBootstrapResult {
+  vehicles: Vehicle[] | null;
+  totalActiveCount: number | null;
+  isPartial: boolean;
+  settings: BusinessSettings | null;
+  websiteContent: WebsiteContent | null;
+}
+
+const inflightBootstrapRequests: Record<'home' | 'full', Promise<PublicBootstrapResult | null> | null> = {
+  home: null,
+  full: null,
+};
+let inflightPublicVehiclesList: Promise<Vehicle[] | null> | null = null;
+
 function syncVehiclesCache(list: Vehicle[], authoritative = true): void {
   activeVehiclesCache = list;
   if (authoritative) {
@@ -946,60 +960,118 @@ function syncVehiclesCache(list: Vehicle[], authoritative = true): void {
 }
 
 /**
- * Subscribes in real-time to the active database (`vehicles` table in Supabase or collection in Firestore).
- * Any update (add, edit, delete) anywhere immediately updates all connected devices without resurrecting deleted rows.
- */
-/**
  * Fast single-round-trip bootstrap for public visitors via same-origin cached /api/bootstrap.
  * Populates vehicles + businessSettings without downloading Firebase or Supabase client SDKs.
  */
-export async function fetchPublicBootstrapFast(): Promise<{
-  vehicles: Vehicle[] | null;
-  settings: BusinessSettings | null;
-  websiteContent: WebsiteContent | null;
-} | null> {
+export async function fetchPublicBootstrapFast(
+  scope: 'home' | 'full' = 'full'
+): Promise<PublicBootstrapResult | null> {
   if (typeof window === 'undefined') return null;
-  try {
-    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutId = controller ? window.setTimeout(() => controller.abort(), 5000) : null;
-    const res = await fetch('/api/bootstrap', {
-      method: 'GET',
-      credentials: 'same-origin',
-      headers: { Accept: 'application/json' },
-      signal: controller?.signal,
-    });
-    if (timeoutId !== null) window.clearTimeout(timeoutId);
-    if (!res.ok) return null;
+  const existing = inflightBootstrapRequests[scope];
+  if (existing) return existing;
 
-    const payload = await res.json();
-    if (!payload || typeof payload !== 'object') return null;
+  const endpoint = scope === 'home' ? '/api/bootstrap?scope=home' : '/api/bootstrap';
+  const promise = (async (): Promise<PublicBootstrapResult | null> => {
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId = controller ? window.setTimeout(() => controller.abort(), 5000) : null;
+      const res = await fetch(endpoint, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+        signal: controller?.signal,
+      });
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      if (!res.ok) return null;
 
-    let normalizedVehicles: Vehicle[] | null = null;
-    if (Array.isArray(payload.vehicles) && payload.vehicles.length > 0) {
-      normalizedVehicles = payload.vehicles.map(normalizeVehicleData);
-      syncVehiclesCache(normalizedVehicles, true);
+      const payload = await res.json();
+      if (!payload || typeof payload !== 'object') return null;
+
+      const isPartial = Boolean(payload.isPartial);
+      const totalActiveCount =
+        typeof payload.totalActiveCount === 'number' && Number.isFinite(payload.totalActiveCount)
+          ? payload.totalActiveCount
+          : null;
+
+      let normalizedVehicles: Vehicle[] | null = null;
+      if (Array.isArray(payload.vehicles) && payload.vehicles.length > 0) {
+        normalizedVehicles = payload.vehicles.map(normalizeVehicleData);
+        if (!isPartial) {
+          syncVehiclesCache(normalizedVehicles, true);
+        } else if (activeVehiclesCache.length === 0) {
+          activeVehiclesCache = normalizedVehicles;
+        }
+      }
+
+      let mergedSettings: BusinessSettings | null = null;
+      if (payload.settings && typeof payload.settings === 'object') {
+        mergedSettings = { ...DEFAULT_BUSINESS_SETTINGS, ...payload.settings } as BusinessSettings;
+        try {
+          localStorage.setItem(SETTINGS_KEY, JSON.stringify(mergedSettings));
+        } catch {}
+      }
+
+      let mergedContent: WebsiteContent | null = null;
+      if (payload.websiteContent && typeof payload.websiteContent === 'object') {
+        mergedContent = mergeWebsiteContent(payload.websiteContent as Partial<WebsiteContent>);
+        try {
+          localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(mergedContent));
+        } catch {}
+      }
+
+      return {
+        vehicles: normalizedVehicles,
+        totalActiveCount,
+        isPartial,
+        settings: mergedSettings,
+        websiteContent: mergedContent,
+      };
+    } catch {
+      return null;
+    } finally {
+      inflightBootstrapRequests[scope] = null;
     }
+  })();
 
-    let mergedSettings: BusinessSettings | null = null;
-    if (payload.settings && typeof payload.settings === 'object') {
-      mergedSettings = { ...DEFAULT_BUSINESS_SETTINGS, ...payload.settings } as BusinessSettings;
-      try {
-        localStorage.setItem(SETTINGS_KEY, JSON.stringify(mergedSettings));
-      } catch {}
+  inflightBootstrapRequests[scope] = promise;
+  return promise;
+}
+
+/**
+ * Fetches the full public vehicle catalog via same-origin cached /api/vehicles
+ * without downloading Firebase or Supabase client SDKs.
+ */
+export async function fetchPublicVehiclesListFast(): Promise<Vehicle[] | null> {
+  if (typeof window === 'undefined') return null;
+  if (inflightPublicVehiclesList) return inflightPublicVehiclesList;
+
+  const promise = (async (): Promise<Vehicle[] | null> => {
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId = controller ? window.setTimeout(() => controller.abort(), 6000) : null;
+      const res = await fetch('/api/vehicles', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+        signal: controller?.signal,
+      });
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+      if (!res.ok) return null;
+
+      const list = await res.json();
+      if (!Array.isArray(list)) return null;
+      const normalized = list.map(normalizeVehicleData);
+      syncVehiclesCache(normalized, true);
+      return normalized;
+    } catch {
+      return null;
+    } finally {
+      inflightPublicVehiclesList = null;
     }
+  })();
 
-    let mergedContent: WebsiteContent | null = null;
-    if (payload.websiteContent && typeof payload.websiteContent === 'object') {
-      mergedContent = mergeWebsiteContent(payload.websiteContent as Partial<WebsiteContent>);
-      try {
-        localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(mergedContent));
-      } catch {}
-    }
-
-    return { vehicles: normalizedVehicles, settings: mergedSettings, websiteContent: mergedContent };
-  } catch {
-    return null;
-  }
+  inflightPublicVehiclesList = promise;
+  return promise;
 }
 
 /**
@@ -1179,6 +1251,7 @@ export async function fetchVehicles(): Promise<Vehicle[]> {
 
 /**
  * Fast targeted fetch for a single vehicle by slug or ID.
+ * Checks authoritative cache and same-origin /api/vehicles?lookup= first to avoid downloading Firebase SDKs.
  */
 export async function fetchSingleVehicle(identifier: string): Promise<Vehicle | null> {
   if (!identifier) return null;
@@ -1188,6 +1261,38 @@ export async function fetchSingleVehicle(identifier: string): Promise<Vehicle | 
     .replace(/^\/?(vehicles|car|v)\/?/, '')
     .replace(/\/+$/, '');
   if (!clean) return null;
+
+  if (hasAuthoritativeVehiclesSync && activeVehiclesCache.length > 0) {
+    const fromCache = findVehicleBySlugOrId(activeVehiclesCache, clean);
+    if (fromCache) return fromCache;
+  }
+
+  if (typeof window !== 'undefined') {
+    try {
+      const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timeoutId = controller ? window.setTimeout(() => controller.abort(), 4500) : null;
+      const apiRes = await fetch(`/api/vehicles?lookup=${encodeURIComponent(clean)}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+        signal: controller?.signal,
+      });
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
+
+      if (apiRes.ok) {
+        const payload = (await apiRes.json()) as { vehicle?: Vehicle | null };
+        if (payload?.vehicle) {
+          return normalizeVehicleData(payload.vehicle);
+        }
+        return null;
+      }
+      if (apiRes.status === 404) {
+        return null;
+      }
+    } catch {
+      // Fall through to SDK fallback only if server endpoint is unreachable or errored
+    }
+  }
 
   if (isSupabaseEnvConfigured()) {
     try {

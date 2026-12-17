@@ -30,12 +30,15 @@ const FIRESTORE_DATABASE_ID =
 let cachedBaseHtml = null;
 let cachedBaseHtmlTime = 0;
 let cachedBaseHtmlDeployId = null;
-const BASE_HTML_TTL_MS = 15 * 1000;
+const BASE_HTML_TTL_MS = 60 * 1000;
 
 let cachedFallbackVehicles = null;
 let firestoreVehiclesCache = null;
-let firestoreVehiclesCacheTime = 0;
-const FIRESTORE_CACHE_TTL_MS = 15 * 1000;
+let firestoreVehiclesFreshUntil = 0;
+let firestoreVehiclesStaleUntil = 0;
+let inflightRenderVehicles = null;
+const FIRESTORE_CACHE_FRESH_MS = 60 * 1000;
+const FIRESTORE_CACHE_STALE_MS = 10 * 60 * 1000;
 
 function safeDecodeURIComponent(str) {
   if (!str || typeof str !== 'string') return '';
@@ -842,68 +845,80 @@ async function fetchVehicleById(docId) {
   }
 }
 
-async function fetchAllVehiclesFromSupabase() {
-  if (!isSupabaseServerConfigured()) return [];
-  const now = Date.now();
-  if (firestoreVehiclesCache && now - firestoreVehiclesCacheTime < FIRESTORE_CACHE_TTL_MS) {
-    return firestoreVehiclesCache;
-  }
-  try {
-    const rows = await supabaseRest('vehicles?select=*&status=neq.Hidden&order=created_at.desc', {
-      useServiceRole: hasSupabaseServiceRole(),
-    });
-    const mapped = (Array.isArray(rows) ? rows : []).map((r) => mapVehicleRowToApp(r)).filter(Boolean);
-    if (mapped.length > 0) {
-      firestoreVehiclesCache = mapped;
-      firestoreVehiclesCacheTime = now;
+async function refreshAllVehiclesForRender() {
+  if (inflightRenderVehicles) return inflightRenderVehicles;
+  const run = (async () => {
+    const now = Date.now();
+    if (isSupabaseServerConfigured()) {
+      try {
+        const rows = await supabaseRest('vehicles?select=*&status=neq.Hidden&order=created_at.desc', {
+          useServiceRole: hasSupabaseServiceRole(),
+        });
+        const mapped = (Array.isArray(rows) ? rows : []).map((r) => mapVehicleRowToApp(r)).filter(Boolean);
+        if (mapped.length > 0) {
+          firestoreVehiclesCache = mapped;
+          firestoreVehiclesFreshUntil = now + FIRESTORE_CACHE_FRESH_MS;
+          firestoreVehiclesStaleUntil = now + FIRESTORE_CACHE_STALE_MS;
+        }
+        return mapped;
+      } catch {
+        return firestoreVehiclesCache || [];
+      }
     }
-    return mapped;
-  } catch {
-    return firestoreVehiclesCache || [];
-  }
+
+    const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents:runQuery`;
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 4000);
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'vehicles' }],
+          },
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!res.ok) return firestoreVehiclesCache || [];
+      const rows = await res.json();
+      if (!Array.isArray(rows)) return firestoreVehiclesCache || [];
+      const vehicles = [];
+      for (const row of rows) {
+        if (row && row.document) {
+          const parsed = parseFirestoreRestDocument(row.document);
+          if (parsed) vehicles.push(parsed);
+        }
+      }
+      if (vehicles.length > 0) {
+        firestoreVehiclesCache = vehicles;
+        firestoreVehiclesFreshUntil = now + FIRESTORE_CACHE_FRESH_MS;
+        firestoreVehiclesStaleUntil = now + FIRESTORE_CACHE_STALE_MS;
+      }
+      return vehicles;
+    } catch {
+      return firestoreVehiclesCache || [];
+    }
+  })().finally(() => {
+    inflightRenderVehicles = null;
+  });
+  inflightRenderVehicles = run;
+  return run;
 }
 
 async function fetchAllVehicles() {
-  if (isSupabaseServerConfigured()) {
-    return fetchAllVehiclesFromSupabase();
-  }
   const now = Date.now();
-  if (firestoreVehiclesCache && now - firestoreVehiclesCacheTime < FIRESTORE_CACHE_TTL_MS) {
-    return firestoreVehiclesCache;
-  }
-  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents:runQuery`;
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: 'vehicles' }],
-        },
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
-    if (!res.ok) return firestoreVehiclesCache || [];
-    const rows = await res.json();
-    if (!Array.isArray(rows)) return firestoreVehiclesCache || [];
-    const vehicles = [];
-    for (const row of rows) {
-      if (row && row.document) {
-        const parsed = parseFirestoreRestDocument(row.document);
-        if (parsed) vehicles.push(parsed);
-      }
+  if (firestoreVehiclesCache) {
+    if (now < firestoreVehiclesFreshUntil) {
+      return firestoreVehiclesCache;
     }
-    if (vehicles.length > 0) {
-      firestoreVehiclesCache = vehicles;
-      firestoreVehiclesCacheTime = now;
+    if (now < firestoreVehiclesStaleUntil) {
+      refreshAllVehiclesForRender().catch(() => {});
+      return firestoreVehiclesCache;
     }
-    return vehicles;
-  } catch {
-    return firestoreVehiclesCache || [];
   }
+  return refreshAllVehiclesForRender();
 }
 
 async function fetchSingleVehicle(cleanId, fallbackVehicles = []) {
@@ -1008,48 +1023,68 @@ function loadFallbackVehicles() {
 }
 
 let renderSettingsCache = null;
-let renderSettingsCacheTime = 0;
+let renderSettingsFreshUntil = 0;
+let renderSettingsStaleUntil = 0;
+let inflightRenderSettings = null;
+
+async function refreshPublicSettingsAndFaqsForRender() {
+  if (inflightRenderSettings) return inflightRenderSettings;
+  const run = (async () => {
+    const now = Date.now();
+    let settings = null;
+    let faqs = null;
+    let seo = null;
+
+    try {
+      if (isSupabaseServerConfigured()) {
+        const useSvc = hasSupabaseServiceRole();
+        const [bizRows, contentRows] = await Promise.all([
+          supabaseRest('website_settings?key=eq.business&select=data', { useServiceRole: useSvc }).catch(() => []),
+          supabaseRest('website_settings?key=eq.website_content&select=data', { useServiceRole: useSvc }).catch(() => []),
+        ]);
+        settings = Array.isArray(bizRows) && bizRows[0]?.data ? bizRows[0].data : null;
+        const wc = Array.isArray(contentRows) && contentRows[0]?.data ? contentRows[0].data : null;
+        faqs = Array.isArray(wc?.faqs) ? wc.faqs : null;
+        seo = wc?.seo || null;
+      } else {
+        const [bizDoc, contentDoc] = await Promise.all([
+          firestoreGetDocument('settings/business').catch(() => null),
+          firestoreGetDocument('settings/website_content').catch(() => null),
+        ]);
+        if (bizDoc) {
+          delete bizDoc._docId;
+          settings = bizDoc;
+        }
+        if (contentDoc) {
+          faqs = Array.isArray(contentDoc.faqs) ? contentDoc.faqs : null;
+          seo = contentDoc.seo || null;
+        }
+      }
+    } catch {}
+
+    renderSettingsCache = { settings, faqs, seo };
+    renderSettingsFreshUntil = now + FIRESTORE_CACHE_FRESH_MS;
+    renderSettingsStaleUntil = now + FIRESTORE_CACHE_STALE_MS;
+    return renderSettingsCache;
+  })().finally(() => {
+    inflightRenderSettings = null;
+  });
+  inflightRenderSettings = run;
+  return run;
+}
 
 async function fetchPublicSettingsAndFaqsForRender() {
   const now = Date.now();
-  if (renderSettingsCache && now - renderSettingsCacheTime < FIRESTORE_CACHE_TTL_MS) {
-    return renderSettingsCache;
-  }
-
-  let settings = null;
-  let faqs = null;
-  let seo = null;
-
-  try {
-    if (isSupabaseServerConfigured()) {
-      const useSvc = hasSupabaseServiceRole();
-      const [bizRows, contentRows] = await Promise.all([
-        supabaseRest('website_settings?key=eq.business&select=data', { useServiceRole: useSvc }).catch(() => []),
-        supabaseRest('website_settings?key=eq.website_content&select=data', { useServiceRole: useSvc }).catch(() => []),
-      ]);
-      settings = Array.isArray(bizRows) && bizRows[0]?.data ? bizRows[0].data : null;
-      const wc = Array.isArray(contentRows) && contentRows[0]?.data ? contentRows[0].data : null;
-      faqs = Array.isArray(wc?.faqs) ? wc.faqs : null;
-      seo = wc?.seo || null;
-    } else {
-      const [bizDoc, contentDoc] = await Promise.all([
-        firestoreGetDocument('settings/business').catch(() => null),
-        firestoreGetDocument('settings/website_content').catch(() => null),
-      ]);
-      if (bizDoc) {
-        delete bizDoc._docId;
-        settings = bizDoc;
-      }
-      if (contentDoc) {
-        faqs = Array.isArray(contentDoc.faqs) ? contentDoc.faqs : null;
-        seo = contentDoc.seo || null;
-      }
+  if (renderSettingsCache) {
+    if (now < renderSettingsFreshUntil) {
+      return renderSettingsCache;
     }
-  } catch {}
-
-  renderSettingsCache = { settings, faqs, seo };
-  renderSettingsCacheTime = now;
-  return renderSettingsCache;
+    if (now < renderSettingsStaleUntil) {
+      refreshPublicSettingsAndFaqsForRender().catch(() => {});
+      return renderSettingsCache;
+    }
+  }
+  return refreshPublicSettingsAndFaqsForRender();
 }
 
 async function resolveRouteMetadata(urlOrPath, fallbackVehicles = []) {
@@ -1211,6 +1246,14 @@ function injectMetadataIntoHtml(html, meta) {
   ).replace(/</g, '\\u003c')}</script>`;
 
   const safeRobots = escapeAttr(meta.robots || DEFAULT_INDEX_ROBOTS);
+  const primaryHeroPreload =
+    meta.vehicle && meta.image && !meta.image.includes('wide_cinematic_high_contrast_promotional_banner')
+      ? `\n    <link rel="preload" as="image" href="${escapeAttr(
+          meta.image.includes('res.cloudinary.com') && meta.image.includes('/image/upload/')
+            ? meta.image.replace(/\/image\/upload\/([^/]+\/)?/, '/image/upload/c_limit,w_1080,q_auto:good,f_auto/')
+            : meta.image
+        )}" fetchpriority="high" />`
+      : '';
 
   const newMetaBlock = `
     <!-- Primary SEO Meta Tags -->
@@ -1219,7 +1262,7 @@ function injectMetadataIntoHtml(html, meta) {
     <meta name="description" content="${safeDesc}" />
     <meta name="robots" content="${safeRobots}" />
     ${safeKeywords ? `<meta name="keywords" content="${safeKeywords}" />` : ''}
-    <link rel="canonical" href="${safeCanonical}" />
+    <link rel="canonical" href="${safeCanonical}" />${primaryHeroPreload}
 
     <!-- Open Graph / Facebook / WhatsApp / LinkedIn / Telegram -->
     <meta property="og:type" content="${meta.type || 'website'}" />

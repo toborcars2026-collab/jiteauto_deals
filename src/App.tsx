@@ -1,4 +1,4 @@
-import React, { useState, useEffect, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 'react';
 import { MessageSquare } from 'lucide-react';
 import Header from './components/Header';
 import Hero from './components/Hero';
@@ -18,6 +18,7 @@ import {
   getWebsiteContent,
   subscribeToWebsiteContent,
   fetchPublicBootstrapFast,
+  fetchPublicVehiclesListFast,
   isConstrainedNetworkClient,
   getWhatsAppLink,
   getGeneralConsultationMessage,
@@ -32,7 +33,7 @@ import {
   getVehicleCardSrcSet,
   getVehicleDetailSrcSet,
 } from './utils';
-import { generateVehicleMetadata, generateTabMetadata, updateClientMeta } from './metaHelper';
+import { generateVehicleMetadata, generateTabMetadata, updateClientMeta } from './clientMeta';
 
 // Code-split heavy modals and secondary views to keep initial homepage JS ultra-lightweight
 const VehicleDetailsModal = lazy(() => import('./components/VehicleDetailsModal'));
@@ -174,20 +175,24 @@ function resolveTabFromLocation(): NavigationTab {
 export default function App() {
   const [currentTab, setCurrentTab] = useState<NavigationTab>(() => resolveTabFromLocation());
   const [vehicles, setVehicles] = useState<Vehicle[]>(() => initialVehiclesList);
+  const [totalActiveCount, setTotalActiveCount] = useState<number | null>(null);
   const [businessSettings, setBusinessSettings] = useState<BusinessSettings>(() => getBusinessSettings());
   const [websiteContent, setWebsiteContent] = useState<WebsiteContent>(() => getWebsiteContent());
 
-  const buildSeoOverrides = (
-    settingsOverride: BusinessSettings = businessSettings,
-    contentOverride: WebsiteContent = websiteContent
-  ) => ({
-    businessName: settingsOverride.businessName,
-    siteTitle: contentOverride.seo?.siteTitle,
-    homeMetaDescription: contentOverride.seo?.homeMetaDescription,
-    defaultOgImageUrl: contentOverride.seo?.defaultOgImageUrl,
-    businessSettings: settingsOverride,
-    faqs: contentOverride.faqs,
-  });
+  const buildSeoOverrides = useCallback(
+    (
+      settingsOverride: BusinessSettings = businessSettings,
+      contentOverride: WebsiteContent = websiteContent
+    ) => ({
+      businessName: settingsOverride.businessName,
+      siteTitle: contentOverride.seo?.siteTitle,
+      homeMetaDescription: contentOverride.seo?.homeMetaDescription,
+      defaultOgImageUrl: contentOverride.seo?.defaultOgImageUrl,
+      businessSettings: settingsOverride,
+      faqs: contentOverride.faqs,
+    }),
+    [businessSettings, websiteContent]
+  );
 
   // Modal states - instantly initialized from URL if a vehicle link was tapped
   const [selectedVehicle, setSelectedVehicle] = useState<Vehicle | null>(() => {
@@ -220,51 +225,109 @@ export default function App() {
     return null;
   });
 
-  // Tab navigation handler with clean URL stack
-  const handleTabChange = (newTab: NavigationTab, replace: boolean = false) => {
-    // If already on the same tab and no modal is open, smooth scroll to top
-    if (currentTab === newTab && !isDetailsOpen && !isConsultantOpen && !isInspectionOpen) {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-      return;
-    }
-
-    const newState: AppHistoryState = {
-      tab: newTab,
-      modal: null,
-    };
-    const newUrl = getTabPath(newTab);
-
-    try {
-      if (replace) {
-        window.history.replaceState(newState, '', newUrl);
-      } else {
-        const currentHistState = window.history.state as AppHistoryState | null;
-        if (!currentHistState || currentHistState.tab !== newTab || currentHistState.modal) {
-          window.history.pushState(newState, '', newUrl);
-        }
-      }
-    } catch {}
-
-    setCurrentTab(newTab);
-    setIsDetailsOpen(false);
-    setSelectedVehicle(null);
-    setIsConsultantOpen(false);
-    setIsInspectionOpen(false);
-    setInspectionVehicle(null);
-
-    try {
-      sessionStorage.removeItem('jite_browse_scroll_y');
-    } catch {}
-
-    // Dynamic metadata & Schema.org JSON-LD update
-    const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
-    const meta = generateTabMetadata(newTab, origin, newUrl, buildSeoOverrides());
-    updateClientMeta(meta);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+  // Stable refs for callbacks so VehicleCard / memoized sections avoid unnecessary re-renders
+  const currentTabRef = useRef<NavigationTab>(currentTab);
+  currentTabRef.current = currentTab;
+  const vehiclesRef = useRef<Vehicle[]>(vehicles);
+  vehiclesRef.current = vehicles;
+  const businessSettingsRef = useRef<BusinessSettings>(businessSettings);
+  businessSettingsRef.current = businessSettings;
+  const websiteContentRef = useRef<WebsiteContent>(websiteContent);
+  websiteContentRef.current = websiteContent;
+  const modalOpenRef = useRef({
+    details: isDetailsOpen,
+    consultant: isConsultantOpen,
+    inspection: isInspectionOpen,
+  });
+  modalOpenRef.current = {
+    details: isDetailsOpen,
+    consultant: isConsultantOpen,
+    inspection: isInspectionOpen,
   };
+  const isPartialCatalogRef = useRef<boolean>(false);
+  const lastPublicSyncAtRef = useRef<number>(Date.now());
+  const isDisposedRef = useRef<boolean>(false);
+
+  const ensureFullCatalogLoaded = useCallback(async () => {
+    const fullList = await fetchPublicVehiclesListFast();
+    if (!isDisposedRef.current && fullList && fullList.length > 0) {
+      isPartialCatalogRef.current = false;
+      lastPublicSyncAtRef.current = Date.now();
+      setVehicles(fullList);
+      setTotalActiveCount(null);
+    }
+  }, []);
+
+  // Tab navigation handler with clean URL stack
+  const handleTabChange = useCallback(
+    (newTab: NavigationTab, replace: boolean = false) => {
+      const openState = modalOpenRef.current;
+      // If already on the same tab and no modal is open, smooth scroll to top
+      if (
+        currentTabRef.current === newTab &&
+        !openState.details &&
+        !openState.consultant &&
+        !openState.inspection
+      ) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      const newState: AppHistoryState = {
+        tab: newTab,
+        modal: null,
+      };
+      const newUrl = getTabPath(newTab);
+
+      try {
+        if (replace) {
+          window.history.replaceState(newState, '', newUrl);
+        } else {
+          const currentHistState = window.history.state as AppHistoryState | null;
+          if (!currentHistState || currentHistState.tab !== newTab || currentHistState.modal) {
+            window.history.pushState(newState, '', newUrl);
+          }
+        }
+      } catch {}
+
+      setCurrentTab(newTab);
+      setIsDetailsOpen(false);
+      setSelectedVehicle(null);
+      setIsConsultantOpen(false);
+      setIsInspectionOpen(false);
+      setInspectionVehicle(null);
+
+      try {
+        sessionStorage.removeItem('jite_browse_scroll_y');
+      } catch {}
+
+      // Dynamic metadata & Schema.org JSON-LD update
+      const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
+      const latestSettings = businessSettingsRef.current;
+      const latestContent = websiteContentRef.current;
+      const meta = generateTabMetadata(newTab, origin, newUrl, {
+        businessName: latestSettings.businessName,
+        siteTitle: latestContent.seo?.siteTitle,
+        homeMetaDescription: latestContent.seo?.homeMetaDescription,
+        defaultOgImageUrl: latestContent.seo?.defaultOgImageUrl,
+        businessSettings: latestSettings,
+        faqs: latestContent.faqs,
+      });
+      updateClientMeta(meta);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+
+      if (
+        (newTab === 'browse' || newTab === 'admin') &&
+        (isPartialCatalogRef.current || Date.now() - lastPublicSyncAtRef.current > 60_000)
+      ) {
+        void ensureFullCatalogLoaded();
+      }
+    },
+    [ensureFullCatalogLoaded]
+  );
 
   // Open Vehicle Details Modal (pushes history state for seamless Back button)
-  const handleViewDetails = (vehicle: Vehicle) => {
+  const handleViewDetails = useCallback((vehicle: Vehicle) => {
     const slug = getVehicleSlug(vehicle);
     const primaryImg = vehicle.images?.[0];
     if (primaryImg) {
@@ -276,7 +339,7 @@ export default function App() {
     }
 
     const newState: AppHistoryState = {
-      tab: currentTab,
+      tab: currentTabRef.current,
       modal: 'details',
       vehicleId: vehicle.id,
       vehicleSlug: slug,
@@ -291,24 +354,33 @@ export default function App() {
     setIsVehicleLoading(false);
     setVehicleFetchError(false);
     setIsDetailsOpen(true);
-    
+
     // Dynamic vehicle metadata update
     const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
     const meta = generateVehicleMetadata(vehicle, origin, newUrl);
     updateClientMeta(meta);
-  };
+  }, []);
 
   // Close Vehicle Details Modal (returns gracefully to previous catalog/page)
-  const handleCloseDetails = () => {
+  const handleCloseDetails = useCallback(() => {
     setIsDetailsOpen(false);
     setSelectedVehicle(null);
     setIsVehicleLoading(false);
     setVehicleFetchError(false);
-    const targetTab = currentTab || 'home';
+    const targetTab = currentTabRef.current || 'home';
     const targetUrl = getTabPath(targetTab);
 
     const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
-    const meta = generateTabMetadata(targetTab, origin, targetUrl, buildSeoOverrides());
+    const latestSettings = businessSettingsRef.current;
+    const latestContent = websiteContentRef.current;
+    const meta = generateTabMetadata(targetTab, origin, targetUrl, {
+      businessName: latestSettings.businessName,
+      siteTitle: latestContent.seo?.siteTitle,
+      homeMetaDescription: latestContent.seo?.homeMetaDescription,
+      defaultOgImageUrl: latestContent.seo?.defaultOgImageUrl,
+      businessSettings: latestSettings,
+      faqs: latestContent.faqs,
+    });
     updateClientMeta(meta);
 
     try {
@@ -328,19 +400,19 @@ export default function App() {
     try {
       window.history.replaceState({ tab: targetTab, modal: null }, '', targetUrl);
     } catch {}
-  };
+  }, []);
 
   // Open Consultant Modal
-  const handleOpenConsultant = (vehicle?: Vehicle | null) => {
+  const handleOpenConsultant = useCallback((vehicle?: Vehicle | null) => {
     setConsultantVehicle(vehicle || null);
     setIsConsultantOpen(true);
-  };
+  }, []);
 
   // Open Vehicle Inspection Modal ("BOOK INSPECTION")
-  const handleOpenInspection = (vehicle: Vehicle) => {
+  const handleOpenInspection = useCallback((vehicle: Vehicle) => {
     const slug = getVehicleSlug(vehicle);
     const newState: AppHistoryState = {
-      tab: currentTab,
+      tab: currentTabRef.current,
       modal: 'inspection',
       vehicleId: vehicle.id,
       vehicleSlug: slug,
@@ -352,13 +424,13 @@ export default function App() {
 
     setInspectionVehicle(vehicle);
     setIsInspectionOpen(true);
-  };
+  }, []);
 
   // Close Inspection Modal
-  const handleCloseInspection = () => {
+  const handleCloseInspection = useCallback(() => {
     setIsInspectionOpen(false);
     setInspectionVehicle(null);
-    const targetTab = currentTab || 'home';
+    const targetTab = currentTabRef.current || 'home';
     const targetUrl = getTabPath(targetTab);
 
     try {
@@ -378,7 +450,15 @@ export default function App() {
     try {
       window.history.replaceState({ tab: targetTab, modal: null }, '', targetUrl);
     } catch {}
-  };
+  }, []);
+
+  const handleBrowseCars = useCallback(() => handleTabChange('browse'), [handleTabChange]);
+  const handleFindMyCar = useCallback(() => handleTabChange('find-car'), [handleTabChange]);
+  const handleSourceCar = useCallback(() => handleTabChange('source-car'), [handleTabChange]);
+  const handleWhyJite = useCallback(() => handleTabChange('why-jite'), [handleTabChange]);
+  const handleHowItWorks = useCallback(() => handleTabChange('how-it-works'), [handleTabChange]);
+  const handleGoHome = useCallback(() => handleTabChange('home'), [handleTabChange]);
+  const handleOpenGeneralConsultant = useCallback(() => handleOpenConsultant(null), [handleOpenConsultant]);
 
   // 1. Initial Page Load and Data Prioritization
   useEffect(() => {
@@ -467,6 +547,7 @@ export default function App() {
       }
     }
 
+    isDisposedRef.current = false;
     let isDisposed = false;
     let unsubscribeVehicles: (() => void) | null = null;
     let unsubscribeSettings: (() => void) | null = null;
@@ -516,6 +597,8 @@ export default function App() {
 
       if (!unsubscribeVehicles) {
         unsubscribeVehicles = subscribeToVehicles((updatedVehicles) => {
+          isPartialCatalogRef.current = false;
+          setTotalActiveCount(null);
           applyLoadedVehicles(updatedVehicles);
         });
       }
@@ -537,17 +620,16 @@ export default function App() {
       }
     };
 
-    const scheduleIdleRealtimeAndPrefetch = (runRealtime: boolean) => {
+    const scheduleIdlePrefetch = (needsFullCatalogIdle: boolean) => {
       if (isDisposed) return;
       const constrained = isConstrainedNetworkClient();
       const onIdle = () => {
         if (isDisposed) return;
-        if (runRealtime && !constrained) {
-          startRealtimeSync();
-        }
         if (!constrained && initialTab !== 'admin') {
           import('./components/BrowseCarsPage').catch(() => {});
-          import('./components/VehicleDetailsModal').catch(() => {});
+          if (needsFullCatalogIdle && isPartialCatalogRef.current) {
+            void ensureFullCatalogLoaded();
+          }
         }
       };
 
@@ -560,7 +642,11 @@ export default function App() {
     };
 
     if (initialTab === 'admin') {
-      fetchVehicles().then(applyLoadedVehicles);
+      fetchVehicles().then((loaded) => {
+        isPartialCatalogRef.current = false;
+        setTotalActiveCount(null);
+        applyLoadedVehicles(loaded);
+      });
       fetchBusinessSettings().then((loadedSettings) => {
         if (!isDisposed && loadedSettings) {
           setBusinessSettings(loadedSettings);
@@ -568,11 +654,21 @@ export default function App() {
       });
       startRealtimeSync();
     } else {
+      const bootScope: 'home' | 'full' = initialTab === 'home' && !route.slugOrId ? 'home' : 'full';
       // Single-round-trip lightweight JSON bootstrap immediately on mount (zero Firebase/Supabase SDK JS needed)
-      fetchPublicBootstrapFast()
+      fetchPublicBootstrapFast(bootScope)
         .then((boot) => {
           if (isDisposed) return;
           const hasVehicles = Boolean(boot?.vehicles && boot.vehicles.length > 0);
+          if (boot?.isPartial) {
+            isPartialCatalogRef.current = true;
+            setTotalActiveCount(boot.totalActiveCount);
+          } else if (hasVehicles) {
+            isPartialCatalogRef.current = false;
+            setTotalActiveCount(null);
+          }
+          lastPublicSyncAtRef.current = Date.now();
+
           if (hasVehicles && boot?.vehicles) {
             applyLoadedVehicles(boot.vehicles);
           }
@@ -584,12 +680,12 @@ export default function App() {
           }
 
           if (!hasVehicles) {
-            // Immediate fallback to Firestore if /api/bootstrap was empty/unavailable
+            // Fallback to Firestore only if /api/bootstrap was empty/unavailable
             startRealtimeSync();
-            scheduleIdleRealtimeAndPrefetch(false);
+            scheduleIdlePrefetch(false);
           } else {
-            // Defer Firestore real-time listener attachment until browser is idle
-            scheduleIdleRealtimeAndPrefetch(true);
+            // Keep public visitors completely off heavy Firestore WebChannel SDKs
+            scheduleIdlePrefetch(Boolean(boot?.isPartial));
           }
         })
         .catch(() => {
@@ -599,16 +695,39 @@ export default function App() {
         });
     }
 
+    const handleVisibilityRefresh = () => {
+      if (isDisposed || document.visibilityState !== 'visible') return;
+      if (currentTabRef.current === 'admin' || isConstrainedNetworkClient()) return;
+      if (Date.now() - lastPublicSyncAtRef.current < 60_000) return;
+
+      lastPublicSyncAtRef.current = Date.now();
+      if (isPartialCatalogRef.current && currentTabRef.current === 'home') {
+        void fetchPublicBootstrapFast('home').then((boot) => {
+          if (!isDisposed && boot?.vehicles && boot.vehicles.length > 0 && isPartialCatalogRef.current) {
+            setVehicles(boot.vehicles);
+            if (typeof boot.totalActiveCount === 'number') {
+              setTotalActiveCount(boot.totalActiveCount);
+            }
+          }
+        });
+      } else {
+        void ensureFullCatalogLoaded();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityRefresh);
+
     return () => {
       isDisposed = true;
+      isDisposedRef.current = true;
       const cic = (window as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
       if (idleCallbackId !== null && typeof cic === 'function') cic(idleCallbackId);
       if (syncTimeoutId !== null) window.clearTimeout(syncTimeoutId);
+      document.removeEventListener('visibilitychange', handleVisibilityRefresh);
       unsubscribeVehicles?.();
       unsubscribeSettings?.();
       unsubscribeContent?.();
     };
-  }, []);
+  }, [ensureFullCatalogLoaded]);
 
   // 2. Sequential Browser / Phone Back & Forward Listener
   useEffect(() => {
@@ -629,6 +748,9 @@ export default function App() {
 
         if (state?.tab) {
           setCurrentTab(state.tab);
+          if ((state.tab === 'browse' || state.tab === 'admin') && isPartialCatalogRef.current) {
+            void ensureFullCatalogLoaded();
+          }
         }
         return;
       }
@@ -640,12 +762,20 @@ export default function App() {
 
         if (state.vehicleSlug || state.vehicleId) {
           const targetIdentifier = state.vehicleSlug || state.vehicleId || '';
-          const matched = findVehicleBySlugOrId(vehicles, targetIdentifier);
+          const matched = findVehicleBySlugOrId(vehiclesRef.current, targetIdentifier);
           if (matched) {
             setSelectedVehicle(matched);
+            setIsVehicleLoading(false);
             setIsDetailsOpen(true);
           } else {
             setIsDetailsOpen(true);
+            setIsVehicleLoading(true);
+            fetchSingleVehicle(targetIdentifier)
+              .then((resolved) => {
+                if (resolved) setSelectedVehicle(resolved);
+                setIsVehicleLoading(false);
+              })
+              .catch(() => setIsVehicleLoading(false));
           }
         } else {
           setIsDetailsOpen(true);
@@ -654,7 +784,7 @@ export default function App() {
         setIsDetailsOpen(false);
         if (state.vehicleSlug || state.vehicleId) {
           const targetIdentifier = state.vehicleSlug || state.vehicleId || '';
-          const matched = findVehicleBySlugOrId(vehicles, targetIdentifier);
+          const matched = findVehicleBySlugOrId(vehiclesRef.current, targetIdentifier);
           if (matched) {
             setInspectionVehicle(matched);
             setIsInspectionOpen(true);
@@ -665,7 +795,7 @@ export default function App() {
 
     window.addEventListener('popstate', handlePopState);
     return () => window.removeEventListener('popstate', handlePopState);
-  }, [vehicles]);
+  }, [ensureFullCatalogLoaded]);
 
   // Sync dynamic client meta & Schema.org JSON-LD when settings or CMS content finish hydrating
   useEffect(() => {
@@ -673,7 +803,7 @@ export default function App() {
     const origin = typeof window !== 'undefined' ? window.location.origin : undefined;
     const path = getTabPath(currentTab);
     updateClientMeta(generateTabMetadata(currentTab, origin, path, buildSeoOverrides()));
-  }, [currentTab, businessSettings, websiteContent, isDetailsOpen, isVehicleLoading]);
+  }, [currentTab, businessSettings, websiteContent, isDetailsOpen, isVehicleLoading, buildSeoOverrides]);
 
   return (
     <div className="min-h-screen bg-slate-950 flex flex-col font-sans text-slate-900 selection:bg-amber-400 selection:text-slate-950">
@@ -681,7 +811,7 @@ export default function App() {
       <Header
         currentTab={currentTab}
         setCurrentTab={handleTabChange}
-        onOpenConsultation={() => handleOpenConsultant(null)}
+        onOpenConsultation={handleOpenGeneralConsultant}
         businessSettings={businessSettings}
       />
 
@@ -694,36 +824,37 @@ export default function App() {
             <Hero
               vehicles={vehicles}
               websiteContent={websiteContent}
-              onBrowseCars={() => handleTabChange('browse')}
-              onTalkToConsultant={() => handleOpenConsultant(null)}
-              onFindMyCar={() => handleTabChange('find-car')}
+              onBrowseCars={handleBrowseCars}
+              onTalkToConsultant={handleOpenGeneralConsultant}
+              onFindMyCar={handleFindMyCar}
               onViewVehicleDetails={handleViewDetails}
             />
 
             {/* 2. Vehicle Consultancy Services */}
             <ThreePaths
               websiteContent={websiteContent}
-              onBrowseCars={() => handleTabChange('browse')}
-              onFindMyCar={() => handleTabChange('find-car')}
-              onSourceCar={() => handleTabChange('source-car')}
+              onBrowseCars={handleBrowseCars}
+              onFindMyCar={handleFindMyCar}
+              onSourceCar={handleSourceCar}
             />
 
             {/* 3. Featured & Available Vehicles (Partner Network) */}
             <FeaturedVehicles
               vehicles={vehicles}
+              totalActiveCount={totalActiveCount}
               websiteContent={websiteContent}
               onViewDetails={handleViewDetails}
-              onBrowseAll={() => handleTabChange('browse')}
+              onBrowseAll={handleBrowseCars}
               onBookInspection={handleOpenInspection}
-              onFindMyCar={() => handleTabChange('find-car')}
+              onFindMyCar={handleFindMyCar}
             />
 
             {/* 4. Final Call to Action */}
             <FinalConversionSection
               websiteContent={websiteContent}
-              onBrowseCars={() => handleTabChange('browse')}
-              onFindMyCar={() => handleTabChange('find-car')}
-              onTalkToConsultant={() => handleOpenConsultant(null)}
+              onBrowseCars={handleBrowseCars}
+              onFindMyCar={handleFindMyCar}
+              onTalkToConsultant={handleOpenGeneralConsultant}
             />
           </div>
         )}
@@ -735,9 +866,9 @@ export default function App() {
               vehicles={vehicles}
               onViewDetails={handleViewDetails}
               onBookInspection={handleOpenInspection}
-              onFindMyCar={() => handleTabChange('find-car')}
-              onSourceCar={() => handleTabChange('source-car')}
-              onGoHome={() => handleTabChange('home')}
+              onFindMyCar={handleFindMyCar}
+              onSourceCar={handleSourceCar}
+              onGoHome={handleGoHome}
             />
           </Suspense>
         )}
@@ -746,8 +877,8 @@ export default function App() {
         {currentTab === 'find-car' && (
           <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center"><div className="h-8 w-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" /></div>}>
             <FindMyCarPage
-              onGoHome={() => handleTabChange('home')}
-              onBrowseCars={() => handleTabChange('browse')}
+              onGoHome={handleGoHome}
+              onBrowseCars={handleBrowseCars}
               businessSettings={businessSettings}
             />
           </Suspense>
@@ -757,8 +888,8 @@ export default function App() {
         {currentTab === 'source-car' && (
           <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center"><div className="h-8 w-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" /></div>}>
             <SourceCarPage
-              onGoHome={() => handleTabChange('home')}
-              onBrowseCars={() => handleTabChange('browse')}
+              onGoHome={handleGoHome}
+              onBrowseCars={handleBrowseCars}
               businessSettings={businessSettings}
             />
           </Suspense>
@@ -769,11 +900,11 @@ export default function App() {
           <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center"><div className="h-8 w-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" /></div>}>
             <WhyJitePage
               websiteContent={websiteContent}
-              onGoHome={() => handleTabChange('home')}
-              onBrowseCars={() => handleTabChange('browse')}
-              onFindMyCar={() => handleTabChange('find-car')}
-              onHowItWorks={() => handleTabChange('how-it-works')}
-              onTalkToConsultant={() => handleOpenConsultant(null)}
+              onGoHome={handleGoHome}
+              onBrowseCars={handleBrowseCars}
+              onFindMyCar={handleFindMyCar}
+              onHowItWorks={handleHowItWorks}
+              onTalkToConsultant={handleOpenGeneralConsultant}
             />
           </Suspense>
         )}
@@ -782,18 +913,18 @@ export default function App() {
         {currentTab === 'how-it-works' && (
           <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center"><div className="h-8 w-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" /></div>}>
             <HowItWorksPage
-              onGoHome={() => handleTabChange('home')}
-              onTalkToConsultant={() => handleOpenConsultant(null)}
-              onFindMyCar={() => handleTabChange('find-car')}
-              onBrowseCars={() => handleTabChange('browse')}
+              onGoHome={handleGoHome}
+              onTalkToConsultant={handleOpenGeneralConsultant}
+              onFindMyCar={handleFindMyCar}
+              onBrowseCars={handleBrowseCars}
             />
             <HowItWorks
               websiteContent={websiteContent}
-              onOpenConsultant={() => handleOpenConsultant(null)}
+              onOpenConsultant={handleOpenGeneralConsultant}
             />
             <RealProofSection
-              onFindMyCar={() => handleTabChange('find-car')}
-              onSourceCar={() => handleTabChange('source-car')}
+              onFindMyCar={handleFindMyCar}
+              onSourceCar={handleSourceCar}
             />
           </Suspense>
         )}
@@ -804,10 +935,10 @@ export default function App() {
             <ReviewsPage
               businessSettings={businessSettings}
               websiteContent={websiteContent}
-              onGoHome={() => handleTabChange('home')}
-              onBrowseCars={() => handleTabChange('browse')}
-              onFindMyCar={() => handleTabChange('find-car')}
-              onTalkToConsultant={() => handleOpenConsultant(null)}
+              onGoHome={handleGoHome}
+              onBrowseCars={handleBrowseCars}
+              onFindMyCar={handleFindMyCar}
+              onTalkToConsultant={handleOpenGeneralConsultant}
             />
           </Suspense>
         )}
@@ -817,10 +948,10 @@ export default function App() {
           <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center"><div className="h-8 w-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" /></div>}>
             <FaqPage
               websiteContent={websiteContent}
-              onGoHome={() => handleTabChange('home')}
-              onBrowseCars={() => handleTabChange('browse')}
-              onFindMyCar={() => handleTabChange('find-car')}
-              onTalkToConsultant={() => handleOpenConsultant(null)}
+              onGoHome={handleGoHome}
+              onBrowseCars={handleBrowseCars}
+              onFindMyCar={handleFindMyCar}
+              onTalkToConsultant={handleOpenGeneralConsultant}
             />
           </Suspense>
         )}
@@ -829,15 +960,15 @@ export default function App() {
         {currentTab === 'about' && (
           <Suspense fallback={<div className="min-h-[60vh] flex items-center justify-center"><div className="h-8 w-8 rounded-full border-2 border-amber-500 border-t-transparent animate-spin" /></div>}>
             <AboutPage
-              onGoHome={() => handleTabChange('home')}
-              onTalkToConsultant={() => handleOpenConsultant(null)}
-              onBrowseCars={() => handleTabChange('browse')}
-              onFindMyCar={() => handleTabChange('find-car')}
+              onGoHome={handleGoHome}
+              onTalkToConsultant={handleOpenGeneralConsultant}
+              onBrowseCars={handleBrowseCars}
+              onFindMyCar={handleFindMyCar}
               businessSettings={businessSettings}
             />
             <AboutFounder
               websiteContent={websiteContent}
-              onTalkToConsultant={() => handleOpenConsultant(null)}
+              onTalkToConsultant={handleOpenGeneralConsultant}
               businessSettings={businessSettings}
             />
           </Suspense>
@@ -849,7 +980,7 @@ export default function App() {
             <AdminPanel
               vehicles={vehicles}
               setVehicles={setVehicles}
-              onCancel={() => handleTabChange('home')}
+              onCancel={handleGoHome}
             />
           </Suspense>
         )}
@@ -858,7 +989,7 @@ export default function App() {
       {/* Global Footer */}
       <Footer
         onNavigate={handleTabChange}
-        onOpenConsultation={() => handleOpenConsultant(null)}
+        onOpenConsultation={handleOpenGeneralConsultant}
         businessSettings={businessSettings}
         websiteContent={websiteContent}
       />

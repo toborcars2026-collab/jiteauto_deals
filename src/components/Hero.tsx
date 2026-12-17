@@ -31,7 +31,7 @@ export default function Hero({
   onFindMyCar,
   onViewVehicleDetails,
 }: HeroProps) {
-  const { reducedMotion, enableCinematicMotion } = useAdaptiveMotion();
+  const { reducedMotion, enableCinematicMotion, lowPowerMode } = useAdaptiveMotion();
   const slideshowVehicles = useMemo(() => getSlideshowVehicles(vehicles), [vehicles]);
   const count = slideshowVehicles.length;
 
@@ -362,7 +362,9 @@ export default function Hero({
         />
         <div className="absolute inset-0 bg-gradient-to-r from-slate-950 via-slate-950/90 to-slate-950/55" />
         <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-slate-950/60" />
-        <div className="absolute top-0 right-1/4 w-[28rem] h-[28rem] bg-amber-500/10 rounded-full blur-3xl" />
+        {!lowPowerMode && (
+          <div className="absolute top-0 right-1/4 w-[28rem] h-[28rem] bg-amber-500/10 rounded-full blur-3xl" />
+        )}
       </div>
 
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 relative z-10">
@@ -473,10 +475,15 @@ export default function Hero({
                       const slideKey = `${veh.id}-${idx}`;
                       const isErrored = Boolean(failedImages[slideKey]);
                       const descriptiveAlt = `${veh.year} ${veh.make} ${veh.model} (${veh.condition || 'Foreign Used'}) in ${veh.location || 'Nigeria'} — Jite Auto Deals`;
+                      const slideLqip =
+                        idx === trackIndex || Math.abs(idx - trackIndex) <= 1
+                          ? getLqipImageUrl(veh.images?.[0])
+                          : null;
                       return (
                         <div
                           key={slideKey}
-                          className="relative w-full h-full flex-none shrink-0 overflow-hidden bg-slate-900"
+                          className="relative w-full h-full flex-none shrink-0 overflow-hidden bg-slate-900 bg-cover bg-center"
+                          style={!isErrored && slideLqip ? { backgroundImage: `url("${slideLqip}")` } : undefined}
                         >
                           {isErrored ? (
                             <VehicleImageFallback
@@ -484,43 +491,29 @@ export default function Hero({
                               subtitle={veh.location || 'Nigeria'}
                             />
                           ) : (
-                            <>
-                              {(idx === trackIndex || Math.abs(idx - trackIndex) <= 1) && getLqipImageUrl(veh.images?.[0]) && (
-                                <img
-                                  src={getLqipImageUrl(veh.images?.[0])!}
-                                  alt=""
-                                  aria-hidden="true"
-                                  width={640}
-                                  height={440}
-                                  decoding="async"
-                                  className="absolute inset-0 w-full h-full object-cover scale-105 blur-md select-none pointer-events-none"
-                                  referrerPolicy="no-referrer"
-                                />
-                              )}
-                              <img
-                                src={imageSrc}
-                                srcSet={getVehicleCardSrcSet(veh.images?.[0])}
-                                sizes="(max-width: 640px) 92vw, (max-width: 1024px) 48vw, 560px"
-                                width={640}
-                                height={440}
-                                alt={descriptiveAlt}
-                                referrerPolicy="no-referrer"
-                                loading={idx === trackIndex ? 'eager' : 'lazy'}
-                                fetchPriority={idx === trackIndex ? 'high' : 'low'}
-                                decoding="async"
-                                onError={() =>
-                                  setFailedImages((prev) => ({ ...prev, [slideKey]: true }))
-                                }
-                                className="relative z-[1] w-full h-full object-cover select-none pointer-events-none"
-                                draggable={false}
-                              />
-                            </>
+                            <img
+                              src={imageSrc}
+                              srcSet={getVehicleCardSrcSet(veh.images?.[0])}
+                              sizes="(max-width: 640px) 92vw, (max-width: 1024px) 48vw, 560px"
+                              width={640}
+                              height={440}
+                              alt={descriptiveAlt}
+                              referrerPolicy="no-referrer"
+                              loading={idx === trackIndex ? 'eager' : 'lazy'}
+                              fetchPriority={idx === trackIndex ? 'high' : 'low'}
+                              decoding="async"
+                              onError={() =>
+                                setFailedImages((prev) => ({ ...prev, [slideKey]: true }))
+                              }
+                              className="relative z-[1] w-full h-full object-cover select-none pointer-events-none"
+                              draggable={false}
+                            />
                           )}
 
                           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-slate-950/20 pointer-events-none" />
 
                           <div className="absolute top-3.5 left-3.5 z-10 pointer-events-none">
-                            <span className="px-2.5 py-1 text-[11px] font-mono font-bold uppercase tracking-wider rounded-md bg-slate-950/85 text-amber-300 border border-white/10 backdrop-blur-sm">
+                            <span className="px-2.5 py-1 text-[11px] font-mono font-bold uppercase tracking-wider rounded-md bg-slate-950/90 text-amber-300 border border-white/10">
                               {veh.condition || 'Foreign Used'}
                             </span>
                           </div>

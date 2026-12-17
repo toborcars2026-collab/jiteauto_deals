@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import crypto from 'crypto';
 import {
   verifyRequestAdmin,
   extractBearerToken,
@@ -29,122 +30,417 @@ import { sanitizePublicHttpUrl, sanitizeImageSrcUrl } from '../lib/url-safety.js
 
 const DATA_DIR = path.join(process.cwd(), 'data_store');
 
-const PUBLIC_CACHE_TTL_MS = 15_000;
+const PUBLIC_CACHE_FRESH_MS = 60_000;
+const PUBLIC_CACHE_STALE_MS = 10 * 60_000;
 const publicMemoryCache = {
-  vehicles: { data: null, expiresAt: 0 },
-  businessSettings: { data: null, expiresAt: 0 },
-  websiteContent: { data: null, expiresAt: 0 },
+  vehicles: { data: null, freshUntil: 0, staleUntil: 0, etag: '', json: '' },
+  businessSettings: { data: null, freshUntil: 0, staleUntil: 0 },
+  websiteContent: { data: null, freshUntil: 0, staleUntil: 0 },
 };
+const inflightPublicFetches = {
+  vehicles: null,
+  businessSettings: null,
+  websiteContent: null,
+};
+
+function computeWeakEtag(str) {
+  const hash = crypto.createHash('sha1').update(str).digest('base64url').slice(0, 16);
+  return `W/"${hash}"`;
+}
+
+function sendJsonWithEtag(req, res, payloadOrJson, statusCode = 200, precomputedEtag = '') {
+  const json = typeof payloadOrJson === 'string' ? payloadOrJson : JSON.stringify(payloadOrJson);
+  const etag = precomputedEtag || computeWeakEtag(json);
+  res.setHeader('ETag', etag);
+  res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=300');
+  const ifNoneMatch = req.headers?.['if-none-match'];
+  if (ifNoneMatch && String(ifNoneMatch).trim() === etag) {
+    res.statusCode = 304;
+    res.end();
+    return;
+  }
+  res.statusCode = statusCode;
+  res.end(json);
+}
 
 function invalidatePublicCache(scope = 'all') {
   if (scope === 'all' || scope === 'vehicles') {
-    publicMemoryCache.vehicles = { data: null, expiresAt: 0 };
+    publicMemoryCache.vehicles = { data: null, freshUntil: 0, staleUntil: 0, etag: '', json: '' };
+    inflightPublicFetches.vehicles = null;
   }
   if (scope === 'all' || scope === 'business-settings') {
-    publicMemoryCache.businessSettings = { data: null, expiresAt: 0 };
+    publicMemoryCache.businessSettings = { data: null, freshUntil: 0, staleUntil: 0 };
+    inflightPublicFetches.businessSettings = null;
   }
   if (scope === 'all' || scope === 'website-content') {
-    publicMemoryCache.websiteContent = { data: null, expiresAt: 0 };
+    publicMemoryCache.websiteContent = { data: null, freshUntil: 0, staleUntil: 0 };
+    inflightPublicFetches.websiteContent = null;
   }
+}
+
+async function refreshPublicVehicles(supabaseActive) {
+  if (inflightPublicFetches.vehicles) {
+    return inflightPublicFetches.vehicles;
+  }
+  const run = (async () => {
+    const now = Date.now();
+    if (supabaseActive) {
+      try {
+        const vehicles = await fetchVehiclesFromSupabase({ includeHidden: false });
+        const json = JSON.stringify(vehicles);
+        publicMemoryCache.vehicles = {
+          data: vehicles,
+          freshUntil: now + PUBLIC_CACHE_FRESH_MS,
+          staleUntil: now + PUBLIC_CACHE_STALE_MS,
+          etag: computeWeakEtag(json),
+          json,
+        };
+        writeStore('vehicles', vehicles);
+        return vehicles;
+      } catch {
+        const cached = readStore('vehicles');
+        const list = (Array.isArray(cached) ? cached : [])
+          .map(normalizeVehicle)
+          .filter((v) => v && v.id && v.status !== 'Hidden');
+        return list;
+      }
+    }
+
+    const fsVehicles = await firestoreQueryCollection('vehicles');
+    const byId = new Map();
+    for (const fsCar of fsVehicles.map(normalizeVehicle)) {
+      if (!fsCar || !fsCar.id) continue;
+      byId.set(fsCar.id, fsCar);
+    }
+    const allVehicles = Array.from(byId.values());
+    const publicVehicles = allVehicles.filter((v) => v.status !== 'Hidden');
+    const json = JSON.stringify(publicVehicles);
+    publicMemoryCache.vehicles = {
+      data: publicVehicles,
+      freshUntil: now + PUBLIC_CACHE_FRESH_MS,
+      staleUntil: now + PUBLIC_CACHE_STALE_MS,
+      etag: computeWeakEtag(json),
+      json,
+    };
+    writeStore('vehicles', allVehicles);
+    return publicVehicles;
+  })().finally(() => {
+    inflightPublicFetches.vehicles = null;
+  });
+
+  inflightPublicFetches.vehicles = run;
+  return run;
 }
 
 async function getPublicVehiclesFast(supabaseActive) {
   const now = Date.now();
-  if (Array.isArray(publicMemoryCache.vehicles.data) && now < publicMemoryCache.vehicles.expiresAt) {
-    return publicMemoryCache.vehicles.data;
-  }
-
-  if (supabaseActive) {
-    try {
-      const vehicles = await fetchVehiclesFromSupabase({ includeHidden: false });
-      publicMemoryCache.vehicles = { data: vehicles, expiresAt: now + PUBLIC_CACHE_TTL_MS };
-      writeStore('vehicles', vehicles);
-      return vehicles;
-    } catch {
-      const cached = readStore('vehicles');
-      return (Array.isArray(cached) ? cached : [])
-        .map(normalizeVehicle)
-        .filter((v) => v && v.id && v.status !== 'Hidden');
+  const entry = publicMemoryCache.vehicles;
+  if (Array.isArray(entry.data)) {
+    if (now < entry.freshUntil) {
+      return entry.data;
+    }
+    if (now < entry.staleUntil) {
+      refreshPublicVehicles(supabaseActive).catch(() => {});
+      return entry.data;
     }
   }
+  return refreshPublicVehicles(supabaseActive);
+}
 
-  const fsVehicles = await firestoreQueryCollection('vehicles');
-  const byId = new Map();
-  for (const fsCar of fsVehicles.map(normalizeVehicle)) {
-    if (!fsCar || !fsCar.id) continue;
-    byId.set(fsCar.id, fsCar);
+async function refreshPublicBusinessSettings(supabaseActive) {
+  if (inflightPublicFetches.businessSettings) {
+    return inflightPublicFetches.businessSettings;
   }
-  const allVehicles = Array.from(byId.values());
-  const publicVehicles = allVehicles.filter((v) => v.status !== 'Hidden');
-  publicMemoryCache.vehicles = { data: publicVehicles, expiresAt: now + PUBLIC_CACHE_TTL_MS };
-  writeStore('vehicles', allVehicles);
-  return publicVehicles;
+  const run = (async () => {
+    const now = Date.now();
+    if (supabaseActive) {
+      try {
+        const rows = await supabaseRest('website_settings?key=eq.business&select=data,updated_at', {
+          useServiceRole: hasSupabaseServiceRole(),
+        });
+        const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+        if (row && row.data && Object.keys(row.data).length > 0) {
+          publicMemoryCache.businessSettings = {
+            data: row.data,
+            freshUntil: now + PUBLIC_CACHE_FRESH_MS,
+            staleUntil: now + PUBLIC_CACHE_STALE_MS,
+          };
+          writeStore('business-settings', row.data);
+          return row.data;
+        }
+      } catch {}
+    } else {
+      try {
+        const fsDoc = await firestoreGetDocument('settings/business');
+        if (fsDoc) {
+          delete fsDoc._docId;
+          publicMemoryCache.businessSettings = {
+            data: fsDoc,
+            freshUntil: now + PUBLIC_CACHE_FRESH_MS,
+            staleUntil: now + PUBLIC_CACHE_STALE_MS,
+          };
+          writeStore('business-settings', fsDoc);
+          return fsDoc;
+        }
+      } catch {}
+    }
+    return readStore('business-settings') || null;
+  })().finally(() => {
+    inflightPublicFetches.businessSettings = null;
+  });
+  inflightPublicFetches.businessSettings = run;
+  return run;
 }
 
 async function getPublicBusinessSettingsFast(supabaseActive) {
   const now = Date.now();
-  if (publicMemoryCache.businessSettings.data && now < publicMemoryCache.businessSettings.expiresAt) {
-    return publicMemoryCache.businessSettings.data;
+  const entry = publicMemoryCache.businessSettings;
+  if (entry.data) {
+    if (now < entry.freshUntil) return entry.data;
+    if (now < entry.staleUntil) {
+      refreshPublicBusinessSettings(supabaseActive).catch(() => {});
+      return entry.data;
+    }
   }
+  return refreshPublicBusinessSettings(supabaseActive);
+}
 
-  if (supabaseActive) {
-    try {
-      const rows = await supabaseRest('website_settings?key=eq.business&select=data,updated_at', {
-        useServiceRole: hasSupabaseServiceRole(),
-      });
-      const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
-      if (row && row.data && Object.keys(row.data).length > 0) {
-        publicMemoryCache.businessSettings = { data: row.data, expiresAt: now + PUBLIC_CACHE_TTL_MS };
-        writeStore('business-settings', row.data);
-        return row.data;
-      }
-    } catch {}
-  } else {
-    try {
-      const fsDoc = await firestoreGetDocument('settings/business');
-      if (fsDoc) {
-        delete fsDoc._docId;
-        publicMemoryCache.businessSettings = { data: fsDoc, expiresAt: now + PUBLIC_CACHE_TTL_MS };
-        writeStore('business-settings', fsDoc);
-        return fsDoc;
-      }
-    } catch {}
+async function refreshPublicWebsiteContent(supabaseActive) {
+  if (inflightPublicFetches.websiteContent) {
+    return inflightPublicFetches.websiteContent;
   }
-
-  return readStore('business-settings') || null;
+  const run = (async () => {
+    const now = Date.now();
+    if (supabaseActive) {
+      try {
+        const rows = await supabaseRest('website_settings?key=eq.website_content&select=data,updated_at', {
+          useServiceRole: hasSupabaseServiceRole(),
+        });
+        const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+        if (row && row.data && Object.keys(row.data).length > 0) {
+          publicMemoryCache.websiteContent = {
+            data: row.data,
+            freshUntil: now + PUBLIC_CACHE_FRESH_MS,
+            staleUntil: now + PUBLIC_CACHE_STALE_MS,
+          };
+          writeStore('website-content', row.data);
+          return row.data;
+        }
+      } catch {}
+    } else {
+      try {
+        const fsDoc = await firestoreGetDocument('settings/website_content');
+        if (fsDoc) {
+          delete fsDoc._docId;
+          publicMemoryCache.websiteContent = {
+            data: fsDoc,
+            freshUntil: now + PUBLIC_CACHE_FRESH_MS,
+            staleUntil: now + PUBLIC_CACHE_STALE_MS,
+          };
+          writeStore('website-content', fsDoc);
+          return fsDoc;
+        }
+      } catch {}
+    }
+    return readStore('website-content') || null;
+  })().finally(() => {
+    inflightPublicFetches.websiteContent = null;
+  });
+  inflightPublicFetches.websiteContent = run;
+  return run;
 }
 
 async function getPublicWebsiteContentFast(supabaseActive) {
   const now = Date.now();
-  if (publicMemoryCache.websiteContent.data && now < publicMemoryCache.websiteContent.expiresAt) {
-    return publicMemoryCache.websiteContent.data;
+  const entry = publicMemoryCache.websiteContent;
+  if (entry.data) {
+    if (now < entry.freshUntil) return entry.data;
+    if (now < entry.staleUntil) {
+      refreshPublicWebsiteContent(supabaseActive).catch(() => {});
+      return entry.data;
+    }
   }
+  return refreshPublicWebsiteContent(supabaseActive);
+}
 
-  if (supabaseActive) {
-    try {
-      const rows = await supabaseRest('website_settings?key=eq.website_content&select=data,updated_at', {
-        useServiceRole: hasSupabaseServiceRole(),
-      });
-      const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
-      if (row && row.data && Object.keys(row.data).length > 0) {
-        publicMemoryCache.websiteContent = { data: row.data, expiresAt: now + PUBLIC_CACHE_TTL_MS };
-        writeStore('website-content', row.data);
-        return row.data;
-      }
-    } catch {}
+function isVehicleActiveServer(v) {
+  if (!v || !v.id) return false;
+  if (!v.status) return true;
+  const st = String(v.status).trim().toLowerCase();
+  return st !== 'hidden' && st !== 'inactive';
+}
+
+function buildHomeSlice(vehicles) {
+  const activeList = (Array.isArray(vehicles) ? vehicles : []).filter(isVehicleActiveServer);
+  const totalActiveCount = activeList.length;
+
+  const topFeaturedNonSold = activeList.filter((v) => v.status !== 'Sold').slice(0, 6);
+  const withPhotos = activeList.filter((v) => Array.isArray(v.images) && v.images.length > 0);
+  const explicitSlideshow = withPhotos
+    .filter((v) => v.inSlideshow)
+    .sort((a, b) => (a.slideshowOrder || 0) - (b.slideshowOrder || 0));
+
+  let slideshowList;
+  if (explicitSlideshow.length >= 3) {
+    slideshowList = explicitSlideshow;
   } else {
-    try {
-      const fsDoc = await firestoreGetDocument('settings/website_content');
-      if (fsDoc) {
-        delete fsDoc._docId;
-        publicMemoryCache.websiteContent = { data: fsDoc, expiresAt: now + PUBLIC_CACHE_TTL_MS };
-        writeStore('website-content', fsDoc);
-        return fsDoc;
+    const featuredExtras = withPhotos.filter((v) => v.isFeatured && !v.inSlideshow);
+    const merged = [...explicitSlideshow, ...featuredExtras, ...withPhotos];
+    const seen = new Set();
+    slideshowList = [];
+    for (const item of merged) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        slideshowList.push(item);
       }
-    } catch {}
+      if (slideshowList.length >= 8) break;
+    }
   }
 
-  return readStore('website-content') || null;
+  const chosenIds = new Set([
+    ...topFeaturedNonSold.map((v) => v.id),
+    ...slideshowList.map((v) => v.id),
+  ]);
+  const homeVehicles = activeList.filter((v) => chosenIds.has(v.id));
+
+  return {
+    homeVehicles: homeVehicles.length > 0 ? homeVehicles : activeList.slice(0, 12),
+    totalActiveCount,
+  };
+}
+
+function getBaseVehicleSlugServer(vehicle) {
+  if (!vehicle) return '';
+  if (typeof vehicle.slug === 'string' && vehicle.slug.trim()) {
+    return vehicle.slug
+      .toLowerCase()
+      .trim()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+  }
+  const make = (vehicle.make || '').toLowerCase().trim();
+  const model = (vehicle.model || '').toLowerCase().trim();
+  const year = vehicle.year || '';
+  const base = `${year}-${make}-${model}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return base || (vehicle.id || 'car').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
+function computeDisambiguatedSlugServer(vehicle, duplicateIndex = 1) {
+  const base = getBaseVehicleSlugServer(vehicle);
+  if (!base) return '';
+  const cleanId = (vehicle.id || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (cleanId && cleanId.startsWith(`${base}-`) && cleanId.length > base.length + 1) {
+    return cleanId;
+  }
+  const baseTokens = new Set(base.split('-').filter(Boolean));
+  const idTokens = cleanId ? cleanId.split('-').filter(Boolean) : [];
+  const extraTokens = idTokens.filter((t) => !baseTokens.has(t));
+  if (extraTokens.length > 0) {
+    return `${base}-${extraTokens.slice(0, 3).join('-')}`;
+  }
+  const cleanColor = (vehicle.color || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  if (cleanColor) return `${base}-${cleanColor}`;
+  return `${base}-${duplicateIndex + 1}`;
+}
+
+function getVehicleSlugServer(vehicle, allVehicles) {
+  if (!vehicle) return '';
+  const base = getBaseVehicleSlugServer(vehicle);
+  if (!allVehicles || allVehicles.length <= 1) return base;
+  const siblings = allVehicles
+    .filter((v) => v && getBaseVehicleSlugServer(v) === base)
+    .sort((a, b) => (a.id || '').localeCompare(b.id || ''));
+  if (siblings.length <= 1) return base;
+  const idx = siblings.findIndex((v) => v.id === vehicle.id);
+  if (idx <= 0) return base;
+  return computeDisambiguatedSlugServer(vehicle, idx);
+}
+
+function findVehicleByLookupServer(vehicles, identifier) {
+  if (!identifier || !Array.isArray(vehicles) || vehicles.length === 0) return null;
+  let decoded = identifier;
+  try {
+    decoded = decodeURIComponent(identifier);
+  } catch {}
+  const cleanId = decoded
+    .toLowerCase()
+    .trim()
+    .replace(/^\/?(vehicles|car|v)\/?/, '')
+    .replace(/\/+$/, '');
+  if (!cleanId) return null;
+
+  const sorted = [...vehicles].sort((a, b) => (a?.id || '').localeCompare(b?.id || ''));
+  const byExactId = sorted.find((v) => v && (v.id || '').toLowerCase().trim() === cleanId);
+  if (byExactId) return byExactId;
+
+  const byUniqueSlug = sorted.find(
+    (v) => v && (getVehicleSlugServer(v, sorted) === cleanId || computeDisambiguatedSlugServer(v) === cleanId)
+  );
+  if (byUniqueSlug) return byUniqueSlug;
+
+  const byBaseSlug = sorted.find((v) => v && getBaseVehicleSlugServer(v) === cleanId);
+  if (byBaseSlug) return byBaseSlug;
+
+  const cleanNoDash = cleanId.replace(/[^a-z0-9]/g, '');
+  if (!cleanNoDash || cleanNoDash.length < 3) return null;
+
+  const byAlphaId = sorted.find(
+    (v) => v && (v.id || '').toLowerCase().replace(/[^a-z0-9]/g, '') === cleanNoDash
+  );
+  if (byAlphaId) return byAlphaId;
+
+  const byAlphaSlug = sorted.find(
+    (v) =>
+      v &&
+      (getVehicleSlugServer(v, sorted).replace(/[^a-z0-9]/g, '') === cleanNoDash ||
+        getBaseVehicleSlugServer(v).replace(/[^a-z0-9]/g, '') === cleanNoDash)
+  );
+  if (byAlphaSlug) return byAlphaSlug;
+
+  const byPrefix = sorted.find((v) => {
+    if (!v) return false;
+    const vId = (v.id || '').toLowerCase().trim();
+    const baseSlug = getBaseVehicleSlugServer(v);
+    return (
+      (vId.startsWith(`${cleanId}-`) && vId.length <= cleanId.length + 18) ||
+      (baseSlug.startsWith(`${cleanId}-`) && baseSlug.length <= cleanId.length + 18) ||
+      (baseSlug && cleanId.startsWith(`${baseSlug}-`) && cleanId.length <= baseSlug.length + 18)
+    );
+  });
+  if (byPrefix) return byPrefix;
+
+  const yearMatch = cleanId.match(/\b(19[89]\d|20[0-3]\d)\b/);
+  if (yearMatch) {
+    const targetYear = parseInt(yearMatch[1], 10);
+    const normMM = (str) =>
+      str
+        .toLowerCase()
+        .replace(/\b(19[89]\d|20[0-3]\d)\b/g, '')
+        .replace(/mercedes[-\s]?benz/g, 'mercedes')
+        .replace(/[^a-z0-9]/g, '');
+    const targetMM = normMM(cleanId);
+    if (targetMM.length >= 4) {
+      const hit = sorted.find((v) => {
+        if (!v || Number(v.year) !== targetYear) return false;
+        const cand = normMM(`${v.make || ''} ${v.model || ''}`);
+        return cand === targetMM || (cand.startsWith(targetMM) && cand.length <= targetMM.length + 12);
+      });
+      if (hit) return hit;
+    }
+  }
+
+  return null;
 }
 
 const RESOURCE_FILES = {
@@ -425,7 +721,7 @@ export default async function handler(req, res) {
     return;
   }
 
-  const { resource, action, actionLower } = parseRouteParams(req);
+  const { resource, action, actionLower, urlObj } = parseRouteParams(req);
   const supabaseActive = isSupabaseServerConfigured();
 
   try {
@@ -434,13 +730,13 @@ export default async function handler(req, res) {
     // ------------------------------------------------------------------------
     if (resource === 'bootstrap' && req.method === 'GET') {
       setHeaders(req, res, false);
-      res.setHeader('Cache-Control', 'public, max-age=10, s-maxage=15, stale-while-revalidate=60');
+      const scopeParam = String(req.query?.scope || urlObj.searchParams.get('scope') || '').toLowerCase();
       const [vehiclesRes, settingsRes, contentRes] = await Promise.allSettled([
         getPublicVehiclesFast(supabaseActive),
         getPublicBusinessSettingsFast(supabaseActive),
         getPublicWebsiteContentFast(supabaseActive),
       ]);
-      const vehicles = vehiclesRes.status === 'fulfilled' && Array.isArray(vehiclesRes.value)
+      const allPublicVehicles = vehiclesRes.status === 'fulfilled' && Array.isArray(vehiclesRes.value)
         ? vehiclesRes.value
         : (readStore('vehicles') || []).map(normalizeVehicle).filter((v) => v && v.id && v.status !== 'Hidden');
       const settings = settingsRes.status === 'fulfilled'
@@ -449,8 +745,27 @@ export default async function handler(req, res) {
       const websiteContent = contentRes.status === 'fulfilled'
         ? contentRes.value
         : readStore('website-content');
-      res.statusCode = 200;
-      res.end(JSON.stringify({ vehicles, settings, websiteContent }));
+
+      if (scopeParam === 'home') {
+        const { homeVehicles, totalActiveCount } = buildHomeSlice(allPublicVehicles);
+        sendJsonWithEtag(req, res, {
+          vehicles: homeVehicles,
+          totalActiveCount,
+          isPartial: true,
+          settings,
+          websiteContent,
+        });
+        return;
+      }
+
+      const totalActiveCount = allPublicVehicles.filter(isVehicleActiveServer).length;
+      sendJsonWithEtag(req, res, {
+        vehicles: allPublicVehicles,
+        totalActiveCount,
+        isPartial: false,
+        settings,
+        websiteContent,
+      });
       return;
     }
 
@@ -468,15 +783,28 @@ export default async function handler(req, res) {
           }
         }
         setHeaders(req, res, isAdminViewer);
-        if (!isAdminViewer) {
-          res.setHeader('Cache-Control', 'public, max-age=10, s-maxage=15, stale-while-revalidate=60');
-        }
 
         if (!isAdminViewer) {
           try {
+            const lookupParam = String(req.query?.lookup || urlObj.searchParams.get('lookup') || '').trim();
             const publicVehicles = await getPublicVehiclesFast(supabaseActive);
-            res.statusCode = 200;
-            res.end(JSON.stringify(publicVehicles));
+            if (lookupParam) {
+              const matched = findVehicleByLookupServer(publicVehicles, lookupParam);
+              if (!matched) {
+                res.setHeader('Cache-Control', 'public, max-age=15, s-maxage=30');
+                res.statusCode = 404;
+                res.end(JSON.stringify({ vehicle: null }));
+                return;
+              }
+              sendJsonWithEtag(req, res, { vehicle: matched });
+              return;
+            }
+            const cachedEntry = publicMemoryCache.vehicles;
+            if (cachedEntry.json && cachedEntry.etag) {
+              sendJsonWithEtag(req, res, cachedEntry.json, 200, cachedEntry.etag);
+            } else {
+              sendJsonWithEtag(req, res, publicVehicles);
+            }
             return;
           } catch (err) {
             res.statusCode = 502;
@@ -961,10 +1289,8 @@ export default async function handler(req, res) {
     if (resource === 'business-settings') {
       if (req.method === 'GET') {
         setHeaders(req, res, false);
-        res.setHeader('Cache-Control', 'public, max-age=10, s-maxage=15, stale-while-revalidate=60');
         const settings = await getPublicBusinessSettingsFast(supabaseActive);
-        res.statusCode = 200;
-        res.end(JSON.stringify({ settings }));
+        sendJsonWithEtag(req, res, { settings });
         return;
       }
 

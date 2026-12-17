@@ -1174,8 +1174,11 @@ export function resolveRouteMetadata(
 // ============================================================================
 
 let firestoreVehiclesCache: Vehicle[] | null = null;
-let firestoreVehiclesCacheTime = 0;
-const FIRESTORE_CACHE_TTL_MS = 15 * 1000; // 15 seconds
+let firestoreVehiclesFreshUntil = 0;
+let firestoreVehiclesStaleUntil = 0;
+let inflightFirestoreVehicles: Promise<Vehicle[]> | null = null;
+const FIRESTORE_CACHE_FRESH_MS = 60 * 1000;
+const FIRESTORE_CACHE_STALE_MS = 10 * 60 * 1000;
 
 const imageDimensionsCache = new Map<string, ImageDimensionsInfo>([
   [
@@ -1274,48 +1277,66 @@ export async function fetchVehicleByIdFromFirestoreRest(docId: string): Promise<
   }
 }
 
+async function refreshAllVehiclesFromFirestoreRest(): Promise<Vehicle[]> {
+  if (inflightFirestoreVehicles) return inflightFirestoreVehicles;
+  const run = (async () => {
+    const now = Date.now();
+    const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents:runQuery`;
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 4000);
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          structuredQuery: {
+            from: [{ collectionId: 'vehicles' }],
+          },
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!res.ok) return firestoreVehiclesCache || [];
+
+      const rows = await res.json();
+      if (!Array.isArray(rows)) return firestoreVehiclesCache || [];
+
+      const vehicles: Vehicle[] = [];
+      for (const row of rows) {
+        if (row && row.document) {
+          const parsed = parseFirestoreRestDocument(row.document);
+          if (parsed) vehicles.push(parsed);
+        }
+      }
+
+      if (vehicles.length > 0) {
+        firestoreVehiclesCache = vehicles;
+        firestoreVehiclesFreshUntil = now + FIRESTORE_CACHE_FRESH_MS;
+        firestoreVehiclesStaleUntil = now + FIRESTORE_CACHE_STALE_MS;
+      }
+      return vehicles;
+    } catch {
+      return firestoreVehiclesCache || [];
+    }
+  })().finally(() => {
+    inflightFirestoreVehicles = null;
+  });
+  inflightFirestoreVehicles = run;
+  return run;
+}
+
 export async function fetchAllVehiclesFromFirestoreRest(): Promise<Vehicle[]> {
   const now = Date.now();
-  if (firestoreVehiclesCache && now - firestoreVehiclesCacheTime < FIRESTORE_CACHE_TTL_MS) {
-    return firestoreVehiclesCache;
-  }
-
-  const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents:runQuery`;
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        structuredQuery: {
-          from: [{ collectionId: 'vehicles' }],
-        },
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
-    if (!res.ok) return firestoreVehiclesCache || [];
-
-    const rows = await res.json();
-    if (!Array.isArray(rows)) return firestoreVehiclesCache || [];
-
-    const vehicles: Vehicle[] = [];
-    for (const row of rows) {
-      if (row && row.document) {
-        const parsed = parseFirestoreRestDocument(row.document);
-        if (parsed) vehicles.push(parsed);
-      }
+  if (firestoreVehiclesCache) {
+    if (now < firestoreVehiclesFreshUntil) {
+      return firestoreVehiclesCache;
     }
-
-    if (vehicles.length > 0) {
-      firestoreVehiclesCache = vehicles;
-      firestoreVehiclesCacheTime = now;
+    if (now < firestoreVehiclesStaleUntil) {
+      refreshAllVehiclesFromFirestoreRest().catch(() => {});
+      return firestoreVehiclesCache;
     }
-    return vehicles;
-  } catch {
-    return firestoreVehiclesCache || [];
   }
+  return refreshAllVehiclesFromFirestoreRest();
 }
 
 /**
@@ -1598,101 +1619,121 @@ export async function fetchSingleVehicleFromFirestoreRest(
 }
 
 let seoOverridesCache: DynamicSeoOverrides | null = null;
-let seoOverridesCacheTime = 0;
+let seoOverridesFreshUntil = 0;
+let seoOverridesStaleUntil = 0;
+let inflightSeoOverrides: Promise<DynamicSeoOverrides> | null = null;
+
+async function refreshPublicSeoSettingsFromRest(): Promise<DynamicSeoOverrides> {
+  if (inflightSeoOverrides) return inflightSeoOverrides;
+  const run = (async () => {
+    const now = Date.now();
+    const overrides: DynamicSeoOverrides = {};
+    const fetchDoc = async (docPath: string) => {
+      const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents/${docPath}`;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 2500);
+      try {
+        const res = await fetch(url, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          signal: controller.signal,
+        });
+        clearTimeout(timeout);
+        if (!res.ok) return null;
+        return await res.json();
+      } catch {
+        clearTimeout(timeout);
+        return null;
+      }
+    };
+
+    try {
+      const [bizDoc, contentDoc] = await Promise.all([
+        fetchDoc('settings/business'),
+        fetchDoc('settings/website_content'),
+      ]);
+      const bizFields = bizDoc?.fields;
+      if (bizFields) {
+        const getBizStr = (k: string) =>
+          typeof bizFields[k]?.stringValue === 'string' && bizFields[k].stringValue.trim()
+            ? bizFields[k].stringValue.trim()
+            : undefined;
+        const bizName = getBizStr('businessName');
+        if (bizName) overrides.businessName = bizName;
+        overrides.businessSettings = {
+          businessName: bizName,
+          brandTagline: getBizStr('brandTagline'),
+          consultantName: getBizStr('consultantName'),
+          phoneDisplay: getBizStr('phoneDisplay'),
+          phoneCallUrl: getBizStr('phoneCallUrl'),
+          email: getBizStr('email'),
+          address: getBizStr('address'),
+          instagramUrl: getBizStr('instagramUrl'),
+          tikTokUrl: getBizStr('tikTokUrl'),
+          facebookUrl: getBizStr('facebookUrl'),
+          googleBusinessProfileUrl: getBizStr('googleBusinessProfileUrl'),
+        };
+      }
+      const seoMap = contentDoc?.fields?.seo?.mapValue?.fields;
+      if (seoMap) {
+        if (typeof seoMap.siteTitle?.stringValue === 'string' && seoMap.siteTitle.stringValue.trim()) {
+          overrides.siteTitle = seoMap.siteTitle.stringValue.trim();
+        }
+        if (
+          typeof seoMap.homeMetaDescription?.stringValue === 'string' &&
+          seoMap.homeMetaDescription.stringValue.trim()
+        ) {
+          overrides.homeMetaDescription = seoMap.homeMetaDescription.stringValue.trim();
+        }
+        if (
+          typeof seoMap.defaultOgImageUrl?.stringValue === 'string' &&
+          seoMap.defaultOgImageUrl.stringValue.trim()
+        ) {
+          overrides.defaultOgImageUrl = seoMap.defaultOgImageUrl.stringValue.trim();
+        }
+      }
+      const faqValues = contentDoc?.fields?.faqs?.arrayValue?.values;
+      if (Array.isArray(faqValues)) {
+        overrides.faqs = faqValues
+          .map((item: any, i: number) => {
+            const mf = item?.mapValue?.fields;
+            if (!mf) return null;
+            return {
+              id: mf.id?.stringValue || `faq-${i}`,
+              question: mf.question?.stringValue || '',
+              answer: mf.answer?.stringValue || '',
+              isPublished: typeof mf.isPublished?.booleanValue === 'boolean' ? mf.isPublished.booleanValue : true,
+            };
+          })
+          .filter((f: any): f is FaqItemContent => Boolean(f && f.question && f.answer));
+      }
+    } catch {
+      // Non-blocking fallback
+    }
+
+    seoOverridesCache = overrides;
+    seoOverridesFreshUntil = now + FIRESTORE_CACHE_FRESH_MS;
+    seoOverridesStaleUntil = now + FIRESTORE_CACHE_STALE_MS;
+    return overrides;
+  })().finally(() => {
+    inflightSeoOverrides = null;
+  });
+  inflightSeoOverrides = run;
+  return run;
+}
 
 async function fetchPublicSeoSettingsFromRest(): Promise<DynamicSeoOverrides> {
   const now = Date.now();
-  if (seoOverridesCache && now - seoOverridesCacheTime < FIRESTORE_CACHE_TTL_MS) {
-    return seoOverridesCache;
+  if (seoOverridesCache) {
+    if (now < seoOverridesFreshUntil) {
+      return seoOverridesCache;
+    }
+    if (now < seoOverridesStaleUntil) {
+      refreshPublicSeoSettingsFromRest().catch(() => {});
+      return seoOverridesCache;
+    }
   }
-
-  const overrides: DynamicSeoOverrides = {};
-  const fetchDoc = async (docPath: string) => {
-    const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents/${docPath}`;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 2500);
-    try {
-      const res = await fetch(url, {
-        method: 'GET',
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-      });
-      clearTimeout(timeout);
-      if (!res.ok) return null;
-      return await res.json();
-    } catch {
-      clearTimeout(timeout);
-      return null;
-    }
-  };
-
-  try {
-    const [bizDoc, contentDoc] = await Promise.all([
-      fetchDoc('settings/business'),
-      fetchDoc('settings/website_content'),
-    ]);
-    const bizFields = bizDoc?.fields;
-    if (bizFields) {
-      const getBizStr = (k: string) =>
-        typeof bizFields[k]?.stringValue === 'string' && bizFields[k].stringValue.trim()
-          ? bizFields[k].stringValue.trim()
-          : undefined;
-      const bizName = getBizStr('businessName');
-      if (bizName) overrides.businessName = bizName;
-      overrides.businessSettings = {
-        businessName: bizName,
-        brandTagline: getBizStr('brandTagline'),
-        consultantName: getBizStr('consultantName'),
-        phoneDisplay: getBizStr('phoneDisplay'),
-        phoneCallUrl: getBizStr('phoneCallUrl'),
-        email: getBizStr('email'),
-        address: getBizStr('address'),
-        instagramUrl: getBizStr('instagramUrl'),
-        tikTokUrl: getBizStr('tikTokUrl'),
-        facebookUrl: getBizStr('facebookUrl'),
-        googleBusinessProfileUrl: getBizStr('googleBusinessProfileUrl'),
-      };
-    }
-    const seoMap = contentDoc?.fields?.seo?.mapValue?.fields;
-    if (seoMap) {
-      if (typeof seoMap.siteTitle?.stringValue === 'string' && seoMap.siteTitle.stringValue.trim()) {
-        overrides.siteTitle = seoMap.siteTitle.stringValue.trim();
-      }
-      if (
-        typeof seoMap.homeMetaDescription?.stringValue === 'string' &&
-        seoMap.homeMetaDescription.stringValue.trim()
-      ) {
-        overrides.homeMetaDescription = seoMap.homeMetaDescription.stringValue.trim();
-      }
-      if (
-        typeof seoMap.defaultOgImageUrl?.stringValue === 'string' &&
-        seoMap.defaultOgImageUrl.stringValue.trim()
-      ) {
-        overrides.defaultOgImageUrl = seoMap.defaultOgImageUrl.stringValue.trim();
-      }
-    }
-    const faqValues = contentDoc?.fields?.faqs?.arrayValue?.values;
-    if (Array.isArray(faqValues)) {
-      overrides.faqs = faqValues
-        .map((item: any, i: number) => {
-          const mf = item?.mapValue?.fields;
-          if (!mf) return null;
-          return {
-            id: mf.id?.stringValue || `faq-${i}`,
-            question: mf.question?.stringValue || '',
-            answer: mf.answer?.stringValue || '',
-            isPublished: typeof mf.isPublished?.booleanValue === 'boolean' ? mf.isPublished.booleanValue : true,
-          };
-        })
-        .filter((f: any): f is FaqItemContent => Boolean(f && f.question && f.answer));
-    }
-  } catch {
-    // Non-blocking fallback
-  }
-
-  seoOverridesCache = overrides;
-  seoOverridesCacheTime = now;
-  return overrides;
+  return refreshPublicSeoSettingsFromRest();
 }
 
 /**
@@ -1827,6 +1868,14 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
   ).replace(/</g, '\\u003c')}</script>`;
 
   const safeRobots = escapeAttr(meta.robots || DEFAULT_INDEX_ROBOTS);
+  const primaryHeroPreload =
+    meta.vehicle && meta.image && !meta.image.includes('wide_cinematic_high_contrast_promotional_banner')
+      ? `\n    <link rel="preload" as="image" href="${escapeAttr(
+          meta.image.includes('res.cloudinary.com') && meta.image.includes('/image/upload/')
+            ? meta.image.replace(/\/image\/upload\/([^/]+\/)?/, '/image/upload/c_limit,w_1080,q_auto:good,f_auto/')
+            : meta.image
+        )}" fetchpriority="high" />`
+      : '';
 
   const newMetaBlock = `
     <!-- Primary SEO Meta Tags -->
@@ -1835,7 +1884,7 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
     <meta name="description" content="${safeDesc}" />
     <meta name="robots" content="${safeRobots}" />
     ${safeKeywords ? `<meta name="keywords" content="${safeKeywords}" />` : ''}
-    <link rel="canonical" href="${safeCanonical}" />
+    <link rel="canonical" href="${safeCanonical}" />${primaryHeroPreload}
 
     <!-- Open Graph / Facebook / WhatsApp / LinkedIn / Telegram -->
     <meta property="og:type" content="${meta.type || 'website'}" />

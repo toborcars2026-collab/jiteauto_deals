@@ -12,7 +12,6 @@ import {
   Send,
   Globe
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
 import { Vehicle } from '../types';
 import {
   formatCurrency,
@@ -101,20 +100,15 @@ export default function ShareVehicleModal({ vehicle, isOpen, onClose }: ShareVeh
   };
 
   return (
-    <AnimatePresence>
+    <div
+      id="share_vehicle_modal"
+      className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/75 flex items-center justify-center p-4 sm:p-6 animate-fadeIn"
+      onClick={onClose}
+    >
       <div
-        id="share_vehicle_modal"
-        className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/70 backdrop-blur-sm flex items-center justify-center p-4 sm:p-6"
-        onClick={onClose}
+        className="bg-white w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden border border-slate-100 flex flex-col animate-modalPop"
+        onClick={(e) => e.stopPropagation()}
       >
-        <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 15 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 15 }}
-          transition={{ duration: 0.2, ease: 'easeOut' }}
-          className="bg-white w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden border border-slate-100 flex flex-col"
-          onClick={(e) => e.stopPropagation()}
-        >
           {/* Header */}
           <div className="flex items-center justify-between p-5 border-b border-slate-100 bg-slate-50/50">
             <div className="flex items-center gap-2.5">
@@ -327,8 +321,7 @@ export default function ShareVehicleModal({ vehicle, isOpen, onClose }: ShareVeh
               Done
             </button>
           </div>
-        </motion.div>
+        </div>
       </div>
-    </AnimatePresence>
   );
 }

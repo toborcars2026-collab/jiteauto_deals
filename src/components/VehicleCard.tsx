@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { MapPin, ArrowUpRight, CalendarCheck } from 'lucide-react';
 import { Vehicle } from '../types';
 import { formatCurrency, getOptimizedImageUrl, getVehicleCardSrcSet, getLqipImageUrl } from '../utils';
@@ -15,16 +15,42 @@ interface VehicleCardProps {
   priority?: boolean;
 }
 
-export default function VehicleCard({
+const CARD_IMAGE_SIZES = '(max-width: 640px) 92vw, (max-width: 1024px) 46vw, 400px';
+const warmedCardUrls = new Set<string>();
+const warmCallbacks = new WeakMap<Element, () => void>();
+let sharedWarmObserver: IntersectionObserver | null = null;
+
+function getSharedWarmObserver(): IntersectionObserver | null {
+  if (typeof window === 'undefined' || typeof IntersectionObserver === 'undefined') return null;
+  if (!sharedWarmObserver) {
+    sharedWarmObserver = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            const cb = warmCallbacks.get(entry.target);
+            if (cb) cb();
+            sharedWarmObserver?.unobserve(entry.target);
+            warmCallbacks.delete(entry.target);
+          }
+        }
+      },
+      { rootMargin: '450px 0px', threshold: 0.01 }
+    );
+  }
+  return sharedWarmObserver;
+}
+
+function VehicleCard({
   vehicle,
   onViewDetails,
   onBookInspection,
   priority = false,
 }: VehicleCardProps) {
-  const { imagePreset } = useAdaptiveMotion();
+  const { imagePreset, saveData, slowNetwork } = useAdaptiveMotion();
   const [currentImgIdx, setCurrentImgIdx] = useState(0);
   const [imgErrored, setImgErrored] = useState(false);
   const [imgLoaded, setImgLoaded] = useState(false);
+  const cardRef = useRef<HTMLElement | null>(null);
   const dragOccurredRef = useRef(false);
   const touchStartXRef = useRef(0);
   const touchStartYRef = useRef(0);
@@ -41,6 +67,33 @@ export default function VehicleCard({
 
   const isSold = vehicle.status === 'Sold';
   const isReserved = vehicle.status === 'Reserved';
+
+  // Progressive look-ahead warming as cards scroll within 450px of viewport (skipped on data-saver/slow 3G)
+  useEffect(() => {
+    if (priority || saveData || slowNetwork || imgLoaded || imgErrored) return;
+    if (!activeImageUrl || activeImageUrl === FALLBACK_VEHICLE_IMAGE || warmedCardUrls.has(activeImageUrl)) {
+      return;
+    }
+    const el = cardRef.current;
+    const obs = getSharedWarmObserver();
+    if (!el || !obs) return;
+
+    warmCallbacks.set(el, () => {
+      if (warmedCardUrls.has(activeImageUrl)) return;
+      warmedCardUrls.add(activeImageUrl);
+      const img = new Image();
+      img.decoding = 'async';
+      if (activeSrcSet) img.srcset = activeSrcSet;
+      img.sizes = CARD_IMAGE_SIZES;
+      img.src = activeImageUrl;
+    });
+    obs.observe(el);
+
+    return () => {
+      obs.unobserve(el);
+      warmCallbacks.delete(el);
+    };
+  }, [activeImageUrl, activeSrcSet, priority, saveData, slowNetwork, imgLoaded, imgErrored]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
     if (images.length <= 1) return;
@@ -67,6 +120,7 @@ export default function VehicleCard({
 
   return (
     <article
+      ref={cardRef}
       className={`group h-full flex flex-col overflow-hidden rounded-2xl border bg-white transition-all duration-200 ${
         isSold
           ? 'border-slate-200 opacity-90'
@@ -75,8 +129,11 @@ export default function VehicleCard({
     >
       {/* 1. Vehicle Image Area */}
       <div
-        className="relative aspect-[16/10] overflow-hidden bg-slate-900 select-none"
-        style={{ touchAction: 'pan-y' }}
+        className="relative aspect-[16/10] overflow-hidden bg-slate-900 bg-cover bg-center select-none"
+        style={{
+          touchAction: 'pan-y',
+          ...(activeLqipUrl ? { backgroundImage: `url("${activeLqipUrl}")` } : {}),
+        }}
         onTouchStart={handleTouchStart}
         onTouchEnd={handleTouchEnd}
       >
@@ -91,73 +148,59 @@ export default function VehicleCard({
             />
           </div>
         ) : (
-          <>
-            {activeLqipUrl && (
-              <img
-                src={activeLqipUrl}
-                alt=""
-                aria-hidden="true"
-                width={480}
-                height={300}
-                decoding="async"
-                className="absolute inset-0 h-full w-full object-cover scale-105 blur-md pointer-events-none select-none"
-                referrerPolicy="no-referrer"
-              />
-            )}
-            <img
-              key={currentImgIdx}
-              src={activeImageUrl}
-              srcSet={activeSrcSet}
-              sizes="(max-width: 640px) 92vw, (max-width: 1024px) 46vw, 400px"
-              alt={`${vehicle.year} ${vehicle.make} ${vehicle.model} — ${vehicle.condition || 'Foreign Used'} in ${vehicle.location || 'Nigeria'} | Jite Auto Deals`}
-              width={480}
-              height={300}
-              loading={priority && currentImgIdx === 0 ? 'eager' : 'lazy'}
-              fetchPriority={priority && currentImgIdx === 0 ? 'high' : 'low'}
-              decoding="async"
-              className={`relative z-[1] h-full w-full object-cover cursor-pointer transition-transform duration-500 ${
-                isSold ? 'grayscale-[35%]' : 'group-hover:scale-[1.03]'
-              }`}
-              onLoad={() => setImgLoaded(true)}
-              onClick={() => {
-                if (!dragOccurredRef.current) {
-                  onViewDetails(vehicle);
-                }
-                dragOccurredRef.current = false;
-              }}
-              onError={() => setImgErrored(true)}
-              referrerPolicy="no-referrer"
-            />
-          </>
+          <img
+            key={currentImgIdx}
+            src={activeImageUrl}
+            srcSet={activeSrcSet}
+            sizes={CARD_IMAGE_SIZES}
+            alt={`${vehicle.year} ${vehicle.make} ${vehicle.model} — ${vehicle.condition || 'Foreign Used'} in ${vehicle.location || 'Nigeria'} | Jite Auto Deals`}
+            width={480}
+            height={300}
+            loading={priority && currentImgIdx === 0 ? 'eager' : 'lazy'}
+            fetchPriority={priority && currentImgIdx === 0 ? 'high' : 'low'}
+            decoding="async"
+            className={`relative z-[1] h-full w-full object-cover cursor-pointer transition-transform duration-500 ${
+              isSold ? 'grayscale-[35%]' : 'group-hover:scale-[1.03]'
+            }`}
+            onLoad={() => setImgLoaded(true)}
+            onClick={() => {
+              if (!dragOccurredRef.current) {
+                onViewDetails(vehicle);
+              }
+              dragOccurredRef.current = false;
+            }}
+            onError={() => setImgErrored(true)}
+            referrerPolicy="no-referrer"
+          />
         )}
 
         {/* Contrast Scrim */}
-        <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-slate-950/20 pointer-events-none" />
+        <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-slate-950/20 pointer-events-none z-[2]" />
 
         {/* Status & Condition Overlay */}
         <div className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-1.5 pointer-events-none">
           {isSold ? (
-            <span className="px-2.5 py-1 text-[11px] font-black uppercase tracking-wider rounded-lg bg-slate-950/90 text-red-400 border border-red-500/40 backdrop-blur-sm">
+            <span className="px-2.5 py-1 text-[11px] font-black uppercase tracking-wider rounded-lg bg-slate-950/92 text-red-400 border border-red-500/40">
               Sold
             </span>
           ) : isReserved ? (
-            <span className="px-2.5 py-1 text-[11px] font-black uppercase tracking-wider rounded-lg bg-amber-600/95 text-white border border-amber-400 backdrop-blur-sm">
+            <span className="px-2.5 py-1 text-[11px] font-black uppercase tracking-wider rounded-lg bg-amber-600/95 text-white border border-amber-400">
               Reserved
             </span>
           ) : (
-            <span className="px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wider rounded-lg bg-emerald-950/85 text-emerald-300 border border-emerald-500/30 backdrop-blur-sm">
+            <span className="px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wider rounded-lg bg-emerald-950/92 text-emerald-300 border border-emerald-500/30">
               Available
             </span>
           )}
 
-          <span className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider rounded-lg bg-slate-950/80 text-amber-300 border border-white/10 backdrop-blur-sm">
+          <span className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider rounded-lg bg-slate-950/90 text-amber-300 border border-white/10">
             {vehicle.condition || 'Foreign Used'}
           </span>
         </div>
 
         {/* Image Indicator Controls */}
         {images.length > 1 && (
-          <div className="absolute top-3 right-3 flex items-center gap-1 z-10 bg-slate-950/80 backdrop-blur-md px-2 py-1 rounded-full border border-white/10 pointer-events-auto">
+          <div className="absolute top-3 right-3 flex items-center gap-1 z-10 bg-slate-950/90 px-2 py-1 rounded-full border border-white/10 pointer-events-auto">
             {images.slice(0, 6).map((_, idx) => (
               <button
                 key={idx}
@@ -178,7 +221,7 @@ export default function VehicleCard({
         )}
 
         {/* Clean Typographic Specs Overlay Bar */}
-        <div className="absolute bottom-2.5 left-3 right-3 flex justify-center items-center gap-2 bg-slate-950/85 backdrop-blur-md px-3 py-1.5 rounded-lg border border-white/10 text-[11px] text-slate-200 font-mono z-10 pointer-events-none truncate">
+        <div className="absolute bottom-2.5 left-3 right-3 flex justify-center items-center gap-2 bg-slate-950/90 px-3 py-1.5 rounded-lg border border-white/10 text-[11px] text-slate-200 font-mono z-10 pointer-events-none truncate">
           <span>{vehicle.transmission || 'Automatic'}</span>
           <span aria-hidden="true" className="text-amber-400">·</span>
           <span>{vehicle.fuelType || 'Petrol'}</span>
@@ -276,3 +319,5 @@ export default function VehicleCard({
     </article>
   );
 }
+
+export default React.memo(VehicleCard);

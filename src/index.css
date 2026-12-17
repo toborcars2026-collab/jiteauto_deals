@@ -89,3 +89,71 @@ body {
     contain-intrinsic-size: auto 520px;
   }
 }
+
+@keyframes jiteFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes jiteModalPop {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes jiteSlideNext {
+  from {
+    opacity: 0.45;
+    transform: translate3d(18%, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes jiteSlidePrev {
+  from {
+    opacity: 0.45;
+    transform: translate3d(-18%, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-fadeIn {
+  animation: jiteFadeIn 180ms ease-out both;
+}
+
+.animate-modalPop {
+  animation: jiteModalPop 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-slideNext {
+  animation: jiteSlideNext 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-slidePrev {
+  animation: jiteSlidePrev 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fadeIn,
+  .animate-modalPop,
+  .animate-slideNext,
+  .animate-slidePrev {
+    animation: none !important;
+  }
+}
+

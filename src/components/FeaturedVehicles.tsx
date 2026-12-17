@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import { ArrowRight, Search } from 'lucide-react';
 import { Vehicle, WebsiteContent } from '../types';
 import VehicleCard from './VehicleCard';
@@ -7,6 +7,7 @@ import Reveal from './Reveal';
 
 interface FeaturedVehiclesProps {
   vehicles: Vehicle[];
+  totalActiveCount?: number | null;
   websiteContent?: WebsiteContent;
   onViewDetails: (vehicle: Vehicle) => void;
   onBookInspection: (vehicle: Vehicle) => void;
@@ -17,6 +18,7 @@ interface FeaturedVehiclesProps {
 
 export default function FeaturedVehicles({
   vehicles,
+  totalActiveCount,
   websiteContent,
   onViewDetails,
   onBookInspection,
@@ -32,8 +34,15 @@ export default function FeaturedVehicles({
     sec?.featuredSubheadline ||
     'Vehicles below are sourced through our trusted dealership partners and vehicle network. Buyers inspect, test-drive, and satisfy themselves before completing purchase with the appropriate seller.';
 
-  const activeVehicles = vehicles.filter((v) => isVehicleActive(v));
-  const featuredList = activeVehicles.filter((v) => v.status !== 'Sold').slice(0, 6);
+  const activeVehicles = useMemo(() => vehicles.filter((v) => isVehicleActive(v)), [vehicles]);
+  const featuredList = useMemo(
+    () => activeVehicles.filter((v) => v.status !== 'Sold').slice(0, 6),
+    [activeVehicles]
+  );
+  const displayActiveCount =
+    typeof totalActiveCount === 'number' && totalActiveCount > activeVehicles.length
+      ? totalActiveCount
+      : activeVehicles.length;
 
   return (
     <section id="featured_vehicles_section" className="py-18 sm:py-22 bg-slate-50 border-b border-slate-200/80">
@@ -98,7 +107,7 @@ export default function FeaturedVehicles({
             className="w-full sm:w-auto inline-flex items-center justify-center gap-3 min-h-[48px] px-8 py-3.5 bg-slate-950 hover:bg-amber-500 text-white hover:text-slate-950 font-bold rounded-2xl transition-all shadow-lg hover:shadow-xl active:scale-95 cursor-pointer group"
           >
             <span className="text-sm sm:text-base tabular-nums">
-              Browse Available Vehicles ({activeVehicles.length})
+              Browse Available Vehicles ({displayActiveCount})
             </span>
             <ArrowRight size={18} className="text-amber-400 group-hover:text-slate-950 group-hover:translate-x-1 transition-all" />
           </button>

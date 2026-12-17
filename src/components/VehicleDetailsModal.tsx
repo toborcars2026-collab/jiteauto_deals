@@ -14,7 +14,6 @@ import {
   AlertTriangle,
   RotateCw,
 } from 'lucide-react';
-import { motion, AnimatePresence } from 'motion/react';
 import { Vehicle, BusinessSettings } from '../types';
 import { AppHistoryState } from '../App';
 import ShareVehicleModal from './ShareVehicleModal';
@@ -461,37 +460,30 @@ export default function VehicleDetailsModal({
     setActiveImageIndex((prev) => (prev - 1 + images.length) % images.length);
   };
 
-  const handleDragEnd = (_event: any, info: any) => {
-    const swipe = info.offset.x;
-    const velocity = info.velocity.x;
-    if (swipe < -35 || velocity < -150) {
-      dragOccurredRef.current = true;
-      handleNextImage();
-    } else if (swipe > 35 || velocity > 150) {
-      dragOccurredRef.current = true;
-      handlePrevImage();
-    } else {
-      setTimeout(() => {
-        dragOccurredRef.current = false;
-      }, 50);
-    }
+  const handlePointerDownImage = (e: React.PointerEvent) => {
+    dragOccurredRef.current = false;
+    pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
   };
 
-  const slideVariants = {
-    enter: (dir: number) => ({
-      x: dir > 0 ? '100%' : '-100%',
-      opacity: 0,
-    }),
-    center: {
-      zIndex: 1,
-      x: 0,
-      opacity: 1,
-    },
-    exit: (dir: number) => ({
-      zIndex: 0,
-      x: dir < 0 ? '100%' : '-100%',
-      opacity: 0,
-    }),
+  const handlePointerUpImage = (e: React.PointerEvent) => {
+    const dx = e.clientX - pointerDownPosRef.current.x;
+    const dy = e.clientY - pointerDownPosRef.current.y;
+    if (images.length > 1 && Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy)) {
+      dragOccurredRef.current = true;
+      if (dx < 0) {
+        handleNextImage();
+      } else {
+        handlePrevImage();
+      }
+      setTimeout(() => {
+        dragOccurredRef.current = false;
+      }, 60);
+      return;
+    }
+    if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
+      dragOccurredRef.current = false;
+      handleOpenFullscreenZoom();
+    }
   };
 
   const waInquiryLink = getWhatsAppLink(getVehicleInquiryMessage(vehicle));
@@ -628,92 +620,55 @@ export default function VehicleDetailsModal({
                         className="w-full h-full"
                       />
                     ) : (
-                      <>
-                        {/* Instant ultra-light blurred preview (~0.4KB) behind main photo until decoded */}
-                        {!loadedIndices[currentImageIndex] && getLqipImageUrl(images[currentImageIndex]) && (
-                          <img
-                            src={getLqipImageUrl(images[currentImageIndex])!}
-                            alt=""
-                            aria-hidden="true"
-                            width={800}
-                            height={600}
-                            decoding="async"
-                            className="absolute inset-0 w-full h-full object-cover scale-105 blur-md pointer-events-none select-none"
-                            referrerPolicy="no-referrer"
-                          />
-                        )}
-                        <AnimatePresence initial={false} custom={direction} mode="popLayout">
-                          <motion.img
-                            key={currentImageIndex}
-                            custom={direction}
-                            variants={slideVariants}
-                            initial="enter"
-                            animate="center"
-                            exit="exit"
-                            transition={
-                              lowPowerMode
-                                ? {
-                                    x: { duration: 0.14, ease: 'easeOut' },
-                                    opacity: { duration: 0.12 },
-                                  }
-                                : {
-                                    x: { type: 'spring', stiffness: 300, damping: 30 },
-                                    opacity: { duration: 0.2 },
-                                  }
+                      <div
+                        className="relative w-full h-full bg-cover bg-center"
+                        style={
+                          !loadedIndices[currentImageIndex] && getLqipImageUrl(images[currentImageIndex])
+                            ? { backgroundImage: `url("${getLqipImageUrl(images[currentImageIndex])}")` }
+                            : undefined
+                        }
+                      >
+                        <img
+                          key={currentImageIndex}
+                          src={getOptimizedImageUrl(images[currentImageIndex], 'detail')}
+                          srcSet={getVehicleDetailSrcSet(images[currentImageIndex])}
+                          sizes={DETAIL_IMAGE_SIZES}
+                          width={800}
+                          height={600}
+                          alt={`${vehicle.make} ${vehicle.model} - view ${currentImageIndex + 1}`}
+                          className={`w-full h-full object-cover cursor-pointer ${
+                            lowPowerMode ? '' : direction >= 0 ? 'animate-slideNext' : 'animate-slidePrev'
+                          }`}
+                          style={{ touchAction: 'pan-y' }}
+                          loading="eager"
+                          fetchPriority={currentImageIndex === 0 ? 'high' : 'auto'}
+                          decoding="async"
+                          draggable={false}
+                          onLoad={() => {
+                            setLoadedIndices((prev) =>
+                              prev[currentImageIndex] ? prev : { ...prev, [currentImageIndex]: true }
+                            );
+                          }}
+                          onPointerDown={handlePointerDownImage}
+                          onPointerUp={handlePointerUpImage}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!dragOccurredRef.current) {
+                              handleOpenFullscreenZoom();
                             }
-                            src={getOptimizedImageUrl(images[currentImageIndex], 'detail')}
-                            srcSet={getVehicleDetailSrcSet(images[currentImageIndex])}
-                            sizes={DETAIL_IMAGE_SIZES}
-                            width={800}
-                            height={600}
-                            alt={`${vehicle.make} ${vehicle.model} - view ${currentImageIndex + 1}`}
-                            className="relative z-[1] w-full h-full object-cover transition-transform cursor-pointer"
-                            loading="eager"
-                            fetchPriority={currentImageIndex === 0 ? 'high' : 'auto'}
-                            decoding="async"
-                            drag="x"
-                            dragConstraints={{ left: 0, right: 0 }}
-                            dragElastic={0.2}
-                            onLoad={() => {
-                              setLoadedIndices((prev) =>
-                                prev[currentImageIndex] ? prev : { ...prev, [currentImageIndex]: true }
-                              );
-                            }}
-                            onPointerDown={(e) => {
-                              dragOccurredRef.current = false;
-                              pointerDownPosRef.current = { x: e.clientX, y: e.clientY };
-                            }}
-                            onPointerUp={(e) => {
-                              const dx = Math.abs(e.clientX - pointerDownPosRef.current.x);
-                              const dy = Math.abs(e.clientY - pointerDownPosRef.current.y);
-                              if (dx < 10 && dy < 10) {
-                                dragOccurredRef.current = false;
-                                handleOpenFullscreenZoom();
-                              }
-                            }}
-                            onDragStart={() => {
-                              dragOccurredRef.current = false;
-                            }}
-                            onDragEnd={handleDragEnd}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (!dragOccurredRef.current) {
-                                handleOpenFullscreenZoom();
-                              }
-                            }}
-                            onError={(e) => {
-                              const el = e.currentTarget;
-                              if (!el.dataset.fallbackApplied) {
-                                el.dataset.fallbackApplied = '1';
-                                el.src = FALLBACK_VEHICLE_IMAGE;
-                              } else {
-                                setFailedImages((prev) => ({ ...prev, [currentImageIndex]: true }));
-                              }
-                            }}
-                            referrerPolicy="no-referrer"
-                          />
-                        </AnimatePresence>
-                      </>
+                          }}
+                          onError={(e) => {
+                            const el = e.currentTarget;
+                            if (!el.dataset.fallbackApplied) {
+                              el.dataset.fallbackApplied = '1';
+                              el.src = FALLBACK_VEHICLE_IMAGE;
+                            } else {
+                              setFailedImages((prev) => ({ ...prev, [currentImageIndex]: true }));
+                            }
+                          }}
+                          referrerPolicy="no-referrer"
+                        />
+                      </div>
                     )}
 
                     {/* Clear "TAP TO VIEW FULL PHOTO" Overlay Indication */}

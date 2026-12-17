@@ -359,6 +359,8 @@ async function startServer() {
     });
   }
 
+  let cachedProdHtml: string | null = null;
+
   const renderDynamicPage = async (
     req: express.Request,
     res: express.Response,
@@ -385,17 +387,23 @@ async function startServer() {
         baseHtml = fs.readFileSync(indexPath, "utf-8");
         baseHtml = await vite.transformIndexHtml(originalUrl, baseHtml);
       } else {
-        const distIndexPath = path.join(process.cwd(), "dist", "index.html");
-        if (fs.existsSync(distIndexPath)) {
-          baseHtml = fs.readFileSync(distIndexPath, "utf-8");
-        } else {
-          const indexPath = path.join(process.cwd(), "index.html");
-          baseHtml = fs.readFileSync(indexPath, "utf-8");
+        if (!cachedProdHtml) {
+          const distIndexPath = path.join(process.cwd(), "dist", "index.html");
+          if (fs.existsSync(distIndexPath)) {
+            cachedProdHtml = fs.readFileSync(distIndexPath, "utf-8");
+          } else {
+            const indexPath = path.join(process.cwd(), "index.html");
+            cachedProdHtml = fs.readFileSync(indexPath, "utf-8");
+          }
         }
+        baseHtml = cachedProdHtml;
       }
 
       const finalHtml = injectMetadataIntoHtml(baseHtml, meta);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
+      if (p !== "/admin") {
+        res.setHeader("Cache-Control", "public, max-age=0, s-maxage=15, stale-while-revalidate=60");
+      }
       if (meta.robots && meta.robots.toLowerCase().includes("noindex")) {
         res.setHeader("X-Robots-Tag", meta.robots);
       }

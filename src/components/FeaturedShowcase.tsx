@@ -1,5 +1,4 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
 import { ArrowRight, CalendarCheck, ChevronLeft, ChevronRight, MapPin, ShieldCheck, Box } from 'lucide-react';
 import { Vehicle } from '../types';
 import {
@@ -22,8 +21,6 @@ interface FeaturedShowcaseProps {
   onBookInspection: (vehicle: Vehicle) => void;
   onBrowseAll: () => void;
 }
-
-const EASE = [0.16, 1, 0.3, 1] as const;
 
 export default function FeaturedShowcase({
   vehicles,
@@ -113,65 +110,52 @@ export default function FeaturedShowcase({
               onClick={() => onViewDetails(activeVehicle)}
               className="relative flex-1 min-h-[280px] sm:min-h-[380px] rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 cursor-pointer group"
             >
-              <AnimatePresence mode="wait">
-                <motion.div
-                  key={activeVehicle.id}
-                  initial={reducedMotion || !enableCinematicMotion ? false : { opacity: 0.4, scale: 1.02 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={reducedMotion || !enableCinematicMotion ? undefined : { opacity: 0.4 }}
-                  transition={{ duration: 0.35, ease: EASE }}
-                  className="absolute inset-0"
-                >
-                  {hasFailed ? (
-                    <VehicleImageFallback
-                      title={`${activeVehicle.year} ${activeVehicle.make} ${activeVehicle.model}`}
-                      subtitle={activeVehicle.location || 'Nigeria'}
-                    />
-                  ) : (
-                    <>
-                      {getLqipImageUrl(rawPhoto) && (
-                        <img
-                          src={getLqipImageUrl(rawPhoto)!}
-                          alt=""
-                          aria-hidden="true"
-                          width={800}
-                          height={600}
-                          decoding="async"
-                          className="w-full h-full object-cover scale-105 blur-md pointer-events-none select-none"
-                          referrerPolicy="no-referrer"
-                        />
-                      )}
-                      <img
-                        src={primaryPhoto}
-                        srcSet={getVehicleDetailSrcSet(rawPhoto)}
-                        sizes="(max-width: 1024px) 92vw, 680px"
-                        width={800}
-                        height={600}
-                        alt={`${activeVehicle.year} ${activeVehicle.make} ${activeVehicle.model}`}
-                        referrerPolicy="no-referrer"
-                        loading="lazy"
-                        decoding="async"
-                        onError={() =>
-                          setImgFailedMap((prev) => ({ ...prev, [activeVehicle.id]: true }))
-                        }
-                        className="relative z-[1] w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.02]"
-                      />
-                    </>
-                  )}
-                </motion.div>
-              </AnimatePresence>
+              <div
+                key={activeVehicle.id}
+                className={`absolute inset-0 bg-cover bg-center ${
+                  reducedMotion || !enableCinematicMotion ? '' : 'animate-fadeIn'
+                }`}
+                style={
+                  !hasFailed && getLqipImageUrl(rawPhoto)
+                    ? { backgroundImage: `url("${getLqipImageUrl(rawPhoto)}")` }
+                    : undefined
+                }
+              >
+                {hasFailed ? (
+                  <VehicleImageFallback
+                    title={`${activeVehicle.year} ${activeVehicle.make} ${activeVehicle.model}`}
+                    subtitle={activeVehicle.location || 'Nigeria'}
+                  />
+                ) : (
+                  <img
+                    src={primaryPhoto}
+                    srcSet={getVehicleDetailSrcSet(rawPhoto)}
+                    sizes="(max-width: 1024px) 92vw, 680px"
+                    width={800}
+                    height={600}
+                    alt={`${activeVehicle.year} ${activeVehicle.make} ${activeVehicle.model}`}
+                    referrerPolicy="no-referrer"
+                    loading="lazy"
+                    decoding="async"
+                    onError={() =>
+                      setImgFailedMap((prev) => ({ ...prev, [activeVehicle.id]: true }))
+                    }
+                    className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.02]"
+                  />
+                )}
+              </div>
 
               {/* Measured Scrim Overlay */}
               <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/20 to-transparent pointer-events-none" />
 
               {/* Clean Top-Left Unboxed Status Line */}
               <div className="absolute top-4 left-4 right-4 flex items-center justify-between gap-2 pointer-events-none">
-                <span className="px-3 py-1 rounded-lg bg-slate-950/85 backdrop-blur-sm border border-white/10 text-[11px] font-mono font-bold uppercase tracking-wider text-amber-300">
+                <span className="px-3 py-1 rounded-lg bg-slate-950/90 border border-white/10 text-[11px] font-mono font-bold uppercase tracking-wider text-amber-300">
                   {activeVehicle.condition || 'Foreign Used'}
                 </span>
 
                 {has360Or3D && (
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-950/85 backdrop-blur-sm border border-amber-500/30 text-[11px] font-mono font-semibold text-amber-300">
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-950/90 border border-amber-500/30 text-[11px] font-mono font-semibold text-amber-300">
                     <Box size={12} />
                     <span>Interactive 360° Ready</span>
                   </span>
