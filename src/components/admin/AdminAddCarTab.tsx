@@ -44,6 +44,7 @@ import {
   getImageUrl,
   getOptimizedImageUrl,
   formatCurrency,
+  calculateDepositBreakdown,
 } from '../../utils';
 
 interface AdminAddCarTabProps {
@@ -1166,6 +1167,14 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
             <p className="text-amber-400 font-mono font-bold text-sm mt-0.5">
               {formatCurrency(publishedVehicle.price)}
             </p>
+            {publishedVehicle.price > 0 && (() => {
+              const { initialDeposit, remainingBalance } = calculateDepositBreakdown(publishedVehicle.price);
+              return (
+                <p className="text-[11px] text-slate-300 font-mono mt-0.5">
+                  Auto 40% Deposit: {formatCurrency(initialDeposit)} · Balance (60%): {formatCurrency(remainingBalance)}
+                </p>
+              );
+            })()}
             <p className="text-[11px] text-slate-400 font-mono mt-0.5">
               {publishedVehicle.images?.length || 0} Photos · {publishedVehicle.condition || 'Foreign Used'}
               {publishedVehicle.dutyStatus ? ` · ${publishedVehicle.dutyStatus}` : ''}
@@ -1989,6 +1998,26 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
               </div>
             </div>
 
+            {(Number(carData.price) || 0) > 0 && (() => {
+              const { initialDeposit, remainingBalance } = calculateDepositBreakdown(Number(carData.price) || 0);
+              return (
+                <div className="rounded-xl bg-slate-50 border border-slate-200/80 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="font-semibold text-slate-700">
+                    Storefront Auto Deposit Preview <span className="text-slate-500 font-normal">(calculated automatically from selling price)</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums">
+                    <span className="text-slate-700">
+                      40% Deposit: <strong className="text-slate-950">{formatCurrency(initialDeposit)}</strong>
+                    </span>
+                    <span className="text-slate-400">·</span>
+                    <span className="text-slate-700">
+                      60% Balance: <strong className="text-slate-950">{formatCurrency(remainingBalance)}</strong>
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Duty Status, Exterior Colour, Location, Body Type */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="space-y-1.5">
@@ -2293,6 +2322,14 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                   <span className="text-xs font-mono text-amber-400 font-bold block mt-0.5">
                     {formatCurrency(Number(carData.price) || 0)}
                   </span>
+                  {(Number(carData.price) || 0) > 0 && (() => {
+                    const { initialDeposit, remainingBalance } = calculateDepositBreakdown(Number(carData.price) || 0);
+                    return (
+                      <span className="text-[10px] font-mono text-slate-300 block mt-0.5 tabular-nums">
+                        40% Deposit: {formatCurrency(initialDeposit)} · 60% Balance: {formatCurrency(remainingBalance)}
+                      </span>
+                    );
+                  })()}
                 </div>
 
                 <div>

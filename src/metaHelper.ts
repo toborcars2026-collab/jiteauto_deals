@@ -35,6 +35,7 @@ export interface PageMetadata {
   twitterImage: string;
   twitterImageAlt: string;
   canonicalUrl: string;
+  robots?: string;
   keywords?: string;
   pageType?: string;
   structuredData?: Record<string, unknown>;
@@ -48,11 +49,13 @@ export const DEFAULT_BRAND_IMAGE =
 export const DEFAULT_BRAND_IMAGE_TYPE = 'image/jpeg';
 export const DEFAULT_BRAND_IMAGE_WIDTH = 1200;
 export const DEFAULT_BRAND_IMAGE_HEIGHT = 630;
-export const DEFAULT_BRAND_IMAGE_ALT = 'Jite Auto Deals — Trusted Vehicle Consultant in Nigeria';
+export const DEFAULT_BRAND_IMAGE_ALT = 'Jite Auto Deals — Nigerian Vehicle Consultancy & Sourcing';
 
 export const DEFAULT_SITE_NAME = 'Jite Auto Deals';
 export const DEFAULT_LOCALE = 'en_NG';
-export const DEFAULT_BASE_URL = 'https://www.jiteautodeals.com.ng';
+export const DEFAULT_BASE_URL = 'https://jiteautodeals.com.ng';
+export const DEFAULT_INDEX_ROBOTS =
+  'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
 
 export const FIREBASE_PROJECT_ID = 'gen-lang-client-0327661147';
 export const FIRESTORE_DATABASE_ID = 'ai-studio-jiteautodeals-74aa2960-b1e2-41ac-9714-42ee44c5712a';
@@ -655,7 +658,8 @@ export function generateVehicleMetadata(
   vehicle: Vehicle,
   _baseUrl = DEFAULT_BASE_URL,
   requestUrl?: string,
-  imageDimensions?: ImageDimensionsInfo
+  imageDimensions?: ImageDimensionsInfo,
+  seoOverrides?: DynamicSeoOverrides
 ): PageMetadata {
   const cleanBase = DEFAULT_BASE_URL;
   const slug = getVehicleSlug(vehicle);
@@ -756,6 +760,7 @@ export function generateVehicleMetadata(
     title,
     description,
     vehicle,
+    settings: seoOverrides?.businessSettings,
   });
 
   return {
@@ -777,6 +782,7 @@ export function generateVehicleMetadata(
     twitterImage: image,
     twitterImageAlt: imageAlt,
     canonicalUrl,
+    robots: DEFAULT_INDEX_ROBOTS,
     keywords: keywordParts.join(', '),
     pageType: 'vehicle',
     structuredData,
@@ -821,9 +827,9 @@ export function generateTabMetadata(
     case 'catalog':
     case 'cars': {
       resolvedPageType = 'browse';
-      const title = 'Verified Vehicle Catalog & Inventory | Jite Auto Deals';
+      const title = 'Verified Vehicle Catalog | Jite Auto Deals Nigeria';
       const description =
-        'Browse available foreign used (Tokunbo) and Nigerian used vehicles across Jite Auto Deals trusted partner dealerships in Abuja, Lagos, and nationwide.';
+        'Browse inspected foreign used (Tokunbo) and Nigerian used vehicles across Jite Auto Deals trusted dealership partners nationwide.';
       const canonicalUrl = `${cleanBase}/browse`;
       result = {
         title,
@@ -837,6 +843,7 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
         pageType: 'browse',
         keywords:
           'buy car Nigeria, foreign used cars Lagos, Tokunbo cars Abuja, verified vehicle catalog, Toyota, Mercedes-Benz, Lexus, Jite Auto Deals',
@@ -847,9 +854,9 @@ export function generateTabMetadata(
     case 'find-car':
     case 'find-my-car': {
       resolvedPageType = 'find-car';
-      const title = 'Find My Car | Custom Vehicle Specification Finder - Jite Auto Deals';
+      const title = 'Find My Car | Custom Vehicle Sourcing - Jite Auto Deals';
       const description =
-        'Specify your exact vehicle brand, model, target budget, and condition. We source suitable vehicles through trusted dealerships across Nigeria.';
+        'Specify your preferred vehicle brand, model, budget, and condition. Jite Auto Deals sources suitable options through trusted dealerships in Nigeria.';
       const canonicalUrl = `${cleanBase}/find-car`;
       result = {
         title,
@@ -863,6 +870,7 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
         pageType: 'find-car',
         keywords:
           'vehicle finder Nigeria, car sourcing request Lagos Abuja, custom vehicle inspection, Jite Auto Deals',
@@ -873,9 +881,9 @@ export function generateTabMetadata(
     case 'source-car':
     case 'source-a-car': {
       resolvedPageType = 'source-car';
-      const title = 'Source a Car | External Listing Guidance & Inspection - Jite Auto Deals';
+      const title = 'Source a Car | Vehicle Verification - Jite Auto Deals';
       const description =
-        'Found a car online or at another dealership? Send us the link or details so we can help you verify the seller, arrange physical inspection, and guide your purchase.';
+        'Found a vehicle online or at another dealership? Share the listing with Jite Auto Deals for seller verification, physical inspection, and guidance.';
       const canonicalUrl = `${cleanBase}/source-car`;
       result = {
         title,
@@ -889,6 +897,7 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
         pageType: 'source-car',
         keywords:
           'car verification Nigeria, pre-purchase car inspection Lagos Abuja, Tobor Jite, Jite Auto Deals',
@@ -901,7 +910,7 @@ export function generateTabMetadata(
       resolvedPageType = 'why-jite';
       const title = 'Why Choose Jite Auto Deals | Vehicle Consultancy Nigeria';
       const description =
-        'Learn how Jite Auto Deals protects Nigerian vehicle buyers against untrusted sellers, hidden faults, and overpricing through dedicated consultancy and physical inspections.';
+        'Learn how Jite Auto Deals helps Nigerian buyers avoid untrusted sellers and hidden faults through dedicated consultancy and physical inspections.';
       const canonicalUrl = `${cleanBase}/why-jite`;
       result = {
         title,
@@ -915,6 +924,7 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
         pageType: 'why-jite',
         keywords: 'why Jite Auto Deals, vehicle consultancy Nigeria, car buying representation, pre-purchase inspection',
       };
@@ -923,9 +933,9 @@ export function generateTabMetadata(
 
     case 'how-it-works': {
       resolvedPageType = 'how-it-works';
-      const title = 'How It Works & Vehicle Finance | Jite Auto Deals';
+      const title = 'How It Works & Finance Options | Jite Auto Deals';
       const description =
-        'Learn how Jite Auto Deals connects buyers with trusted dealerships, arranges physical inspections and test drives, and supports direct seller settlement.';
+        'Learn how Jite Auto Deals connects buyers with trusted dealerships, arranges physical inspections and test drives, and supports direct seller payment.';
       const canonicalUrl = `${cleanBase}/how-it-works`;
       result = {
         title,
@@ -939,6 +949,7 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
         pageType: 'how-it-works',
         keywords: 'car buying process Nigeria, vehicle consultancy steps, car inspection, Jite Auto Deals',
       };
@@ -948,9 +959,9 @@ export function generateTabMetadata(
     case 'reviews':
     case 'google-reviews': {
       resolvedPageType = 'reviews';
-      const title = 'Verified Google Reviews & Business Profile | Jite Auto Deals';
+      const title = 'Verified Google Reviews & Profile | Jite Auto Deals';
       const description =
-        'Read verified customer reviews and access the official Google Business Profile for Jite Auto Deals.';
+        'Read verified customer reviews and visit the official Google Business Profile for Jite Auto Deals (+2348180823197).';
       const canonicalUrl = `${cleanBase}/reviews`;
       result = {
         title,
@@ -964,6 +975,7 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
         pageType: 'reviews',
         keywords: 'Jite Auto Deals reviews, Google Business Profile Jite Auto Deals, Tobor Jite reviews',
       };
@@ -975,7 +987,7 @@ export function generateTabMetadata(
       resolvedPageType = 'faq';
       const title = 'Frequently Asked Questions | Jite Auto Deals';
       const description =
-        'Answers to common questions from vehicle buyers about partner dealerships, off-website vehicle sourcing, pre-purchase inspections, and coverage across Nigeria.';
+        'Answers to common questions about Jite Auto Deals partner dealerships, vehicle sourcing, pre-purchase inspections, and nationwide coverage.';
       const canonicalUrl = `${cleanBase}/faq`;
       result = {
         title,
@@ -989,6 +1001,7 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
         pageType: 'faq',
         keywords: 'Jite Auto Deals FAQ, vehicle consultancy questions Nigeria, car inspection FAQ',
       };
@@ -999,7 +1012,7 @@ export function generateTabMetadata(
       resolvedPageType = 'about';
       const title = 'About Tobor Jite | Jite Auto Deals - Vehicle Consultant';
       const description =
-        'Meet Tobor Jite, Founder of Jite Auto Deals—a vehicle consultancy company helping buyers across Nigeria find trusted vehicle sources and buy with confidence.';
+        'Meet Tobor Jite, Founder of Jite Auto Deals—a Nigerian vehicle consultancy helping customers find, source, inspect and purchase vehicles with confidence.';
       const canonicalUrl = `${cleanBase}/about`;
       result = {
         title,
@@ -1013,6 +1026,7 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
         pageType: 'about',
         keywords:
           'Tobor Jite, vehicle consultant Nigeria, vehicle consultancy Lagos Abuja, Jite Auto Deals founder',
@@ -1038,6 +1052,7 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: 'noindex, nofollow',
         pageType: 'admin',
       };
       break;
@@ -1048,10 +1063,10 @@ export function generateTabMetadata(
       resolvedPageType = 'home';
       const title =
         (seoOverrides?.siteTitle || '').trim() ||
-        `${brandSiteName} | Your Trusted Vehicle Consultant in Nigeria`;
+        `${brandSiteName} | Nigerian Vehicle Consultancy & Sourcing`;
       const description =
         (seoOverrides?.homeMetaDescription || '').trim() ||
-        'Jite Auto Deals is a trusted vehicle consultancy company in Nigeria. Connect with trusted vehicle sources, request custom car sourcing, and book physical inspections with confidence.';
+        'A Nigerian vehicle consultancy helping customers find, source, inspect and purchase vehicles through trusted dealership partners.';
       const canonicalUrl = `${cleanBase}/`;
       result = {
         title,
@@ -1065,9 +1080,10 @@ export function generateTabMetadata(
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
         pageType: 'home',
         keywords:
-          'Jite Auto Deals, vehicle consultant Nigeria, vehicle consultancy company, buy cars Nigeria, Tokunbo cars Abuja, car dealer Lagos, custom vehicle sourcing, pre-purchase car inspection Nigeria',
+          'Jite Auto Deals, Nigerian vehicle consultancy, vehicle consultant Nigeria, buy cars Nigeria, Tokunbo cars Abuja, car dealer Lagos, custom vehicle sourcing, pre-purchase car inspection Nigeria',
       };
       break;
     }
@@ -1106,7 +1122,13 @@ export function resolveRouteMetadata(
   if (vehicleIdentifier) {
     const matched = findVehicleInList(vehicles, vehicleIdentifier);
     if (matched) {
-      return generateVehicleMetadata(matched, DEFAULT_BASE_URL, parsedUrl.toString(), imageDimensions);
+      return generateVehicleMetadata(
+        matched,
+        DEFAULT_BASE_URL,
+        parsedUrl.toString(),
+        imageDimensions,
+        seoOverrides
+      );
     }
     // If vehicle cannot be resolved, do not generate misleading vehicle metadata
     return generateTabMetadata('home', DEFAULT_BASE_URL, parsedUrl.toString(), seoOverrides);
@@ -1702,7 +1724,8 @@ export async function resolveServerRouteMetadata(
           matched,
           DEFAULT_BASE_URL,
           urlOrPath,
-          inferredMime ? { type: inferredMime } : undefined
+          inferredMime ? { type: inferredMime } : undefined,
+          seoOverrides
         );
         meta.requestedVehicleSlug = cleanId;
         meta.vehicleLookupStatus = 'found';
@@ -1716,6 +1739,7 @@ export async function resolveServerRouteMetadata(
         ...homeMeta,
         title: `Vehicle Not Found | ${siteName}`,
         twitterTitle: `Vehicle Not Found | ${siteName}`,
+        robots: 'noindex, follow',
         url: `${DEFAULT_BASE_URL}/vehicles/${encodeURIComponent(cleanId)}`,
         canonicalUrl: `${DEFAULT_BASE_URL}/vehicles/${encodeURIComponent(cleanId)}`,
         vehicle: null,
@@ -1802,11 +1826,14 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
     structuredPayload
   ).replace(/</g, '\\u003c')}</script>`;
 
+  const safeRobots = escapeAttr(meta.robots || DEFAULT_INDEX_ROBOTS);
+
   const newMetaBlock = `
     <!-- Primary SEO Meta Tags -->
     <title>${safeTitle}</title>
     <meta name="title" content="${safeTitle}" />
     <meta name="description" content="${safeDesc}" />
+    <meta name="robots" content="${safeRobots}" />
     ${safeKeywords ? `<meta name="keywords" content="${safeKeywords}" />` : ''}
     <link rel="canonical" href="${safeCanonical}" />
 
@@ -1828,11 +1855,12 @@ export function injectMetadataIntoHtml(html: string, meta: PageMetadata): string
     <meta name="twitter:image" content="${safeTwitterImage}" />
     <meta name="twitter:image:alt" content="${safeTwitterImageAlt}" />${jsonLdScriptTag}${hydrationScriptTag}`;
 
-  // Remove existing title, canonical, conflicting og/twitter tags, and prior hydration/JSON-LD scripts in the HTML
+  // Remove existing title, canonical, conflicting og/twitter/robots tags, and prior hydration/JSON-LD scripts in the HTML
   const cleaned = html
     .replace(/<title>[\s\S]*?<\/title>/gi, '')
     .replace(/<meta\s+name=["']title["'][\s\S]*?>/gi, '')
     .replace(/<meta\s+name=["']description["'][\s\S]*?>/gi, '')
+    .replace(/<meta\s+name=["']robots["'][\s\S]*?>/gi, '')
     .replace(/<meta\s+name=["']keywords["'][\s\S]*?>/gi, '')
     .replace(/<meta\s+property=["']og:[^"']+["'][\s\S]*?>/gi, '')
     .replace(/<meta\s+name=["']twitter:[^"']+["'][\s\S]*?>/gi, '')
@@ -1881,6 +1909,7 @@ export function updateClientMeta(meta: PageMetadata): void {
   // Standard Meta Tags
   setOrCreateMeta('meta[name="title"]', 'name', 'title', meta.title);
   setOrCreateMeta('meta[name="description"]', 'name', 'description', meta.description);
+  setOrCreateMeta('meta[name="robots"]', 'name', 'robots', meta.robots || DEFAULT_INDEX_ROBOTS);
 
   // Open Graph Tags
   setOrCreateMeta('meta[property="og:title"]', 'property', 'og:title', meta.title);

@@ -49,6 +49,38 @@ export function formatCurrency(amount: number): string {
   }).format(amount);
 }
 
+export interface DepositBreakdown {
+  sellingPrice: number;
+  initialDeposit: number;
+  remainingBalance: number;
+  depositPercent: number;
+  balancePercent: number;
+}
+
+// Automatically calculate 40% initial deposit and 60% remaining balance from selling price
+export function calculateDepositBreakdown(price: number): DepositBreakdown {
+  const numericPrice = typeof price === 'number' ? price : Number(price);
+  if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
+    return {
+      sellingPrice: 0,
+      initialDeposit: 0,
+      remainingBalance: 0,
+      depositPercent: 40,
+      balancePercent: 60,
+    };
+  }
+  const sellingPrice = Math.round(numericPrice);
+  const initialDeposit = Math.round(sellingPrice * 0.4);
+  const remainingBalance = Math.max(0, sellingPrice - initialDeposit);
+  return {
+    sellingPrice,
+    initialDeposit,
+    remainingBalance,
+    depositPercent: 40,
+    balancePercent: 60,
+  };
+}
+
 // Format Mileage
 export function formatMileage(km: number): string {
   return new Intl.NumberFormat('en-US').format(km) + ' km';
@@ -157,7 +189,7 @@ export function getVehicleSlug(vehicle: Vehicle, allVehicles: Vehicle[] = active
 export function getVehicleShareUrl(vehicle: Vehicle): string {
   if (!vehicle) return '';
   const slug = getVehicleSlug(vehicle);
-  return `https://www.jiteautodeals.com.ng/vehicles/${encodeURIComponent(slug)}`;
+  return `https://jiteautodeals.com.ng/vehicles/${encodeURIComponent(slug)}`;
 }
 
 /**
@@ -166,7 +198,7 @@ export function getVehicleShareUrl(vehicle: Vehicle): string {
 export function getVehiclePathUrl(vehicle: Vehicle): string {
   if (!vehicle) return '';
   const slug = getVehicleSlug(vehicle);
-  return `https://www.jiteautodeals.com.ng/vehicles/${slug}`;
+  return `https://jiteautodeals.com.ng/vehicles/${slug}`;
 }
 
 /**
@@ -4597,9 +4629,9 @@ export const DEFAULT_WEBSITE_CONTENT: WebsiteContent = {
       'Browse current partner availability or tell us what you want to buy—we will help you navigate your options.',
   },
   seo: {
-    siteTitle: 'Jite Auto Deals | Your Trusted Vehicle Consultant in Nigeria',
+    siteTitle: 'Jite Auto Deals | Nigerian Vehicle Consultancy & Sourcing',
     homeMetaDescription:
-      'Jite Auto Deals is a trusted vehicle consultancy company in Nigeria. Connect with trusted vehicle sources, request custom car sourcing, and book physical inspections with confidence.',
+      'A Nigerian vehicle consultancy helping customers find, source, inspect and purchase vehicles through trusted dealership partners.',
     defaultOgImageUrl: '',
   },
   updatedAt: new Date().toISOString(),

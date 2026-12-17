@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { Vehicle, BusinessSettings } from '../types';
 import { formatCurrency, getWhatsAppLink, saveInquiry } from '../utils';
+import DepositPlanNotice from './DepositPlanNotice';
 
 interface AndroidAppSimulatorModalProps {
   isOpen: boolean;
@@ -406,6 +407,13 @@ To build in Android Studio:
                       <p className="text-lg font-black text-amber-400 mt-0.5">
                         {formatCurrency(viewingVehicle.price)}
                       </p>
+                      <DepositPlanNotice
+                        price={viewingVehicle.price}
+                        variant="card"
+                        theme="dark"
+                        isSold={viewingVehicle.status === 'Sold'}
+                        className="mt-2"
+                      />
                     </div>
 
                     {/* CTA BOOK INSPECTION */}

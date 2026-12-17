@@ -14,6 +14,7 @@ import { FALLBACK_VEHICLE_IMAGE } from '../assets/visuals';
 import { useAdaptiveMotion } from '../hooks/useAdaptiveMotion';
 import Reveal from './Reveal';
 import VehicleImageFallback from './VehicleImageFallback';
+import DepositPlanNotice from './DepositPlanNotice';
 
 interface FeaturedShowcaseProps {
   vehicles: Vehicle[];
@@ -244,6 +245,12 @@ export default function FeaturedShowcase({
                     {formatCurrency(activeVehicle.price)}
                   </span>
                 </div>
+                <DepositPlanNotice
+                  price={activeVehicle.price}
+                  variant="card"
+                  theme="dark"
+                  isSold={activeVehicle.status === 'Sold'}
+                />
               </div>
 
               {/* Concise Summary */}

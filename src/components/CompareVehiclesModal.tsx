@@ -3,6 +3,7 @@ import { X, Trash2, MessageSquare, Check, Car, ChevronRight, HelpCircle, ArrowRi
 import { Vehicle, BusinessSettings } from '../types';
 import { formatCurrency, getOptimizedImageUrl, getVehicleCardSrcSet, getWhatsAppLink, safeOpenWhatsApp } from '../utils';
 import { trackFunnelEvent, trackVehicleEnquiryStats } from '../services/aiConsultantAnalytics';
+import DepositPlanNotice from './DepositPlanNotice';
 
 interface CompareVehiclesModalProps {
   isOpen: boolean;
@@ -211,6 +212,13 @@ export default function CompareVehiclesModal({
                         <div className="text-xl font-extrabold font-mono text-slate-900 mt-1">
                           {formatCurrency(v.price)}
                         </div>
+                        <DepositPlanNotice
+                          price={v.price}
+                          variant="inline"
+                          theme="light"
+                          isSold={v.status === 'Sold'}
+                          className="mt-2"
+                        />
                       </div>
 
                       {/* Specs Table */}

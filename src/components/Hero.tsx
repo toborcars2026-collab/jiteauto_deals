@@ -12,6 +12,7 @@ import {
 import { HERO_SHOWROOM_BACKDROP, FALLBACK_VEHICLE_IMAGE } from '../assets/visuals';
 import { useAdaptiveMotion } from '../hooks/useAdaptiveMotion';
 import VehicleImageFallback from './VehicleImageFallback';
+import DepositPlanNotice from './DepositPlanNotice';
 
 interface HeroProps {
   vehicles: Vehicle[];
@@ -592,6 +593,14 @@ export default function Hero({
                       </span>
                     </div>
                   </div>
+
+                  <DepositPlanNotice
+                    price={activeVehicle.price}
+                    variant="inline"
+                    theme="dark"
+                    isSold={activeVehicle.status === 'Sold'}
+                    className="mt-3"
+                  />
 
                   <div className="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-between gap-3">
                     <button

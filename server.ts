@@ -396,6 +396,9 @@ async function startServer() {
 
       const finalHtml = injectMetadataIntoHtml(baseHtml, meta);
       res.setHeader("Content-Type", "text/html; charset=utf-8");
+      if (meta.robots && meta.robots.toLowerCase().includes("noindex")) {
+        res.setHeader("X-Robots-Tag", meta.robots);
+      }
       return res.status(200).send(finalHtml);
     } catch {
       next();
@@ -407,6 +410,8 @@ async function startServer() {
   app.get("/v/:slug", renderDynamicPage);
   app.get("/browse", renderDynamicPage);
   app.get("/inventory", renderDynamicPage);
+  app.get("/catalog", renderDynamicPage);
+  app.get("/cars", renderDynamicPage);
   app.get("/find-car", renderDynamicPage);
   app.get("/find-my-car", renderDynamicPage);
   app.get("/source-car", renderDynamicPage);

@@ -40,9 +40,9 @@ export default function TrustStrip() {
                   <Icon size={18} className="stroke-[2.2]" />
                 </div>
                 <div className="min-w-0">
-                  <h4 className="text-xs sm:text-sm font-bold text-white tracking-tight leading-snug">
+                  <p className="text-xs sm:text-sm font-bold text-white tracking-tight leading-snug">
                     {point.title}
-                  </h4>
+                  </p>
                   <p className="text-[11px] sm:text-xs text-slate-400 font-light mt-0.5 leading-normal">
                     {point.desc}
                   </p>

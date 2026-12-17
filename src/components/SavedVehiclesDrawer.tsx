@@ -12,7 +12,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { Vehicle, BusinessSettings } from '../types';
-import { formatCurrency, getOptimizedImageUrl, getWhatsAppLink, safeOpenWhatsApp } from '../utils';
+import { formatCurrency, calculateDepositBreakdown, getOptimizedImageUrl, getWhatsAppLink, safeOpenWhatsApp } from '../utils';
 import { toggleSavedVehicle } from '../services/savedVehicles';
 import { trackFunnelEvent } from '../services/aiConsultantAnalytics';
 
@@ -159,6 +159,14 @@ export default function SavedVehiclesDrawer({
                         <div className="text-sm font-extrabold font-mono text-slate-900">
                           {formatCurrency(car.price)}
                         </div>
+                        {car.price > 0 && (() => {
+                          const { initialDeposit, remainingBalance } = calculateDepositBreakdown(car.price);
+                          return (
+                            <p className="text-[10px] font-mono text-amber-800 font-semibold truncate">
+                              40% Deposit: {formatCurrency(initialDeposit)} · Bal: {formatCurrency(remainingBalance)}
+                            </p>
+                          );
+                        })()}
                       </div>
                       <button
                         type="button"

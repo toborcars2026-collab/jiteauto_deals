@@ -10,6 +10,7 @@ import {
   saveInquiry,
   getOptimizedImageUrl,
 } from '../utils';
+import DepositPlanNotice from './DepositPlanNotice';
 
 interface InspectionBookingModalProps {
   vehicle: Vehicle | null;
@@ -212,6 +213,13 @@ export default function InspectionBookingModal({
                     <span>{vehicleLocation}</span>
                   </div>
                 </div>
+                <DepositPlanNotice
+                  price={vehicle.price}
+                  variant="inline"
+                  theme="light"
+                  isSold={vehicle.status === 'Sold'}
+                  className="mt-2"
+                />
               </div>
             </div>
 

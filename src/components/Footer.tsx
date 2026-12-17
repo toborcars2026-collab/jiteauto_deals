@@ -26,10 +26,15 @@ export default function Footer({
   const phoneCallUrl = getBusinessPhoneCallUrl(businessSettings);
   const whatsappUrl = getWhatsAppLink(getGeneralConsultationMessage(), businessSettings?.whatsAppNumber);
   const googleProfileUrl = getGoogleBusinessProfileUrl(businessSettings);
-  const businessEmail = businessSettings?.email?.trim() || 'hello@jiteautodeals.com.ng';
+  const businessEmail = businessSettings?.email?.trim() || 'toborcars2026@gmail.com';
   const brandSummary =
     websiteContent?.headerFooter?.footerBrandSummary ||
-    'Jite Auto Deals is a vehicle consultancy company in Nigeria connecting buyers with trusted dealerships and guiding inspections, sourcing, and confident vehicle purchases.';
+    'A Nigerian vehicle consultancy helping customers find, source, inspect and purchase vehicles through trusted dealership partners.';
+  const socialLinks = [
+    { label: 'Instagram', url: businessSettings?.instagramUrl },
+    { label: 'TikTok', url: businessSettings?.tikTokUrl },
+    { label: 'Facebook', url: businessSettings?.facebookUrl },
+  ].filter((item): item is { label: string; url: string } => Boolean(item.url && /^https?:\/\//i.test(item.url.trim())));
 
   return (
     <footer id="site_footer" className="cv-auto bg-slate-950 text-white border-t border-slate-800">
@@ -46,7 +51,7 @@ export default function Footer({
                 )}
               </span>
               <span className="text-xs font-mono tracking-widest text-slate-400 uppercase mt-1">
-                {businessSettings?.brandTagline || 'Your Trusted Vehicle Consultant'}
+                {businessSettings?.brandTagline || 'Your Trusted Vehicle Consultant.'}
               </span>
             </div>
 
@@ -54,7 +59,17 @@ export default function Footer({
               {brandSummary}
             </p>
 
-            <div className="pt-1">
+            <p className="text-xs font-mono text-slate-400">
+              Official Website:{' '}
+              <a
+                href="https://jiteautodeals.com.ng"
+                className="text-slate-200 hover:text-amber-400 transition-colors"
+              >
+                https://jiteautodeals.com.ng
+              </a>
+            </p>
+
+            <div className="pt-1 flex flex-wrap items-center gap-x-4 gap-y-2">
               <a
                 href={googleProfileUrl}
                 target="_blank"
@@ -62,9 +77,21 @@ export default function Footer({
                 id="footer_google_reviews_link"
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-400 hover:text-amber-300 transition-colors"
               >
-                <span>Verified Google Business Profile & Reviews</span>
+                <span>Verified Google Business Profile &amp; Reviews</span>
                 <ExternalLink size={12} />
               </a>
+
+              {socialLinks.map((social) => (
+                <a
+                  key={social.label}
+                  href={social.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-xs text-slate-400 hover:text-amber-400 transition-colors"
+                >
+                  {social.label}
+                </a>
+              ))}
             </div>
           </div>
 
@@ -212,9 +239,9 @@ export default function Footer({
                     href={phoneCallUrl}
                     id="footer_call_link"
                     className="font-mono font-bold text-white hover:text-amber-400 transition-colors"
-                    title={`Call Jite Auto Deals at ${phoneDisplay}`}
+                    title={`Call Jite Auto Deals at +2348180823197 (${phoneDisplay})`}
                   >
-                    {phoneDisplay}
+                    +2348180823197
                   </a>
                 </div>
               </div>

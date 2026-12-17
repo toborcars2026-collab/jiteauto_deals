@@ -98,8 +98,13 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never cache API or service worker script requests
-  if (url.pathname.startsWith('/api/') || url.pathname === '/sw.js') {
+  // Never intercept API, service worker script, robots.txt, or sitemap.xml requests
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname === '/sw.js' ||
+    url.pathname === '/sitemap.xml' ||
+    url.pathname === '/robots.txt'
+  ) {
     return;
   }
 

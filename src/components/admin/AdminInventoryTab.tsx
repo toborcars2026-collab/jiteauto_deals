@@ -23,6 +23,7 @@ import { recordAdminAuditLog } from '../../services/adminAudit';
 import { FALLBACK_VEHICLE_IMAGE } from '../../assets/visuals';
 import {
   formatCurrency,
+  calculateDepositBreakdown,
   isVehicleActive,
   saveVehicleStatus,
   saveVehiclePrice,
@@ -549,6 +550,23 @@ export default function AdminInventoryTab({
                       </div>
                     </div>
                   </div>
+
+                  {(() => {
+                    const parsedInputPrice = Number(String(currentPriceInput).replace(/[^\d.]/g, ''));
+                    const effectivePrice = Number.isFinite(parsedInputPrice) && parsedInputPrice > 0 ? parsedInputPrice : car.price;
+                    if (!effectivePrice || effectivePrice <= 0) return null;
+                    const { initialDeposit, remainingBalance } = calculateDepositBreakdown(effectivePrice);
+                    return (
+                      <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-600">
+                        <span>
+                          Auto Deposit (40%): <strong className="text-slate-900">{formatCurrency(initialDeposit)}</strong>
+                        </span>
+                        <span>
+                          Remaining Balance (60%): <strong className="text-slate-900">{formatCurrency(remainingBalance)}</strong>
+                        </span>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Bottom Row: Actions */}

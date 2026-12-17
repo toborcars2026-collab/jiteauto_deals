@@ -22,6 +22,7 @@ import VehicleFullscreenViewer from './VehicleFullscreenViewer';
 import VehicleImageFallback from './VehicleImageFallback';
 import { FALLBACK_VEHICLE_IMAGE } from '../assets/visuals';
 import { useAdaptiveMotion } from '../hooks/useAdaptiveMotion';
+import DepositPlanNotice from './DepositPlanNotice';
 import {
   formatCurrency,
   getWhatsAppLink,
@@ -849,6 +850,13 @@ export default function VehicleDetailsModal({
                   <span>Located in: <strong className="text-slate-800 font-bold">{vehicle.location}</strong></span>
                 </div>
               </div>
+
+              <DepositPlanNotice
+                price={vehicle.price}
+                variant="detailed"
+                theme="light"
+                isSold={vehicle.status === 'Sold'}
+              />
 
               {/* Specs Grid */}
               <div className="grid grid-cols-2 gap-3">

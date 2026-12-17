@@ -1,5 +1,5 @@
 import React from 'react';
-import { ExternalLink, MessageSquarePlus, ShieldCheck, MapPin, Phone } from 'lucide-react';
+import { ExternalLink, MessageSquarePlus, ShieldCheck, MapPin, Phone, Globe } from 'lucide-react';
 import { BusinessSettings } from '../types';
 import {
   getBusinessPhoneDisplay,
@@ -84,7 +84,7 @@ export default function GoogleReviewsSection({ businessSettings }: GoogleReviews
                     {businessName}
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    {businessSettings?.brandTagline || 'Your Trusted Vehicle Consultant'}
+                    {businessSettings?.brandTagline || 'Your Trusted Vehicle Consultant.'}
                   </p>
                 </div>
                 <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
@@ -93,6 +93,19 @@ export default function GoogleReviewsSection({ businessSettings }: GoogleReviews
               </div>
 
               <dl className="space-y-3 text-xs sm:text-sm">
+                <div className="flex items-start gap-3">
+                  <Globe size={15} className="text-amber-400 shrink-0 mt-0.5" />
+                  <div>
+                    <dt className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
+                      Official Website
+                    </dt>
+                    <dd className="text-slate-200 font-mono font-medium">
+                      <a href="https://jiteautodeals.com.ng" className="hover:text-amber-400 transition-colors">
+                        https://jiteautodeals.com.ng
+                      </a>
+                    </dd>
+                  </div>
+                </div>
                 <div className="flex items-start gap-3">
                   <MapPin size={15} className="text-amber-400 shrink-0 mt-0.5" />
                   <div>
@@ -108,7 +121,9 @@ export default function GoogleReviewsSection({ businessSettings }: GoogleReviews
                     <dt className="text-[11px] font-mono uppercase tracking-wider text-slate-400">
                       Official Telephone
                     </dt>
-                    <dd className="text-slate-200 font-mono font-semibold">{phoneDisplay}</dd>
+                    <dd className="text-slate-200 font-mono font-semibold">
+                      +2348180823197 ({phoneDisplay})
+                    </dd>
                   </div>
                 </div>
               </dl>

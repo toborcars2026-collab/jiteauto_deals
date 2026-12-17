@@ -14,12 +14,14 @@ const DEFAULT_BRAND_IMAGE =
 const DEFAULT_BRAND_IMAGE_TYPE = 'image/jpeg';
 const DEFAULT_BRAND_IMAGE_WIDTH = 1200;
 const DEFAULT_BRAND_IMAGE_HEIGHT = 630;
-const DEFAULT_BRAND_IMAGE_ALT = 'Jite Auto Deals — Your Trusted Vehicle Consultant in Nigeria';
+const DEFAULT_BRAND_IMAGE_ALT = 'Jite Auto Deals — Nigerian Vehicle Consultancy & Sourcing';
 const DEFAULT_SITE_NAME = 'Jite Auto Deals';
 const DEFAULT_LOCALE = 'en_NG';
-const DEFAULT_BASE_URL = 'https://www.jiteautodeals.com.ng';
+const DEFAULT_BASE_URL = 'https://jiteautodeals.com.ng';
+const DEFAULT_INDEX_ROBOTS =
+  'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
 const DEFAULT_HOME_DESCRIPTION =
-  'Jite Auto Deals is a trusted vehicle consultancy company in Nigeria. Connect with trusted vehicle sources, request custom car sourcing, and book physical inspections with confidence.';
+  'A Nigerian vehicle consultancy helping customers find, source, inspect and purchase vehicles through trusted dealership partners.';
 
 const FIREBASE_PROJECT_ID = process.env.VITE_FIREBASE_PROJECT_ID || 'gen-lang-client-0327661147';
 const FIRESTORE_DATABASE_ID =
@@ -321,9 +323,9 @@ function extractVehicleIdentifierFromUrl(urlOrPath) {
   return null;
 }
 
-function generateVehicleMetadata(vehicle, requestUrl) {
+function generateVehicleMetadata(vehicle, requestUrl, settings) {
   const cleanBase = DEFAULT_BASE_URL;
-  const slug = getBaseVehicleSlug(vehicle);
+  const slug = getVehicleSlug(vehicle);
 
   const make = decodeUnicodeEscapes(vehicle.make || '').trim();
   const modelStr = decodeUnicodeEscapes(vehicle.model || '').trim();
@@ -417,6 +419,7 @@ function generateVehicleMetadata(vehicle, requestUrl) {
     twitterImage: image,
     twitterImageAlt: imageAlt,
     canonicalUrl,
+    robots: DEFAULT_INDEX_ROBOTS,
     keywords: keywordParts.join(', '),
     pageType: 'vehicle',
     structuredData: buildStructuredDataGraph({
@@ -425,6 +428,7 @@ function generateVehicleMetadata(vehicle, requestUrl) {
       title,
       description,
       vehicle,
+      settings,
     }),
     vehicle,
   };
@@ -450,9 +454,9 @@ function generateTabMetadata(tab) {
     case 'inventory':
     case 'catalog':
     case 'cars': {
-      const title = 'Verified Vehicle Catalog & Inventory | Jite Auto Deals';
+      const title = 'Verified Vehicle Catalog | Jite Auto Deals Nigeria';
       const description =
-        'Browse inspected, duty-paid foreign used (Tokunbo) and verified Nigerian used vehicles in Lagos and Abuja. Sourced and vetted by Jite Auto Deals.';
+        'Browse inspected foreign used (Tokunbo) and Nigerian used vehicles across Jite Auto Deals trusted dealership partners nationwide.';
       const canonicalUrl = `${cleanBase}/browse`;
       return {
         title,
@@ -466,13 +470,14 @@ function generateTabMetadata(tab) {
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
       };
     }
     case 'find-car':
     case 'find-my-car': {
-      const title = 'Find My Car | Custom Vehicle Specification Finder - Jite Auto Deals';
+      const title = 'Find My Car | Custom Vehicle Sourcing - Jite Auto Deals';
       const description =
-        'Specify your exact vehicle brand, model, target budget, and condition. We source verified vehicles directly across Lagos and Abuja.';
+        'Specify your preferred vehicle brand, model, budget, and condition. Jite Auto Deals sources suitable options through trusted dealerships in Nigeria.';
       const canonicalUrl = `${cleanBase}/find-car`;
       return {
         title,
@@ -486,13 +491,14 @@ function generateTabMetadata(tab) {
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
       };
     }
     case 'source-car':
     case 'source-a-car': {
-      const title = 'Source a Car | External Listing Verification - Jite Auto Deals';
+      const title = 'Source a Car | Vehicle Verification - Jite Auto Deals';
       const description =
-        'Found a car online or at another dealership? Send us the link or details for complete verification, duty check, and physical pre-purchase inspection.';
+        'Found a vehicle online or at another dealership? Share the listing with Jite Auto Deals for seller verification, physical inspection, and guidance.';
       const canonicalUrl = `${cleanBase}/source-car`;
       return {
         title,
@@ -506,13 +512,14 @@ function generateTabMetadata(tab) {
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
       };
     }
     case 'why-jite':
     case 'why-choose-us': {
       const title = 'Why Choose Jite Auto Deals | Vehicle Consultancy Nigeria';
       const description =
-        'Learn how Jite Auto Deals protects Nigerian vehicle buyers against untrusted sellers, hidden faults, and overpricing through dedicated consultancy and physical inspections.';
+        'Learn how Jite Auto Deals helps Nigerian buyers avoid untrusted sellers and hidden faults through dedicated consultancy and physical inspections.';
       const canonicalUrl = `${cleanBase}/why-jite`;
       return {
         title,
@@ -526,12 +533,13 @@ function generateTabMetadata(tab) {
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
       };
     }
     case 'how-it-works': {
-      const title = 'How It Works & Vehicle Finance | Jite Auto Deals';
+      const title = 'How It Works & Finance Options | Jite Auto Deals';
       const description =
-        'Learn how our personalized vehicle sourcing, pre-purchase inspection, and auto finance partnership programs work in Nigeria.';
+        'Learn how Jite Auto Deals connects buyers with trusted dealerships, arranges physical inspections and test drives, and supports direct seller payment.';
       const canonicalUrl = `${cleanBase}/how-it-works`;
       return {
         title,
@@ -545,13 +553,14 @@ function generateTabMetadata(tab) {
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
       };
     }
     case 'reviews':
     case 'google-reviews': {
-      const title = 'Verified Google Reviews & Business Profile | Jite Auto Deals';
+      const title = 'Verified Google Reviews & Profile | Jite Auto Deals';
       const description =
-        'Read verified customer reviews and access the official Google Business Profile for Jite Auto Deals.';
+        'Read verified customer reviews and visit the official Google Business Profile for Jite Auto Deals (+2348180823197).';
       const canonicalUrl = `${cleanBase}/reviews`;
       return {
         title,
@@ -565,13 +574,14 @@ function generateTabMetadata(tab) {
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
       };
     }
     case 'faq':
     case 'faqs': {
       const title = 'Frequently Asked Questions | Jite Auto Deals';
       const description =
-        'Answers to common questions from vehicle buyers about partner dealerships, off-website vehicle sourcing, pre-purchase inspections, and coverage across Nigeria.';
+        'Answers to common questions about Jite Auto Deals partner dealerships, vehicle sourcing, pre-purchase inspections, and nationwide coverage.';
       const canonicalUrl = `${cleanBase}/faq`;
       return {
         title,
@@ -585,12 +595,13 @@ function generateTabMetadata(tab) {
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
       };
     }
     case 'about': {
       const title = 'About Tobor Jite | Jite Auto Deals - Vehicle Consultant';
       const description =
-        'Meet Tobor Jite, dedicated vehicle consultant and sourcing specialist in Nigeria helping individuals and corporate clients buy quality cars with total confidence.';
+        'Meet Tobor Jite, Founder of Jite Auto Deals—a Nigerian vehicle consultancy helping customers find, source, inspect and purchase vehicles with confidence.';
       const canonicalUrl = `${cleanBase}/about`;
       return {
         title,
@@ -604,6 +615,7 @@ function generateTabMetadata(tab) {
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
       };
     }
     case 'admin': {
@@ -622,11 +634,12 @@ function generateTabMetadata(tab) {
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: 'noindex, nofollow',
       };
     }
     case 'home':
     default: {
-      const title = 'Jite Auto Deals | Your Trusted Vehicle Consultant in Nigeria';
+      const title = 'Jite Auto Deals | Nigerian Vehicle Consultancy & Sourcing';
       const description = DEFAULT_HOME_DESCRIPTION;
       const canonicalUrl = `${cleanBase}/`;
       return {
@@ -641,6 +654,7 @@ function generateTabMetadata(tab) {
         twitterTitle: title,
         twitterDescription: description,
         canonicalUrl,
+        robots: DEFAULT_INDEX_ROBOTS,
         pageType: 'home',
       };
     }
@@ -1054,15 +1068,7 @@ async function resolveRouteMetadata(urlOrPath, fallbackVehicles = []) {
     try {
       const matched = await fetchSingleVehicle(cleanId, fallbackVehicles);
       if (matched) {
-        const meta = generateVehicleMetadata(matched, urlOrPath);
-        meta.structuredData = buildStructuredDataGraph({
-          pageType: 'vehicle',
-          url: meta.canonicalUrl,
-          title: meta.title,
-          description: meta.description,
-          vehicle: matched,
-          settings: publicData?.settings,
-        });
+        const meta = generateVehicleMetadata(matched, urlOrPath, publicData?.settings);
         meta.requestedVehicleSlug = cleanId;
         meta.vehicleLookupStatus = 'found';
         return meta;
@@ -1073,6 +1079,7 @@ async function resolveRouteMetadata(urlOrPath, fallbackVehicles = []) {
         ...homeMeta,
         title: `Vehicle Not Found | ${DEFAULT_SITE_NAME}`,
         twitterTitle: `Vehicle Not Found | ${DEFAULT_SITE_NAME}`,
+        robots: 'noindex, follow',
         url: `${DEFAULT_BASE_URL}/vehicles/${encodeURIComponent(cleanId)}`,
         canonicalUrl: `${DEFAULT_BASE_URL}/vehicles/${encodeURIComponent(cleanId)}`,
         vehicle: null,
@@ -1203,11 +1210,14 @@ function injectMetadataIntoHtml(html, meta) {
     structuredPayload
   ).replace(/</g, '\\u003c')}</script>`;
 
+  const safeRobots = escapeAttr(meta.robots || DEFAULT_INDEX_ROBOTS);
+
   const newMetaBlock = `
     <!-- Primary SEO Meta Tags -->
     <title>${safeTitle}</title>
     <meta name="title" content="${safeTitle}" />
     <meta name="description" content="${safeDesc}" />
+    <meta name="robots" content="${safeRobots}" />
     ${safeKeywords ? `<meta name="keywords" content="${safeKeywords}" />` : ''}
     <link rel="canonical" href="${safeCanonical}" />
 
@@ -1233,6 +1243,7 @@ function injectMetadataIntoHtml(html, meta) {
     .replace(/<title>[\s\S]*?<\/title>/gi, '')
     .replace(/<meta\s+name=["']title["'][\s\S]*?>/gi, '')
     .replace(/<meta\s+name=["']description["'][\s\S]*?>/gi, '')
+    .replace(/<meta\s+name=["']robots["'][\s\S]*?>/gi, '')
     .replace(/<meta\s+name=["']keywords["'][\s\S]*?>/gi, '')
     .replace(/<meta\s+property=["']og:[^"']+["'][\s\S]*?>/gi, '')
     .replace(/<meta\s+name=["']twitter:[^"']+["'][\s\S]*?>/gi, '')
@@ -1275,7 +1286,7 @@ async function loadBaseHtml(req) {
   } catch {}
 
   // 2. Fetch deployed static /index.html from Vercel CDN edge bypassing cache
-  const rawHost = req.headers['x-forwarded-host'] || req.headers.host || 'www.jiteautodeals.com.ng';
+  const rawHost = req.headers['x-forwarded-host'] || req.headers.host || 'jiteautodeals.com.ng';
   const host = String(Array.isArray(rawHost) ? rawHost[0] : rawHost).split(',')[0].trim();
   const rawProto = req.headers['x-forwarded-proto'] || 'https';
   const proto = String(Array.isArray(rawProto) ? rawProto[0] : rawProto).split(',')[0].trim();
@@ -1376,6 +1387,11 @@ export default async function handler(req, res) {
     const isAdminRoute = targetUrlOrPath.startsWith('/admin');
     res.statusCode = 200;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (isAdminRoute) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    } else if (meta.vehicleLookupStatus === 'not_found') {
+      res.setHeader('X-Robots-Tag', 'noindex, follow');
+    }
     res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');

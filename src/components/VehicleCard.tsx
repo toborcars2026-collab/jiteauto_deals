@@ -5,6 +5,7 @@ import { formatCurrency, getOptimizedImageUrl, getVehicleCardSrcSet, getLqipImag
 import { FALLBACK_VEHICLE_IMAGE } from '../assets/visuals';
 import VehicleImageFallback from './VehicleImageFallback';
 import { useAdaptiveMotion } from '../hooks/useAdaptiveMotion';
+import DepositPlanNotice from './DepositPlanNotice';
 
 interface VehicleCardProps {
   key?: React.Key;
@@ -229,6 +230,8 @@ export default function VehicleCard({
               <span className="truncate max-w-[130px]">{vehicle.location}</span>
             </div>
           </div>
+
+          <DepositPlanNotice price={vehicle.price} variant="card" theme="light" isSold={isSold} />
         </div>
 
         {/* CTAs: Strictly BOOK INSPECTION + VIEW DETAILS */}
