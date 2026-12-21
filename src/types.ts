@@ -341,7 +341,7 @@ export interface AdminProfile {
   lastLoginAt?: string;
   createdAt?: string;
   updatedAt?: string;
-  authMode?: 'server-credentials' | 'google-firebase';
+  authMode?: 'firebase-auth' | 'firebase-password' | 'google-firebase' | 'server-credentials';
   firebaseSynced?: boolean;
   envManaged?: boolean;
 }
@@ -355,7 +355,7 @@ export interface AdminAuditLogEntry {
   details: string;
   authMethod?: string;
   timestamp: string;
-  source?: 'firestore' | 'supabase' | 'security-server';
+  source?: 'firestore' | 'security-server';
 }
 
 export interface AdminInvite {
@@ -370,7 +370,7 @@ export interface AdminInvite {
 
 export interface SecurityDiagnosticStatus {
   checkedAt: string;
-  authMode?: 'server-credentials' | 'google-firebase';
+  authMode?: 'firebase-auth' | 'firebase-password' | 'google-firebase' | 'server-credentials';
   firebaseAuthOk: boolean;
   firebaseAuthSummary: string;
   databaseConnected: boolean;

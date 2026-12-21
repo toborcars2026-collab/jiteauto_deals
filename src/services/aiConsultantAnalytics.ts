@@ -1,24 +1,10 @@
 /**
- * Jite Auto Deals — Conversion Funnel & AI Analytics Tracker
- * 
- * Accurately tracks every stage of the customer journey:
- * Visitors -> AI Engaged -> Vehicle Matches Viewed -> Enquiries -> WhatsApp Handoffs -> Sourcing Requests
+ * Jite Auto Deals — Conversion Funnel & Analytics Tracker
+ *
+ * Tracks customer journey milestones locally and syncs to Cloud Firestore settings/analytics.
  */
 
 import { FunnelAnalyticsData } from '../types';
-import { getActiveAdminBearerToken } from './adminAuth';
-
-function isSupabaseEnvConfigured(): boolean {
-  try {
-    const env = (import.meta as any).env || {};
-    const url = typeof env.VITE_SUPABASE_URL === 'string' ? env.VITE_SUPABASE_URL.trim() : '';
-    const key = typeof env.VITE_SUPABASE_ANON_KEY === 'string' ? env.VITE_SUPABASE_ANON_KEY.trim() : '';
-    if (!url || !key) return false;
-    return !/^MY_[A-Z0-9_]+$/i.test(url) && !/^your[-_]/i.test(url) && !/^https?:\/\/your-project/i.test(url);
-  } catch {
-    return false;
-  }
-}
 
 const ANALYTICS_KEY = 'jite_funnel_analytics_v1';
 
@@ -45,9 +31,6 @@ const DEFAULT_METRICS: FunnelAnalyticsData = {
   lastUpdated: new Date().toISOString(),
 };
 
-/**
- * Retrieves the current local analytics metrics.
- */
 export function getFunnelMetrics(): FunnelAnalyticsData {
   if (typeof window === 'undefined') return DEFAULT_METRICS;
   try {
@@ -66,18 +49,11 @@ function saveLocalMetrics(metrics: FunnelAnalyticsData): void {
   } catch {}
 }
 
-/**
- * Saves metrics to localStorage and syncs to Firestore when Firebase is the active backend.
- */
 function saveFunnelMetrics(metrics: FunnelAnalyticsData): void {
   if (typeof window === 'undefined') return;
   saveLocalMetrics(metrics);
 
-  if (isSupabaseEnvConfigured()) {
-    return;
-  }
-
-  // Sync to Firestore settings/analytics non-blockingly when Firebase is active
+  // Sync to Firestore settings/analytics non-blockingly
   Promise.all([import('firebase/firestore'), import('../firebase-db')])
     .then(([{ doc, setDoc }, { db }]) => {
       const docRef = doc(db, 'settings', 'analytics');
@@ -86,26 +62,6 @@ function saveFunnelMetrics(metrics: FunnelAnalyticsData): void {
     .catch(() => {});
 }
 
-function postSupabaseAnalyticsEvent(payload: {
-  field: string;
-  brandKey?: string;
-  vehicleViewKey?: string;
-  vehicleEnquiryKey?: string;
-}): void {
-  if (typeof window === 'undefined' || !isSupabaseEnvConfigured()) return;
-  try {
-    fetch('/api/analytics', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      keepalive: true,
-    }).catch(() => {});
-  } catch {}
-}
-
-/**
- * Increments a specific funnel milestone.
- */
 export function trackFunnelEvent(
   event: keyof Omit<
     FunnelAnalyticsData,
@@ -116,12 +72,8 @@ export function trackFunnelEvent(
   (current as any)[event] = (((current as any)[event] as number) || 0) + 1;
   current.lastUpdated = new Date().toISOString();
   saveFunnelMetrics(current);
-  postSupabaseAnalyticsEvent({ field: String(event) });
 }
 
-/**
- * Tracks vehicle view count for admin intelligence.
- */
 export function trackVehicleViewStats(vehicleTitle: string): void {
   const current = getFunnelMetrics();
   current.vehiclesViewed = (current.vehiclesViewed || 0) + 1;
@@ -129,12 +81,8 @@ export function trackVehicleViewStats(vehicleTitle: string): void {
   current.topViewedVehicles[vehicleTitle] = (current.topViewedVehicles[vehicleTitle] || 0) + 1;
   current.lastUpdated = new Date().toISOString();
   saveFunnelMetrics(current);
-  postSupabaseAnalyticsEvent({ field: 'vehiclesViewed', vehicleViewKey: vehicleTitle });
 }
 
-/**
- * Tracks vehicle enquiry count for admin intelligence.
- */
 export function trackVehicleEnquiryStats(vehicleTitle: string): void {
   const current = getFunnelMetrics();
   current.enquiriesStarted = (current.enquiriesStarted || 0) + 1;
@@ -143,12 +91,8 @@ export function trackVehicleEnquiryStats(vehicleTitle: string): void {
   current.topEnquiryVehicles[vehicleTitle] = (current.topEnquiryVehicles[vehicleTitle] || 0) + 1;
   current.lastUpdated = new Date().toISOString();
   saveFunnelMetrics(current);
-  postSupabaseAnalyticsEvent({ field: 'enquiriesStarted', vehicleEnquiryKey: vehicleTitle });
 }
 
-/**
- * Tracks search brands for admin intelligence.
- */
 export function trackSearchBrandStats(brand: string): void {
   if (!brand || brand === 'All') return;
   const current = getFunnelMetrics();
@@ -157,34 +101,9 @@ export function trackSearchBrandStats(brand: string): void {
   current.mostSearchedBrands[brand] = (current.mostSearchedBrands[brand] || 0) + 1;
   current.lastUpdated = new Date().toISOString();
   saveFunnelMetrics(current);
-  postSupabaseAnalyticsEvent({ field: 'vehicleSearches', brandKey: brand });
 }
 
-/**
- * Loads analytics from Supabase (via /api/analytics) or Firestore on admin boot.
- */
 export async function syncFunnelFromFirestore(): Promise<FunnelAnalyticsData> {
-  if (isSupabaseEnvConfigured()) {
-    try {
-      const token = await getActiveAdminBearerToken();
-      if (token) {
-        const res = await fetch('/api/analytics', {
-          method: 'GET',
-          headers: { Authorization: `Bearer ${token}` },
-          cache: 'no-store',
-        });
-        if (res.ok) {
-          const payload = await res.json();
-          const data = (payload?.analytics || {}) as FunnelAnalyticsData;
-          const merged = { ...getFunnelMetrics(), ...data };
-          saveLocalMetrics(merged);
-          return merged;
-        }
-      }
-    } catch {}
-    return getFunnelMetrics();
-  }
-
   try {
     const [{ doc, getDoc }, { db }] = await Promise.all([
       import('firebase/firestore'),
@@ -195,7 +114,7 @@ export async function syncFunnelFromFirestore(): Promise<FunnelAnalyticsData> {
     if (snap.exists()) {
       const data = snap.data() as FunnelAnalyticsData;
       const merged = { ...getFunnelMetrics(), ...data };
-      saveFunnelMetrics(merged);
+      saveLocalMetrics(merged);
       return merged;
     }
   } catch {}

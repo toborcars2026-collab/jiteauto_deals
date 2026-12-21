@@ -6,6 +6,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function isRegisteredActiveAdmin() {
       return isSignedIn() &&
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
@@ -49,7 +53,9 @@ service cloud.firestore {
         data.name.size() <= 160 &&
         data.phone is string &&
         data.phone.size() >= 4 &&
-        data.phone.size() <= 40;
+        data.phone.size() <= 40 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+        (!('status' in data) || data.status in ['New', 'Contacted', 'In Progress', 'Converted', 'Completed', 'Closed']);
     }
 
     function isValidInquiryCreate(data) {
@@ -61,7 +67,9 @@ service cloud.firestore {
         data.phone.size() <= 40 &&
         data.vehicleName is string &&
         data.vehicleName.size() >= 1 &&
-        data.vehicleName.size() <= 200;
+        data.vehicleName.size() <= 200 &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 200)) &&
+        (!('status' in data) || data.status in ['New', 'Contacted', 'In Progress', 'Converted', 'Completed', 'Closed']);
     }
 
     function isValidBootstrapDoc(data) {
@@ -74,6 +82,7 @@ service cloud.firestore {
           'setupCompletedAt',
           'updatedAt',
           'primaryAdminUid',
+          'primaryAdminEmail',
           'dashboardOverride',
           'passwordUpdatedAt'
         ]) &&
@@ -84,6 +93,7 @@ service cloud.firestore {
         (!('setupCompletedAt' in data) || (data.setupCompletedAt is string && data.setupCompletedAt.size() <= 64)) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
         (!('primaryAdminUid' in data) || (data.primaryAdminUid is string && data.primaryAdminUid.size() <= 128)) &&
+        (!('primaryAdminEmail' in data) || (data.primaryAdminEmail is string && data.primaryAdminEmail.size() <= 200)) &&
         (!('dashboardOverride' in data) || data.dashboardOverride is bool) &&
         (!('passwordUpdatedAt' in data) || (data.passwordUpdatedAt is string && data.passwordUpdatedAt.size() <= 64));
     }
@@ -119,7 +129,7 @@ service cloud.firestore {
         (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 64)) &&
         (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
         (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
-        (!('authMode' in data) || (data.authMode is string && data.authMode.size() <= 40 && data.authMode in ['server-credentials', 'google-firebase'])) &&
+        (!('authMode' in data) || (data.authMode is string && data.authMode.size() <= 40 && data.authMode in ['firebase-auth', 'firebase-password', 'google-firebase', 'server-credentials'])) &&
         (!('firebaseSynced' in data) || data.firebaseSynced is bool) &&
         (!('envManaged' in data) || data.envManaged is bool);
     }
@@ -170,8 +180,10 @@ service cloud.firestore {
         data.timestamp == request.time;
     }
 
+    // One-time atomic initial owner claim: requires a VERIFIED Firebase Auth email
+    // and that /settings/admin_bootstrap does NOT exist yet.
     function isBootstrappingInitialOwner(adminId) {
-      return isSignedIn() &&
+      return isEmailVerified() &&
         adminId == request.auth.uid &&
         !exists(/databases/$(database)/documents/settings/admin_bootstrap) &&
         existsAfter(/databases/$(database)/documents/settings/admin_bootstrap) &&
@@ -179,11 +191,11 @@ service cloud.firestore {
         request.resource.data.get('active', true) == true;
     }
 
+    // Redeeming a pre-authorized admin email invite requires verified email
     function isRedeemingVerifiedInvite(adminId) {
-      return isSignedIn() &&
+      return isEmailVerified() &&
         adminId == request.auth.uid &&
         request.auth.token.email != null &&
-        request.auth.token.email_verified == true &&
         exists(/databases/$(database)/documents/admin_invites/$(request.auth.token.email.lower())) &&
         get(/databases/$(database)/documents/admin_invites/$(request.auth.token.email.lower())).data.active == true &&
         request.resource.data.role == 'admin' &&
@@ -204,7 +216,7 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Public Website Content Settings (Business Profile & Editorial Insights)
+    // Public Website Content Settings (Business Profile, Editorial Insights, CMS Content)
     match /settings/business {
       allow read: if true;
       allow write: if isAdmin();
@@ -225,16 +237,19 @@ service cloud.firestore {
       allow read, write: if isAdmin();
     }
 
-    // One-Time Bootstrap Lock Flag (contains NO secrets; locks permanently after setup consumption)
+    // One-Time Bootstrap Lock Flag (permanently locks after setup completion; contains NO secrets)
     match /settings/admin_bootstrap {
       allow get: if true;
       allow list, delete: if false;
-      allow create: if isSignedIn() &&
+      allow create: if isEmailVerified() &&
         !exists(/databases/$(database)/documents/settings/admin_bootstrap) &&
         existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        request.resource.data.get('primaryAdminUid', '') == request.auth.uid &&
+        request.resource.data.get('setupConsumed', false) == true &&
         isValidBootstrapDoc(request.resource.data);
       allow update: if isAdmin() &&
         isValidBootstrapDoc(request.resource.data) &&
+        (!('setupCompleted' in resource.data) || request.resource.data.setupCompleted == true) &&
         (!('setupConsumed' in resource.data) || resource.data.setupConsumed != true || request.resource.data.get('setupConsumed', false) == true) &&
         (!('primaryAdminUid' in resource.data) || request.resource.data.get('primaryAdminUid', '') == resource.data.primaryAdminUid);
     }
@@ -257,7 +272,7 @@ service cloud.firestore {
 
     // Administrator Registry:
     // - Admins can read their own record or all admin records.
-    // - Atomic one-time initial owner claim when /settings/admin_bootstrap is unclaimed.
+    // - Atomic one-time initial owner claim (email verification mandatory) when bootstrap is unclaimed.
     // - Verified invite redemption for invited admins.
     // - Existing admins can manage accounts, but Primary Owner cannot be revoked, demoted, or deleted.
     match /admins/{adminId} {
@@ -282,9 +297,8 @@ service cloud.firestore {
     // Authorized Administrator Email Invitations
     match /admin_invites/{inviteEmail} {
       allow get: if isAdmin() || (
-        isSignedIn() &&
+        isEmailVerified() &&
         request.auth.token.email != null &&
-        request.auth.token.email_verified == true &&
         request.auth.token.email.lower() == inviteEmail
       );
       allow list: if isAdmin();

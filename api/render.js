@@ -1,11 +1,5 @@
 import fs from 'fs';
 import path from 'path';
-import {
-  isSupabaseServerConfigured,
-  hasSupabaseServiceRole,
-  supabaseRest,
-  mapVehicleRowToApp,
-} from '../lib/supabase-rest.js';
 import { buildStructuredDataGraph, buildSitemapXml } from '../lib/seo-schema.js';
 import { firestoreGetDocument } from './firestore-rest.js';
 
@@ -849,23 +843,6 @@ async function refreshAllVehiclesForRender() {
   if (inflightRenderVehicles) return inflightRenderVehicles;
   const run = (async () => {
     const now = Date.now();
-    if (isSupabaseServerConfigured()) {
-      try {
-        const rows = await supabaseRest('vehicles?select=*&status=neq.Hidden&order=created_at.desc', {
-          useServiceRole: hasSupabaseServiceRole(),
-        });
-        const mapped = (Array.isArray(rows) ? rows : []).map((r) => mapVehicleRowToApp(r)).filter(Boolean);
-        if (mapped.length > 0) {
-          firestoreVehiclesCache = mapped;
-          firestoreVehiclesFreshUntil = now + FIRESTORE_CACHE_FRESH_MS;
-          firestoreVehiclesStaleUntil = now + FIRESTORE_CACHE_STALE_MS;
-        }
-        return mapped;
-      } catch {
-        return firestoreVehiclesCache || [];
-      }
-    }
-
     const url = `https://firestore.googleapis.com/v1/projects/${FIREBASE_PROJECT_ID}/databases/${FIRESTORE_DATABASE_ID}/documents:runQuery`;
     try {
       const controller = new AbortController();
@@ -923,43 +900,6 @@ async function fetchAllVehicles() {
 
 async function fetchSingleVehicle(cleanId, fallbackVehicles = []) {
   if (!cleanId) return null;
-
-  if (isSupabaseServerConfigured()) {
-    try {
-      const useSvc = hasSupabaseServiceRole();
-      const exactRows = await supabaseRest(
-        `vehicles?or=(id.eq.${encodeURIComponent(cleanId)},slug.eq.${encodeURIComponent(cleanId)})&select=*&limit=5`,
-        { useServiceRole: useSvc }
-      );
-      if (Array.isArray(exactRows) && exactRows.length > 0) {
-        const mapped = exactRows.map((r) => mapVehicleRowToApp(r)).filter(Boolean);
-        const exact = findVehicleInList(mapped, cleanId) || mapped[0];
-        if (exact) return exact;
-      }
-
-      const yearMatch = cleanId.match(/\b(19[89]\d|20[0-3]\d)\b/);
-      if (yearMatch) {
-        const yearRows = await supabaseRest(
-          `vehicles?year=eq.${parseInt(yearMatch[1], 10)}&select=*`,
-          { useServiceRole: useSvc }
-        );
-        if (Array.isArray(yearRows) && yearRows.length > 0) {
-          const matched = findVehicleInList(
-            yearRows.map((r) => mapVehicleRowToApp(r)).filter(Boolean),
-            cleanId
-          );
-          if (matched) return matched;
-        }
-      }
-
-      const allSb = await fetchAllVehiclesFromSupabase();
-      const matched = findVehicleInList(allSb.length > 0 ? allSb : fallbackVehicles, cleanId);
-      if (matched) return matched;
-      return null;
-    } catch {
-      return findVehicleInList(fallbackVehicles, cleanId) || null;
-    }
-  }
 
   // 1. Targeted prefix range query on `id`
   const prefixMatches = await queryVehiclesByIdPrefix(cleanId);
@@ -1036,29 +976,17 @@ async function refreshPublicSettingsAndFaqsForRender() {
     let seo = null;
 
     try {
-      if (isSupabaseServerConfigured()) {
-        const useSvc = hasSupabaseServiceRole();
-        const [bizRows, contentRows] = await Promise.all([
-          supabaseRest('website_settings?key=eq.business&select=data', { useServiceRole: useSvc }).catch(() => []),
-          supabaseRest('website_settings?key=eq.website_content&select=data', { useServiceRole: useSvc }).catch(() => []),
-        ]);
-        settings = Array.isArray(bizRows) && bizRows[0]?.data ? bizRows[0].data : null;
-        const wc = Array.isArray(contentRows) && contentRows[0]?.data ? contentRows[0].data : null;
-        faqs = Array.isArray(wc?.faqs) ? wc.faqs : null;
-        seo = wc?.seo || null;
-      } else {
-        const [bizDoc, contentDoc] = await Promise.all([
-          firestoreGetDocument('settings/business').catch(() => null),
-          firestoreGetDocument('settings/website_content').catch(() => null),
-        ]);
-        if (bizDoc) {
-          delete bizDoc._docId;
-          settings = bizDoc;
-        }
-        if (contentDoc) {
-          faqs = Array.isArray(contentDoc.faqs) ? contentDoc.faqs : null;
-          seo = contentDoc.seo || null;
-        }
+      const [bizDoc, contentDoc] = await Promise.all([
+        firestoreGetDocument('settings/business').catch(() => null),
+        firestoreGetDocument('settings/website_content').catch(() => null),
+      ]);
+      if (bizDoc) {
+        delete bizDoc._docId;
+        settings = bizDoc;
+      }
+      if (contentDoc) {
+        faqs = Array.isArray(contentDoc.faqs) ? contentDoc.faqs : null;
+        seo = contentDoc.seo || null;
       }
     } catch {}
 

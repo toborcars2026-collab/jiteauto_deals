@@ -41,7 +41,7 @@ import {
 } from '../../services/adminAuth';
 
 interface AdminSecuritySectionProps {
-  authMode?: 'server-credentials' | 'google-firebase';
+  authMode?: 'firebase-auth' | 'firebase-password' | 'google-firebase' | 'server-credentials';
   currentUser?: {
     uid?: string;
     email?: string | null;
@@ -56,7 +56,6 @@ interface AdminSecuritySectionProps {
 }
 
 export default function AdminSecuritySection({
-  authMode,
   currentUser,
   adminProfile,
   inactivityTimeoutMinutes = 30,
@@ -65,24 +64,17 @@ export default function AdminSecuritySection({
   onSignOut,
 }: AdminSecuritySectionProps) {
   const user = auth.currentUser;
-  const isServerCredsMode =
-    authMode === 'server-credentials' ||
-    adminProfile?.authMode === 'server-credentials' ||
-    !user;
   const providerIds = Array.from(
     new Set([
       ...(user?.providerData?.map((p) => p.providerId).filter(Boolean) || []),
       ...(adminProfile?.authMethods || []),
       ...(currentUser?.providerIds || []),
-      ...(isServerCredsMode ? ['password'] : []),
     ])
   );
   const [passwordLinkedLocal, setPasswordLinkedLocal] = useState(false);
-  const hasPasswordLinked =
-    isServerCredsMode || passwordLinkedLocal || providerIds.includes('password');
-  const hasGoogleLinked = !isServerCredsMode && providerIds.includes('google.com');
-  const canManageAdmins =
-    !isServerCredsMode || Boolean(adminProfile?.firebaseSynced);
+  const hasPasswordLinked = passwordLinkedLocal || providerIds.includes('password');
+  const hasGoogleLinked = providerIds.includes('google.com');
+  const canManageAdmins = Boolean(user);
   const activeUid = user?.uid || adminProfile?.uid || currentUser?.uid || '';
   const activeEmail = user?.email || adminProfile?.email || currentUser?.email || '';
 
@@ -115,7 +107,6 @@ export default function AdminSecuritySection({
 
   // Google Link / Unlink State
   const [showGoogleLinkPanel, setShowGoogleLinkPanel] = useState(false);
-  const [googleLinkPassword, setGoogleLinkPassword] = useState('');
   const [linkingProvider, setLinkingProvider] = useState(false);
 
   // Section C: Administrator Access
@@ -230,14 +221,11 @@ export default function AdminSecuritySection({
         showError(res.error || 'Unable to initiate email update.');
         return;
       }
-      if (res.profile && onProfileUpdated) {
-        onProfileUpdated(res.profile);
-      }
       await Promise.all([loadAccessRegistry(), refreshDiagnostics()]);
       setNewEmailInput('');
       setEmailVerifyPassword('');
       setIsEditingEmail(false);
-      showSuccess(res.message || 'Administrator email updated.');
+      showSuccess(res.message || 'Verification link sent to your new administrator email address.');
     } finally {
       setSavingEmail(false);
     }
@@ -275,6 +263,7 @@ export default function AdminSecuritySection({
       const res = await changeAdminPassword({
         currentPassword: currentPassword || undefined,
         newPassword,
+        confirmPassword,
       });
       if (!res.success) {
         showError(res.error || 'Failed to update password.');
@@ -283,15 +272,12 @@ export default function AdminSecuritySection({
       if (!hasPasswordLinked) {
         setPasswordLinkedLocal(true);
       }
-      if (res.profile && onProfileUpdated) {
-        onProfileUpdated(res.profile);
-      }
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
       setIsEditingPassword(false);
       await Promise.all([loadAccessRegistry(), refreshDiagnostics()]);
-      showSuccess(res.message || 'Administrator password updated successfully.');
+      showSuccess('Administrator password updated successfully.');
     } finally {
       setSavingPassword(false);
     }
@@ -326,12 +312,11 @@ export default function AdminSecuritySection({
     if (e) e.preventDefault();
     setLinkingProvider(true);
     try {
-      const res = await linkGoogleToCurrentAdmin(googleLinkPassword || undefined);
+      const res = await linkGoogleToCurrentAdmin();
       if (!res.success) {
         showError(res.error || 'Unable to link Google account.');
         return;
       }
-      setGoogleLinkPassword('');
       setShowGoogleLinkPanel(false);
       await Promise.all([loadAccessRegistry(), refreshDiagnostics()]);
       showSuccess('Google Sign-In linked safely to your administrator account.');
@@ -343,7 +328,7 @@ export default function AdminSecuritySection({
   const handleUnlinkGoogle = async () => {
     setLinkingProvider(true);
     try {
-      const res = await unlinkGoogleFromCurrentAdmin(googleLinkPassword || undefined);
+      const res = await unlinkGoogleFromCurrentAdmin();
       if (!res.success) {
         showError(res.error || 'Unable to unlink Google account.');
         return;
@@ -360,10 +345,8 @@ export default function AdminSecuritySection({
     setSavingAdmin(true);
     try {
       const res = await registerAuthorizedAdmin({
-        uid: newAdminUid || undefined,
         email: newAdminEmail,
         displayName: newAdminName,
-        role: newAdminUid ? newAdminRole : 'admin',
       });
       if (!res.success) {
         showError(res.error || 'Failed to authorize administrator.');
@@ -375,9 +358,7 @@ export default function AdminSecuritySection({
       setShowAddAdmin(false);
       await loadAccessRegistry();
       showSuccess(
-        res.mode === 'invite'
-          ? 'Administrator email authorized. They can sign in with their verified Google account matching this email.'
-          : 'Authorized administrator added directly to access registry.'
+        'Administrator email authorized. They can sign in with their verified Google or Email/Password account matching this email.'
       );
     } finally {
       setSavingAdmin(false);
@@ -396,7 +377,7 @@ export default function AdminSecuritySection({
 
   const handleToggleAdminStatus = async (target: AdminProfile) => {
     const nextActive = !target.active;
-    const res = await setAuthorizedAdminActive(target.uid, nextActive, target.role);
+    const res = await setAuthorizedAdminActive(target.uid, nextActive);
     if (!res.success) {
       showError(res.error || 'Unable to modify administrator access.');
       return;
@@ -519,17 +500,7 @@ export default function AdminSecuritySection({
                   <span className="text-sm font-bold text-slate-900 truncate">
                     {activeEmail || 'Authenticated Session'}
                   </span>
-                  {isServerCredsMode ? (
-                    adminProfile?.firebaseSynced ? (
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
-                        Cloud Synced
-                      </span>
-                    ) : (
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-100 text-blue-900 font-bold">
-                        Server Auth
-                      </span>
-                    )
-                  ) : user?.emailVerified ? (
+                  {user?.emailVerified ? (
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
                       Verified
                     </span>
@@ -588,22 +559,14 @@ export default function AdminSecuritySection({
               </div>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <p className="text-[11px] text-slate-500">
-                  {isServerCredsMode
-                    ? 'Updates your login email immediately across both the live website and workspace.'
-                    : 'Sends a confirmation link to your new email address before applying the change.'}
+                  Sends a confirmation link to your new email address before applying the change.
                 </p>
                 <button
                   type="submit"
                   disabled={savingEmail}
                   className="px-5 py-2.5 min-h-[44px] rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold cursor-pointer disabled:opacity-50 shrink-0"
                 >
-                  {savingEmail
-                    ? isServerCredsMode
-                      ? 'Updating Email...'
-                      : 'Sending Verification...'
-                    : isServerCredsMode
-                    ? 'Update Login Email'
-                    : 'Send Email Change Verification'}
+                  {savingEmail ? 'Sending Verification...' : 'Send Email Change Verification'}
                 </button>
               </div>
             </form>
@@ -819,8 +782,7 @@ export default function AdminSecuritySection({
           )}
         </div>
 
-        {/* Google Account Linking Card (Only shown when signed into Firebase Auth) */}
-        {!isServerCredsMode && (
+        {/* Google Account Linking Card */}
         <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -875,20 +837,6 @@ export default function AdminSecuritySection({
               <p className="text-xs text-slate-600 leading-relaxed">
                 Linking adds Google Sign-In directly onto your existing administrator account without overwriting credentials or creating duplicates. Choose the matching Google account when prompted.
               </p>
-              {hasPasswordLinked && (
-                <div className="max-w-sm space-y-1">
-                  <label className="text-xs font-bold text-slate-700 block">
-                    Confirm Current Password (Recommended)
-                  </label>
-                  <input
-                    type="password"
-                    value={googleLinkPassword}
-                    onChange={(e) => setGoogleLinkPassword(e.target.value)}
-                    placeholder="Enter your password to verify identity"
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 min-h-[44px] text-xs font-mono text-slate-900"
-                  />
-                </div>
-              )}
               <div>
                 <button
                   type="submit"
@@ -902,7 +850,6 @@ export default function AdminSecuritySection({
             </form>
           )}
         </div>
-        )}
       </section>
 
       {/* ===================================================================== */}
@@ -1195,9 +1142,7 @@ export default function AdminSecuritySection({
               <div className="bg-white p-4 rounded-xl border border-slate-200 space-y-1">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-mono uppercase tracking-wider text-slate-400 font-bold">
-                    {diagnostics.authMode === 'server-credentials'
-                      ? 'Server Authentication'
-                      : 'Firebase Authentication'}
+                    Firebase Authentication
                   </span>
                   <span
                     className={`w-2.5 h-2.5 rounded-full ${

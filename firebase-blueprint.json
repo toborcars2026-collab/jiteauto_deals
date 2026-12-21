@@ -164,7 +164,7 @@
         "authorizedAt": { "type": "string" },
         "createdAt": { "type": "string" },
         "updatedAt": { "type": "string" },
-        "authMode": { "type": "string", "enum": ["server-credentials", "google-firebase"] },
+        "authMode": { "type": "string", "enum": ["firebase-auth", "firebase-password", "google-firebase", "server-credentials"] },
         "firebaseSynced": { "type": "boolean" },
         "envManaged": { "type": "boolean" }
       },
@@ -182,6 +182,7 @@
         "setupCompletedAt": { "type": "string" },
         "updatedAt": { "type": "string" },
         "primaryAdminUid": { "type": "string" },
+        "primaryAdminEmail": { "type": "string" },
         "dashboardOverride": { "type": "boolean" },
         "passwordUpdatedAt": { "type": "string" }
       },

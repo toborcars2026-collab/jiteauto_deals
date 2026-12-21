@@ -10,24 +10,7 @@ const loadFirestore = () => import('firebase/firestore');
 const loadStorage = () => import('firebase/storage');
 const loadFirebaseDb = () => import('./firebase-db');
 const loadFirebaseCore = () => import('./firebase');
-const loadSupabaseCore = () => import('./lib/supabase');
 const loadAdminAuth = () => import('./services/adminAuth');
-
-export function isSupabaseEnvConfigured(): boolean {
-  try {
-    const env = (import.meta as any).env || {};
-    const url = typeof env.VITE_SUPABASE_URL === 'string' ? env.VITE_SUPABASE_URL.trim() : '';
-    const key = typeof env.VITE_SUPABASE_ANON_KEY === 'string' ? env.VITE_SUPABASE_ANON_KEY.trim() : '';
-    if (!url || !key) return false;
-    return (
-      !/^MY_[A-Z0-9_]+$/i.test(url) &&
-      !/^your[-_]/i.test(url) &&
-      !/^https?:\/\/your-project/i.test(url)
-    );
-  } catch {
-    return false;
-  }
-}
 
 // LocalStorage Keys (used strictly as offline read-through cache, never overriding authoritative DB state)
 const VEHICLES_KEY = 'jite_vehicles_v14';
@@ -1075,7 +1058,7 @@ export async function fetchPublicVehiclesListFast(): Promise<Vehicle[] | null> {
 }
 
 /**
- * Subscribes in real-time to the active database (`vehicles` table in Supabase or collection in Firestore).
+ * Subscribes in real-time to the Cloud Firestore `vehicles` collection.
  * Any update (add, edit, delete) anywhere immediately updates all connected devices without resurrecting deleted rows.
  */
 export function subscribeToVehicles(onUpdate: (vehicles: Vehicle[]) => void): () => void {
@@ -1083,56 +1066,6 @@ export function subscribeToVehicles(onUpdate: (vehicles: Vehicle[]) => void): ()
   let innerUnsubscribe: (() => void) | null = null;
 
   (async () => {
-    if (isSupabaseEnvConfigured()) {
-      const { isSupabaseClientConfigured, getSupabaseClient } = await loadSupabaseCore();
-      if (cancelled) return;
-      if (isSupabaseClientConfigured()) {
-        fetchVehicles()
-          .then((list) => {
-            if (!cancelled) onUpdate(list);
-          })
-          .catch(() => {
-            if (!cancelled) onUpdate(getVehicles());
-          });
-
-        const sbClient = getSupabaseClient();
-        if (sbClient) {
-          const channel = sbClient
-            .channel('public-vehicles-sync')
-            .on(
-              'postgres_changes',
-              { event: '*', schema: 'public', table: 'vehicles' },
-              () => {
-                fetchVehicles()
-                  .then((list) => {
-                    if (!cancelled) onUpdate(list);
-                  })
-                  .catch(() => {});
-              }
-            )
-            .on(
-              'postgres_changes',
-              { event: '*', schema: 'public', table: 'vehicle_images' },
-              () => {
-                fetchVehicles()
-                  .then((list) => {
-                    if (!cancelled) onUpdate(list);
-                  })
-                  .catch(() => {});
-              }
-            )
-            .subscribe();
-
-          innerUnsubscribe = () => {
-            try {
-              sbClient.removeChannel(channel);
-            } catch {}
-          };
-        }
-        return;
-      }
-    }
-
     const [{ collection, onSnapshot }, { db }] = await Promise.all([
       loadFirestore(),
       loadFirebaseDb(),
@@ -1185,30 +1118,9 @@ export function subscribeToVehicles(onUpdate: (vehicles: Vehicle[]) => void): ()
 }
 
 /**
- * Fetches all vehicles authoritatively from Supabase PostgreSQL / API (or Cloud Firestore).
+ * Fetches all vehicles authoritatively from Cloud Firestore (with API fallback).
  */
 export async function fetchVehicles(): Promise<Vehicle[]> {
-  if (isSupabaseEnvConfigured()) {
-    try {
-      const { isSupabaseClientConfigured } = await loadSupabaseCore();
-      if (isSupabaseClientConfigured()) {
-        const headers = await getAdminAuthHeaders().catch(() => ({} as Record<string, string>));
-        const res = await fetch('/api/vehicles', { headers, cache: 'no-store' });
-        if (res.ok) {
-          const srvList = (await res.json()) as Vehicle[];
-          if (Array.isArray(srvList)) {
-            const normalized = srvList.map(normalizeVehicleData);
-            syncVehiclesCache(normalized, true);
-            return normalized;
-          }
-        }
-        return getVehicles();
-      }
-    } catch {
-      return getVehicles();
-    }
-  }
-
   try {
     const [{ collection, getDocs }, { db }] = await Promise.all([
       loadFirestore(),
@@ -1291,23 +1203,6 @@ export async function fetchSingleVehicle(identifier: string): Promise<Vehicle | 
       }
     } catch {
       // Fall through to SDK fallback only if server endpoint is unreachable or errored
-    }
-  }
-
-  if (isSupabaseEnvConfigured()) {
-    try {
-      const { isSupabaseClientConfigured } = await loadSupabaseCore();
-      if (isSupabaseClientConfigured()) {
-        const cachedList = activeVehiclesCache.length > 0 ? activeVehiclesCache : getVehicles();
-        const fromCache = cachedList.length > 0 ? findVehicleBySlugOrId(cachedList, clean) : undefined;
-        if (fromCache) return fromCache;
-
-        const list = await fetchVehicles();
-        return findVehicleBySlugOrId(list, clean) || null;
-      }
-    } catch {
-      const cachedList = activeVehiclesCache.length > 0 ? activeVehiclesCache : getVehicles();
-      return findVehicleBySlugOrId(cachedList, clean) || null;
     }
   }
 
@@ -2114,11 +2009,9 @@ export async function uploadVehicleImageFile(
     onProgress(5, 0, uploadBlob.size, optimizedResult.statusNote);
   }
 
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabaseStorage = isSupabaseClientConfigured();
   const { auth, storage, waitForFirebaseAuthReady } = await loadFirebaseCore();
   const readyUser = await waitForFirebaseAuthReady();
-  const isStorageReady = !useSupabaseStorage && (readyUser || auth.currentUser) ? await isFirebaseStorageReachable() : false;
+  const isStorageReady = readyUser || auth.currentUser ? await isFirebaseStorageReachable() : false;
 
   if (isStorageReady) {
     try {
@@ -2218,27 +2111,6 @@ export async function uploadVehicleImageFile(
   );
 }
 
-export interface SupabaseStorageStatus {
-  configured: boolean;
-  supabaseConfigured: boolean;
-  localUploadAvailable?: boolean;
-  bucket: string;
-  maxFileSizeBytes: number;
-}
-
-export interface SupabaseStorageUploadResult {
-  secureUrl: string;
-  publicId: string;
-  storageBucket: string;
-  storagePath: string;
-  width?: number;
-  height?: number;
-  bytes?: number;
-  format?: string;
-  uploadedAt: string;
-  statusNote?: string;
-}
-
 export type VehiclePhotoUploadStage =
   | 'optimizing'
   | 'signing'
@@ -2248,7 +2120,6 @@ export type VehiclePhotoUploadStage =
 
 export type VehiclePhotoUploadProvider =
   | 'firebase'
-  | 'supabase'
   | 'cloudinary'
   | 'local-server';
 
@@ -2298,272 +2169,26 @@ function resolveImageFormatFromMime(mimeType: string, fallbackName = ''): string
   return 'jpg';
 }
 
-let cachedSupabaseStorageStatus: SupabaseStorageStatus | null = null;
-let lastSupabaseStorageCheckMs = 0;
+let cachedLocalUploadAvailable: boolean | null = null;
+let lastLocalUploadCheckMs = 0;
 
-export async function getSupabaseStorageStatus(forceRefresh = false): Promise<SupabaseStorageStatus> {
+async function isLocalServerUploadAvailable(): Promise<boolean> {
   const now = Date.now();
-  if (!forceRefresh && cachedSupabaseStorageStatus && now - lastSupabaseStorageCheckMs < 30000) {
-    return cachedSupabaseStorageStatus;
+  if (cachedLocalUploadAvailable !== null && now - lastLocalUploadCheckMs < 30000) {
+    return cachedLocalUploadAvailable;
   }
-  const res = await fetchWithAdminAuth('/api/upload-vehicle-image?action=status', {
-    method: 'GET',
-    cache: 'no-store',
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error || `Failed to verify upload storage status (HTTP ${res.status}).`);
-  }
-  const status: SupabaseStorageStatus = {
-    configured: Boolean(data?.supabaseConfigured ?? data?.configured),
-    supabaseConfigured: Boolean(data?.supabaseConfigured ?? data?.configured),
-    localUploadAvailable: Boolean(data?.localUploadAvailable),
-    bucket: String(data?.bucket || 'vehicle-images'),
-    maxFileSizeBytes: Number(data?.maxFileSizeBytes) || 15 * 1024 * 1024,
-  };
-  cachedSupabaseStorageStatus = status;
-  lastSupabaseStorageCheckMs = now;
-  return status;
-}
-
-export async function uploadVehicleImageToSupabase(params: {
-  file: File | Blob;
-  vehicleId: string;
-  slotIndex: number;
-  preOptimized?: OptimizedImageResult;
-  onProgress?: (
-    progressPercent: number,
-    bytesTransferred?: number,
-    totalBytes?: number,
-    statusNote?: string,
-    stage?: VehiclePhotoUploadStage
-  ) => void;
-  onRegisterAbort?: (abortFn: () => void) => void;
-}): Promise<SupabaseStorageUploadResult> {
-  const { file, vehicleId, slotIndex, preOptimized, onProgress, onRegisterAbort } = params;
-  const cleanId = normalizeUploadVehicleId(vehicleId);
-
-  let aborted = false;
-  let activeXhr: XMLHttpRequest | null = null;
-  if (onRegisterAbort) {
-    onRegisterAbort(() => {
-      aborted = true;
-      if (activeXhr) {
-        try {
-          activeXhr.abort();
-        } catch {}
-      }
+  try {
+    const res = await fetchWithAdminAuth('/api/upload-vehicle-image?action=status', {
+      method: 'GET',
+      cache: 'no-store',
     });
+    const data = await res.json().catch(() => ({}));
+    cachedLocalUploadAvailable = Boolean(res.ok && data?.localUploadAvailable);
+  } catch {
+    cachedLocalUploadAvailable = false;
   }
-
-  let optimizedResult = preOptimized;
-  if (!optimizedResult) {
-    onProgress?.(5, 0, file.size, 'Preparing photograph...', 'optimizing');
-    optimizedResult = await optimizeVehicleImage(file, 2048, 2048, 0.86);
-  }
-  if (aborted) throw new Error('Upload cancelled.');
-
-  const uploadBlob = optimizedResult.blob;
-  if (uploadBlob.size > 15 * 1024 * 1024) {
-    throw new Error('Image exceeds the 15MB maximum upload limit even after optimization.');
-  }
-
-  const contentType = optimizedResult.mimeType || (file as File).type || 'image/jpeg';
-  const format = resolveImageFormatFromMime(contentType, (file as File).name);
-
-  onProgress?.(12, 0, uploadBlob.size, optimizedResult.statusNote, 'signing');
-
-  const signRes = await fetchWithAdminAuth('/api/upload-vehicle-image?action=sign-supabase', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      vehicleId: cleanId,
-      contentType,
-      slot: slotIndex + 1,
-    }),
-  });
-
-  const signData = await signRes.json().catch(() => ({}));
-  if (!signRes.ok || !signData?.signedUrl || !signData?.publicUrl) {
-    throw new Error(
-      signData?.error || `Failed to initialize Supabase Storage upload (HTTP ${signRes.status}).`
-    );
-  }
-
-  if (aborted) throw new Error('Upload cancelled.');
-
-  onProgress?.(18, 0, uploadBlob.size, optimizedResult.statusNote, 'uploading');
-
-  const uploadedViaSignedPut = await new Promise<boolean>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    activeXhr = xhr;
-    xhr.open('PUT', signData.signedUrl, true);
-    xhr.setRequestHeader('Content-Type', contentType);
-    xhr.setRequestHeader('x-upsert', 'true');
-    xhr.timeout = 90000;
-
-    if (xhr.upload && onProgress) {
-      xhr.upload.onprogress = (evt) => {
-        if (evt.lengthComputable && evt.total > 0) {
-          const pct = Math.min(98, Math.max(18, Math.round((evt.loaded / evt.total) * 100)));
-          onProgress(pct, evt.loaded, evt.total, optimizedResult!.statusNote, 'uploading');
-        }
-      };
-    }
-
-    xhr.onload = () => {
-      activeXhr = null;
-      if (xhr.status >= 200 && xhr.status < 300) {
-        resolve(true);
-      } else {
-        resolve(false);
-      }
-    };
-
-    xhr.onabort = () => {
-      activeXhr = null;
-      reject(new Error('Upload cancelled.'));
-    };
-
-    xhr.onerror = () => {
-      activeXhr = null;
-      resolve(false);
-    };
-
-    xhr.ontimeout = () => {
-      activeXhr = null;
-      resolve(false);
-    };
-
-    xhr.send(uploadBlob);
-  });
-
-  if (aborted) throw new Error('Upload cancelled.');
-
-  if (uploadedViaSignedPut) {
-    onProgress?.(100, uploadBlob.size, uploadBlob.size, optimizedResult.statusNote, 'done');
-    return {
-      secureUrl: signData.publicUrl,
-      publicId: signData.path,
-      storageBucket: signData.bucket || 'vehicle-images',
-      storagePath: signData.path,
-      width: optimizedResult.width || undefined,
-      height: optimizedResult.height || undefined,
-      bytes: uploadBlob.size,
-      format,
-      uploadedAt: new Date().toISOString(),
-      statusNote: optimizedResult.statusNote,
-    };
-  }
-
-  // Fallback via server base64 relay -> Supabase Storage bucket (with fresh auth header retry)
-  const base64Data = await readBlobAsDataUrl(uploadBlob);
-  if (aborted) throw new Error('Upload cancelled.');
-
-  const sendRelayUpload = async (forceRefreshToken: boolean) => {
-    const relayHeaders = await getAdminAuthHeaders(forceRefreshToken);
-    return new Promise<{ status: number; data: any }>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      activeXhr = xhr;
-      xhr.open('POST', '/api/upload-vehicle-image', true);
-      xhr.withCredentials = true;
-      xhr.setRequestHeader('Content-Type', 'application/json');
-      if (relayHeaders['Authorization']) {
-        xhr.setRequestHeader('Authorization', relayHeaders['Authorization']);
-      }
-      if (relayHeaders['x-firebase-id-token']) {
-        xhr.setRequestHeader('x-firebase-id-token', relayHeaders['x-firebase-id-token']);
-      }
-      xhr.timeout = 90000;
-
-      if (xhr.upload && onProgress) {
-        xhr.upload.onprogress = (evt) => {
-          if (evt.lengthComputable && evt.total > 0) {
-            const pct = Math.min(98, Math.max(20, Math.round((evt.loaded / evt.total) * 100)));
-            onProgress(pct, evt.loaded, evt.total, optimizedResult!.statusNote, 'uploading');
-          }
-        };
-      }
-
-      xhr.onload = () => {
-        activeXhr = null;
-        let parsed: any = {};
-        try {
-          parsed = JSON.parse(xhr.responseText);
-        } catch {}
-        resolve({ status: xhr.status, data: parsed });
-      };
-
-      xhr.onabort = () => {
-        activeXhr = null;
-        reject(new Error('Upload cancelled.'));
-      };
-
-      xhr.onerror = () => {
-        activeXhr = null;
-        reject(new Error('Network interruption during Supabase Storage upload.'));
-      };
-
-      xhr.ontimeout = () => {
-        activeXhr = null;
-        reject(new Error('Upload timed out. Please retry.'));
-      };
-
-      xhr.send(
-        JSON.stringify({
-          vehicleId: cleanId,
-          base64Data,
-          filename: `img_${slotIndex + 1}.${format}`,
-        })
-      );
-    });
-  };
-
-  let relayRes = await sendRelayUpload(false);
-  if (relayRes.status === 401 && !aborted) {
-    relayRes = await sendRelayUpload(true);
-  }
-  if (relayRes.status < 200 || relayRes.status >= 300) {
-    throw new Error(
-      relayRes.data?.error || `Supabase Storage upload failed (HTTP ${relayRes.status}).`
-    );
-  }
-
-  const serverData = relayRes.data;
-  if (!serverData?.url) {
-    throw new Error('Supabase Storage did not return an uploaded image URL.');
-  }
-
-  onProgress?.(100, uploadBlob.size, uploadBlob.size, optimizedResult.statusNote, 'done');
-  return {
-    secureUrl: serverData.url,
-    publicId: serverData.publicId || serverData.storagePath || '',
-    storageBucket: serverData.storageBucket || signData.bucket || 'vehicle-images',
-    storagePath: serverData.storagePath || serverData.publicId || '',
-    width: optimizedResult.width || undefined,
-    height: optimizedResult.height || undefined,
-    bytes: Number(serverData.size) || uploadBlob.size,
-    format,
-    uploadedAt: new Date().toISOString(),
-    statusNote: optimizedResult.statusNote,
-  };
-}
-
-export async function deleteVehicleSupabaseAssets(params: {
-  vehicleId: string;
-  storagePaths?: string[];
-  imageUrls?: string[];
-}): Promise<{ success: boolean; deleted: string[]; skippedShared?: string[] }> {
-  const res = await fetchWithAdminAuth('/api/upload-vehicle-image?action=delete-supabase', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(params),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error || `Supabase Storage cleanup failed (HTTP ${res.status}).`);
-  }
-  return data;
+  lastLocalUploadCheckMs = now;
+  return cachedLocalUploadAvailable;
 }
 
 // ============================================================================
@@ -3084,7 +2709,7 @@ function isNonRetryableUploadError(err: any): boolean {
 /**
  * Unified Multi-Tier Vehicle Image Upload Engine with Automatic Token Refresh & Exponential Retry Recovery:
  * 1. Optimizes the image once (immediately skipping optimization for <= 250KB web images).
- * 2. Uploads through the active provider chain (Supabase Storage -> Cloudinary -> Firebase Storage -> Local Server Dev fallback).
+ * 2. Uploads through the active provider chain (Firebase Storage -> Cloudinary -> Local Server Dev fallback).
  * 3. Automatically refreshes administrator session tokens on 401/expired auth.
  * 4. Retries transient network errors with exponential backoff and clean `'retrying'` progress updates.
  */
@@ -3141,30 +2766,27 @@ export async function uploadVehicleImageWithRecovery(params: {
     : [];
 
   if (providers.length === 0) {
-    const [sbRes, clRes, fbRes] = await Promise.allSettled([
-      getSupabaseStorageStatus(),
-      getCloudinaryUploadStatus(),
+    const [fbRes, clRes, localRes] = await Promise.allSettled([
       (async () => {
         const { auth } = await loadFirebaseCore();
         if (!auth.currentUser) return false;
         return isFirebaseStorageReachable();
       })(),
+      getCloudinaryUploadStatus(),
+      isLocalServerUploadAvailable(),
     ]);
-    const sb = sbRes.status === 'fulfilled' ? sbRes.value : null;
-    const cl = clRes.status === 'fulfilled' ? clRes.value : null;
     const fbOk = fbRes.status === 'fulfilled' ? fbRes.value : false;
+    const cl = clRes.status === 'fulfilled' ? clRes.value : null;
+    const localOk = localRes.status === 'fulfilled' ? localRes.value : false;
 
-    if (sb?.configured) providers.push('supabase');
-    if (cl?.configured) providers.push('cloudinary');
     if (fbOk) providers.push('firebase');
-    if (sb?.localUploadAvailable && !providers.includes('supabase')) {
-      providers.push('local-server');
-    }
+    if (cl?.configured) providers.push('cloudinary');
+    if (localOk) providers.push('local-server');
   }
 
   if (providers.length === 0) {
     throw new Error(
-      'No cloud image storage is configured yet. Configure Supabase Storage or Cloudinary environment variables, or paste a Cloudinary/ImgBB link below.'
+      'No cloud image storage is configured yet. Enable Firebase Storage or Cloudinary credentials, or paste a Cloudinary/ImgBB link below.'
     );
   }
 
@@ -3187,21 +2809,6 @@ export async function uploadVehicleImageWithRecovery(params: {
           lastProgressPct = pct;
           onProgress?.(pct, transferred, total, note, stage, attempt, maxRetries);
         };
-
-        if (provider === 'supabase') {
-          const r = await uploadVehicleImageToSupabase({
-            file,
-            vehicleId,
-            slotIndex,
-            preOptimized: optimizedResult,
-            onProgress: wrappedProgress,
-            onRegisterAbort: (fn) => {
-              innerAbort = fn;
-            },
-          });
-          await notifyAdminActivityPulse();
-          return { ...r, provider: 'supabase' };
-        }
 
         if (provider === 'cloudinary') {
           const r = await uploadVehicleImageToCloudinary({
@@ -3317,11 +2924,9 @@ export async function uploadVehicleImageDataUrl(
   const uniqueId = `${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
   const filename = `vehicle-images/${cleanId}/img_${index + 1}_${uniqueId}.jpg`;
 
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabaseStorage = isSupabaseClientConfigured();
   const { auth, storage, waitForFirebaseAuthReady } = await loadFirebaseCore();
   const readyUser = await waitForFirebaseAuthReady();
-  const isStorageReady = !useSupabaseStorage && (readyUser || auth.currentUser) ? await isFirebaseStorageReachable() : false;
+  const isStorageReady = readyUser || auth.currentUser ? await isFirebaseStorageReachable() : false;
 
   if (isStorageReady) {
     try {
@@ -3409,60 +3014,55 @@ export async function runConcurrentQueue<T, R>(
 }
 
 /**
- * Saves a single vehicle into Supabase PostgreSQL (or Cloud Firestore fallback) and verifies the write.
+ * Saves a single vehicle into Cloud Firestore and verifies the write.
  * Returns the confirmed Vehicle object.
  */
 export async function saveVehicleToFirestore(vehicle: Vehicle): Promise<Vehicle> {
   const normalized = normalizeVehicleData(vehicle);
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabase = isSupabaseClientConfigured();
+  const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+    await loadFirebaseCore();
+  const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
+  if (currentUser) {
+    const executeFirestoreSave = async () => {
+      const { doc, setDoc, getDoc } = await loadFirestore();
+      const docRef = doc(db, 'vehicles', normalized.id);
+      const payload = cleanFirestoreData(normalized);
+      await setDoc(docRef, payload);
 
-  if (!useSupabase) {
-    const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
-      await loadFirebaseCore();
-    const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
-    if (currentUser) {
-      const executeFirestoreSave = async () => {
-        const { doc, setDoc, getDoc } = await loadFirestore();
-        const docRef = doc(db, 'vehicles', normalized.id);
-        const payload = cleanFirestoreData(normalized);
-        await setDoc(docRef, payload);
-
-        const verifySnap = await getDoc(docRef);
-        if (!verifySnap.exists()) {
-          throw new Error(`Firestore document write verification failed for vehicle ${normalized.id}`);
-        }
-
-        const confirmedData = normalizeVehicleData({
-          ...(verifySnap.data() as Vehicle),
-          id: verifySnap.id,
-        });
-
-        const current = getVehicles().filter((v) => v.id !== confirmedData.id);
-        current.unshift(confirmedData);
-        syncVehiclesCache(current, true);
-        return confirmedData;
-      };
-
-      try {
-        return await executeFirestoreSave();
-      } catch (error) {
-        if (isFirebaseTokenExpiredError(error)) {
-          try {
-            await currentUser.getIdToken(true);
-            return await executeFirestoreSave();
-          } catch (retryError) {
-            console.error('[Firestore] Save Vehicle Retry Error:', retryError);
-            handleFirestoreError(retryError, OperationType.WRITE, `vehicles/${normalized.id}`);
-          }
-        }
-        console.error('[Firestore] Save Vehicle Error:', error);
-        handleFirestoreError(error, OperationType.WRITE, `vehicles/${normalized.id}`);
+      const verifySnap = await getDoc(docRef);
+      if (!verifySnap.exists()) {
+        throw new Error(`Firestore document write verification failed for vehicle ${normalized.id}`);
       }
+
+      const confirmedData = normalizeVehicleData({
+        ...(verifySnap.data() as Vehicle),
+        id: verifySnap.id,
+      });
+
+      const current = getVehicles().filter((v) => v.id !== confirmedData.id);
+      current.unshift(confirmedData);
+      syncVehiclesCache(current, true);
+      return confirmedData;
+    };
+
+    try {
+      return await executeFirestoreSave();
+    } catch (error) {
+      if (isFirebaseTokenExpiredError(error)) {
+        try {
+          await currentUser.getIdToken(true);
+          return await executeFirestoreSave();
+        } catch (retryError) {
+          console.error('[Firestore] Save Vehicle Retry Error:', retryError);
+          handleFirestoreError(retryError, OperationType.WRITE, `vehicles/${normalized.id}`);
+        }
+      }
+      console.error('[Firestore] Save Vehicle Error:', error);
+      handleFirestoreError(error, OperationType.WRITE, `vehicles/${normalized.id}`);
     }
   }
 
-  await ensureSessionBeforeWrite(!useSupabase);
+  await ensureSessionBeforeWrite(true);
 
   const res = await fetchWithAdminAuth('/api/vehicles/upsert', {
     method: 'POST',
@@ -3508,41 +3108,36 @@ export async function unpublishVehicle(vehicleId: string): Promise<Vehicle> {
 }
 
 export async function deleteVehicleFromFirestore(id: string): Promise<void> {
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabase = isSupabaseClientConfigured();
-
-  if (!useSupabase) {
-    const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
-      await loadFirebaseCore();
-    const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
-    if (currentUser) {
-      const executeDelete = async () => {
-        const { doc, deleteDoc } = await loadFirestore();
-        await deleteDoc(doc(db, 'vehicles', id));
-      };
-      try {
-        await executeDelete();
-      } catch (error) {
-        if (isFirebaseTokenExpiredError(error)) {
-          try {
-            await currentUser.getIdToken(true);
-            await executeDelete();
-          } catch (retryError) {
-            handleFirestoreError(retryError, OperationType.DELETE, `vehicles/${id}`);
-            throw retryError;
-          }
-        } else {
-          handleFirestoreError(error, OperationType.DELETE, `vehicles/${id}`);
-          throw error;
+  const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+    await loadFirebaseCore();
+  const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
+  if (currentUser) {
+    const executeDelete = async () => {
+      const { doc, deleteDoc } = await loadFirestore();
+      await deleteDoc(doc(db, 'vehicles', id));
+    };
+    try {
+      await executeDelete();
+    } catch (error) {
+      if (isFirebaseTokenExpiredError(error)) {
+        try {
+          await currentUser.getIdToken(true);
+          await executeDelete();
+        } catch (retryError) {
+          handleFirestoreError(retryError, OperationType.DELETE, `vehicles/${id}`);
+          throw retryError;
         }
+      } else {
+        handleFirestoreError(error, OperationType.DELETE, `vehicles/${id}`);
+        throw error;
       }
-      const current = getVehicles().filter((v) => v.id !== id);
-      syncVehiclesCache(current, true);
-      return;
     }
+    const current = getVehicles().filter((v) => v.id !== id);
+    syncVehiclesCache(current, true);
+    return;
   }
 
-  await ensureSessionBeforeWrite(!useSupabase);
+  await ensureSessionBeforeWrite(true);
 
   const res = await fetchWithAdminAuth(`/api/vehicles/${encodeURIComponent(id)}`, {
     method: 'DELETE',
@@ -3568,23 +3163,18 @@ export function saveVehicles(vehicles: Vehicle[]): void {
   const normalized = vehicles.map(normalizeVehicleData);
   syncVehiclesCache(normalized);
 
-  loadSupabaseCore()
-    .then(({ isSupabaseClientConfigured }) => {
-      if (isSupabaseClientConfigured()) return;
-      Promise.all([loadFirestore(), loadFirebaseCore()])
-        .then(([{ doc, writeBatch }, { db }]) => {
-          const batch = writeBatch(db);
-          normalized.forEach((v) => {
-            const docRef = doc(db, 'vehicles', v.id);
-            batch.set(docRef, v);
-          });
-          return batch.commit();
-        })
-        .catch((err) => {
-          console.warn('[Firestore] Batch save background error:', err);
-        });
+  Promise.all([loadFirestore(), loadFirebaseCore()])
+    .then(([{ doc, writeBatch }, { db }]) => {
+      const batch = writeBatch(db);
+      normalized.forEach((v) => {
+        const docRef = doc(db, 'vehicles', v.id);
+        batch.set(docRef, v);
+      });
+      return batch.commit();
     })
-    .catch(() => {});
+    .catch((err) => {
+      console.warn('[Firestore] Batch save background error:', err);
+    });
 }
 
 export function deleteVehicle(id: string): void {
@@ -3599,54 +3189,15 @@ export function deleteVehicle(id: string): void {
 }
 
 // ============================================================================
-// LEADS & INQUIRIES DATABASE INTEGRATION (Supabase / Firestore)
+// LEADS & INQUIRIES DATABASE INTEGRATION (Cloud Firestore)
 // ============================================================================
 
 export function subscribeToLeads(onUpdate: (leads: Lead[]) => void): () => void {
   let cancelled = false;
   let innerUnsubscribe: (() => void) | null = null;
 
-  loadSupabaseCore()
-    .then(async ({ isSupabaseClientConfigured, getSupabaseClient }) => {
-      if (cancelled) return;
-      if (isSupabaseClientConfigured()) {
-        fetchLeads()
-          .then((list) => {
-            if (!cancelled) onUpdate(list);
-          })
-          .catch(() => {
-            if (!cancelled) onUpdate(getLeads());
-          });
-
-        const sbClient = getSupabaseClient();
-        if (sbClient) {
-          const channel = sbClient
-            .channel('admin-enquiries-sync')
-            .on(
-              'postgres_changes',
-              { event: '*', schema: 'public', table: 'customer_enquiries' },
-              () => {
-                fetchLeads()
-                  .then((list) => {
-                    if (!cancelled) onUpdate(list);
-                  })
-                  .catch(() => {});
-              }
-            )
-            .subscribe();
-          innerUnsubscribe = () => {
-            try {
-              sbClient.removeChannel(channel);
-            } catch {}
-          };
-        }
-        return;
-      }
-
-      const [{ collection, onSnapshot }, { db }] = await Promise.all([
-        loadFirestore(),
-        loadFirebaseCore(),
-      ]);
+  Promise.all([loadFirestore(), loadFirebaseCore()])
+    .then(([{ collection, onSnapshot }, { db }]) => {
       if (cancelled) return;
       const leadsCol = collection(db, 'leads');
       innerUnsubscribe = onSnapshot(
@@ -3679,12 +3230,10 @@ export function subscribeToLeads(onUpdate: (leads: Lead[]) => void): () => void 
 }
 
 export async function fetchLeads(): Promise<Lead[]> {
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabase = isSupabaseClientConfigured();
   const { auth, db, waitForFirebaseAuthReady } = await loadFirebaseCore();
   const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
 
-  if (useSupabase || !currentUser) {
+  if (!currentUser) {
     const authHeaders = await getAdminAuthHeaders().catch(() => ({} as Record<string, string>));
     if (authHeaders['Authorization'] || authHeaders['x-firebase-id-token']) {
       try {
@@ -3785,17 +3334,12 @@ export async function submitLeadToDatabase(
 
   if (!persistedLead) {
     try {
-      const useSupabase = isSupabaseEnvConfigured()
-        ? (await loadSupabaseCore()).isSupabaseClientConfigured()
-        : false;
-      if (!useSupabase) {
-        const [{ doc, setDoc }, { db }] = await Promise.all([
-          loadFirestore(),
-          loadFirebaseDb(),
-        ]);
-        await setDoc(doc(db, 'leads', newLead.id), cleanFirestoreData(newLead));
-        persistedLead = newLead;
-      }
+      const [{ doc, setDoc }, { db }] = await Promise.all([
+        loadFirestore(),
+        loadFirebaseDb(),
+      ]);
+      await setDoc(doc(db, 'leads', newLead.id), cleanFirestoreData(newLead));
+      persistedLead = newLead;
     } catch (fsErr: any) {
       throw new Error(
         fsErr?.message ||
@@ -3839,13 +3383,11 @@ export async function saveLeadDetails(leadId: string, updates: Partial<Lead>): P
     updatedAt: new Date().toISOString(),
   });
 
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabase = isSupabaseClientConfigured();
   const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
     await loadFirebaseCore();
   const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
 
-  if (!useSupabase && currentUser) {
+  if (currentUser) {
     const executeUpdate = async () => {
       const { doc, updateDoc } = await loadFirestore();
       await updateDoc(doc(db, 'leads', leadId), payload);
@@ -3867,7 +3409,7 @@ export async function saveLeadDetails(leadId: string, updates: Partial<Lead>): P
       }
     }
   } else {
-    await ensureSessionBeforeWrite(!useSupabase);
+    await ensureSessionBeforeWrite(true);
     const res = await fetchWithAdminAuth('/api/leads/update', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3887,13 +3429,11 @@ export async function saveLeadDetails(leadId: string, updates: Partial<Lead>): P
 }
 
 export async function deleteLeadFromDatabase(leadId: string): Promise<Lead[]> {
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabase = isSupabaseClientConfigured();
   const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
     await loadFirebaseCore();
   const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
 
-  if (!useSupabase && currentUser) {
+  if (currentUser) {
     const executeDelete = async () => {
       const { doc, deleteDoc } = await loadFirestore();
       await deleteDoc(doc(db, 'leads', leadId));
@@ -3915,7 +3455,7 @@ export async function deleteLeadFromDatabase(leadId: string): Promise<Lead[]> {
       }
     }
   } else {
-    await ensureSessionBeforeWrite(!useSupabase);
+    await ensureSessionBeforeWrite(true);
     const res = await fetchWithAdminAuth(`/api/leads/${encodeURIComponent(leadId)}`, {
       method: 'DELETE',
     });
@@ -3952,47 +3492,8 @@ export function subscribeToInquiries(onUpdate: (inquiries: Inquiry[]) => void): 
   let cancelled = false;
   let innerUnsubscribe: (() => void) | null = null;
 
-  loadSupabaseCore()
-    .then(async ({ isSupabaseClientConfigured, getSupabaseClient }) => {
-      if (cancelled) return;
-      if (isSupabaseClientConfigured()) {
-        fetchInquiries()
-          .then((list) => {
-            if (!cancelled) onUpdate(list);
-          })
-          .catch(() => {
-            if (!cancelled) onUpdate(getInquiries());
-          });
-
-        const sbClient = getSupabaseClient();
-        if (sbClient) {
-          const channel = sbClient
-            .channel('admin-bookings-sync')
-            .on(
-              'postgres_changes',
-              { event: '*', schema: 'public', table: 'inspection_bookings' },
-              () => {
-                fetchInquiries()
-                  .then((list) => {
-                    if (!cancelled) onUpdate(list);
-                  })
-                  .catch(() => {});
-              }
-            )
-            .subscribe();
-          innerUnsubscribe = () => {
-            try {
-              sbClient.removeChannel(channel);
-            } catch {}
-          };
-        }
-        return;
-      }
-
-      const [{ collection, onSnapshot }, { db }] = await Promise.all([
-        loadFirestore(),
-        loadFirebaseCore(),
-      ]);
+  Promise.all([loadFirestore(), loadFirebaseCore()])
+    .then(([{ collection, onSnapshot }, { db }]) => {
       if (cancelled) return;
       const inqCol = collection(db, 'inquiries');
       innerUnsubscribe = onSnapshot(
@@ -4025,12 +3526,10 @@ export function subscribeToInquiries(onUpdate: (inquiries: Inquiry[]) => void): 
 }
 
 export async function fetchInquiries(): Promise<Inquiry[]> {
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabase = isSupabaseClientConfigured();
   const { auth, db, waitForFirebaseAuthReady } = await loadFirebaseCore();
   const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
 
-  if (useSupabase || !currentUser) {
+  if (!currentUser) {
     const authHeaders = await getAdminAuthHeaders().catch(() => ({} as Record<string, string>));
     if (authHeaders['Authorization'] || authHeaders['x-firebase-id-token']) {
       try {
@@ -4113,17 +3612,12 @@ export async function submitInquiryToDatabase(
 
   if (!persistedInquiry) {
     try {
-      const useSupabase = isSupabaseEnvConfigured()
-        ? (await loadSupabaseCore()).isSupabaseClientConfigured()
-        : false;
-      if (!useSupabase) {
-        const [{ doc, setDoc }, { db }] = await Promise.all([
-          loadFirestore(),
-          loadFirebaseDb(),
-        ]);
-        await setDoc(doc(db, 'inquiries', newInquiry.id), cleanFirestoreData(newInquiry));
-        persistedInquiry = newInquiry;
-      }
+      const [{ doc, setDoc }, { db }] = await Promise.all([
+        loadFirestore(),
+        loadFirebaseDb(),
+      ]);
+      await setDoc(doc(db, 'inquiries', newInquiry.id), cleanFirestoreData(newInquiry));
+      persistedInquiry = newInquiry;
     } catch (fsErr: any) {
       throw new Error(
         fsErr?.message ||
@@ -4170,13 +3664,11 @@ export async function saveInquiryDetails(
     updatedAt: new Date().toISOString(),
   });
 
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabase = isSupabaseClientConfigured();
   const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
     await loadFirebaseCore();
   const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
 
-  if (!useSupabase && currentUser) {
+  if (currentUser) {
     const executeUpdate = async () => {
       const { doc, updateDoc } = await loadFirestore();
       await updateDoc(doc(db, 'inquiries', inquiryId), payload);
@@ -4198,7 +3690,7 @@ export async function saveInquiryDetails(
       }
     }
   } else {
-    await ensureSessionBeforeWrite(!useSupabase);
+    await ensureSessionBeforeWrite(true);
     const res = await fetchWithAdminAuth('/api/inquiries/update', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -4218,13 +3710,11 @@ export async function saveInquiryDetails(
 }
 
 export async function deleteInquiryFromDatabase(inquiryId: string): Promise<Inquiry[]> {
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabase = isSupabaseClientConfigured();
   const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
     await loadFirebaseCore();
   const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
 
-  if (!useSupabase && currentUser) {
+  if (currentUser) {
     const executeDelete = async () => {
       const { doc, deleteDoc } = await loadFirestore();
       await deleteDoc(doc(db, 'inquiries', inquiryId));
@@ -4246,7 +3736,7 @@ export async function deleteInquiryFromDatabase(inquiryId: string): Promise<Inqu
       }
     }
   } else {
-    await ensureSessionBeforeWrite(!useSupabase);
+    await ensureSessionBeforeWrite(true);
     const res = await fetchWithAdminAuth(`/api/inquiries/${encodeURIComponent(inquiryId)}`, {
       method: 'DELETE',
     });
@@ -4319,28 +3809,6 @@ export function getBusinessSettings(): BusinessSettings {
 }
 
 export async function fetchBusinessSettings(): Promise<BusinessSettings> {
-  if (isSupabaseEnvConfigured()) {
-    try {
-      const { isSupabaseClientConfigured } = await loadSupabaseCore();
-      if (isSupabaseClientConfigured()) {
-        const res = await fetch('/api/business-settings');
-        if (res.ok) {
-          const json = await res.json();
-          if (json?.settings && typeof json.settings === 'object') {
-            const merged = { ...DEFAULT_BUSINESS_SETTINGS, ...json.settings } as BusinessSettings;
-            try {
-              localStorage.setItem(SETTINGS_KEY, JSON.stringify(merged));
-            } catch {}
-            return merged;
-          }
-        }
-        return getBusinessSettings();
-      }
-    } catch {
-      return getBusinessSettings();
-    }
-  }
-
   try {
     const [{ doc, getDoc }, { db }] = await Promise.all([
       loadFirestore(),
@@ -4379,44 +3847,6 @@ export function subscribeToBusinessSettings(onUpdate: (settings: BusinessSetting
   let innerUnsubscribe: (() => void) | null = null;
 
   (async () => {
-    if (isSupabaseEnvConfigured()) {
-      const { isSupabaseClientConfigured, getSupabaseClient } = await loadSupabaseCore();
-      if (cancelled) return;
-      if (isSupabaseClientConfigured()) {
-        fetchBusinessSettings()
-          .then((data) => {
-            if (!cancelled) onUpdate(data);
-          })
-          .catch(() => {
-            if (!cancelled) onUpdate(getBusinessSettings());
-          });
-
-        const sbClient = getSupabaseClient();
-        if (sbClient) {
-          const channel = sbClient
-            .channel('public-business-settings-sync')
-            .on(
-              'postgres_changes',
-              { event: '*', schema: 'public', table: 'website_settings', filter: 'key=eq.business' },
-              () => {
-                fetchBusinessSettings()
-                  .then((data) => {
-                    if (!cancelled) onUpdate(data);
-                  })
-                  .catch(() => {});
-              }
-            )
-            .subscribe();
-          innerUnsubscribe = () => {
-            try {
-              sbClient.removeChannel(channel);
-            } catch {}
-          };
-        }
-        return;
-      }
-    }
-
     const [{ doc, onSnapshot }, { db }] = await Promise.all([
       loadFirestore(),
       loadFirebaseDb(),
@@ -4465,44 +3895,39 @@ export async function saveBusinessSettingsToFirestore(settings: Partial<Business
     updatedAt: new Date().toISOString(),
   };
 
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabase = isSupabaseClientConfigured();
-
-  if (!useSupabase) {
-    const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
-      await loadFirebaseCore();
-    const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
-    if (currentUser) {
-      const executeWrite = async () => {
-        const { doc, setDoc } = await loadFirestore();
-        const docRef = doc(db, 'settings', 'business');
-        const payload = cleanFirestoreData(updated);
-        await setDoc(docRef, payload, { merge: true });
-        try {
-          localStorage.setItem(SETTINGS_KEY, JSON.stringify(updated));
-        } catch {}
-      };
+  const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+    await loadFirebaseCore();
+  const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
+  if (currentUser) {
+    const executeWrite = async () => {
+      const { doc, setDoc } = await loadFirestore();
+      const docRef = doc(db, 'settings', 'business');
+      const payload = cleanFirestoreData(updated);
+      await setDoc(docRef, payload, { merge: true });
       try {
-        await executeWrite();
-      } catch (error) {
-        if (isFirebaseTokenExpiredError(error)) {
-          try {
-            await currentUser.getIdToken(true);
-            await executeWrite();
-          } catch (retryError) {
-            handleFirestoreError(retryError, OperationType.WRITE, 'settings/business');
-            throw retryError;
-          }
-        } else {
-          handleFirestoreError(error, OperationType.WRITE, 'settings/business');
-          throw error;
+        localStorage.setItem(SETTINGS_KEY, JSON.stringify(updated));
+      } catch {}
+    };
+    try {
+      await executeWrite();
+    } catch (error) {
+      if (isFirebaseTokenExpiredError(error)) {
+        try {
+          await currentUser.getIdToken(true);
+          await executeWrite();
+        } catch (retryError) {
+          handleFirestoreError(retryError, OperationType.WRITE, 'settings/business');
+          throw retryError;
         }
+      } else {
+        handleFirestoreError(error, OperationType.WRITE, 'settings/business');
+        throw error;
       }
-      return updated;
     }
+    return updated;
   }
 
-  await ensureSessionBeforeWrite(!useSupabase);
+  await ensureSessionBeforeWrite(true);
 
   const res = await fetchWithAdminAuth('/api/business-settings', {
     method: 'POST',
@@ -4808,23 +4233,18 @@ export function getWebsiteContent(): WebsiteContent {
 
 export async function fetchWebsiteContent(): Promise<WebsiteContent> {
   try {
-    const useSupabase = isSupabaseEnvConfigured()
-      ? (await loadSupabaseCore()).isSupabaseClientConfigured()
-      : false;
-    if (!useSupabase) {
-      const [{ doc, getDoc }, { db }] = await Promise.all([
-        loadFirestore(),
-        loadFirebaseDb(),
-      ]);
-      const docRef = doc(db, 'settings', 'website_content');
-      const docSnap = await getDoc(docRef);
-      if (docSnap.exists()) {
-        const merged = mergeWebsiteContent(docSnap.data() as Partial<WebsiteContent>);
-        try {
-          localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(merged));
-        } catch {}
-        return merged;
-      }
+    const [{ doc, getDoc }, { db }] = await Promise.all([
+      loadFirestore(),
+      loadFirebaseDb(),
+    ]);
+    const docRef = doc(db, 'settings', 'website_content');
+    const docSnap = await getDoc(docRef);
+    if (docSnap.exists()) {
+      const merged = mergeWebsiteContent(docSnap.data() as Partial<WebsiteContent>);
+      try {
+        localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(merged));
+      } catch {}
+      return merged;
     }
   } catch {}
 
@@ -4850,21 +4270,6 @@ export function subscribeToWebsiteContent(onUpdate: (content: WebsiteContent) =>
   let innerUnsubscribe: (() => void) | null = null;
 
   (async () => {
-    if (isSupabaseEnvConfigured()) {
-      const { isSupabaseClientConfigured } = await loadSupabaseCore();
-      if (cancelled) return;
-      if (isSupabaseClientConfigured()) {
-        fetchWebsiteContent()
-          .then((data) => {
-            if (!cancelled) onUpdate(data);
-          })
-          .catch(() => {
-            if (!cancelled) onUpdate(getWebsiteContent());
-          });
-        return;
-      }
-    }
-
     const [{ doc, onSnapshot }, { db }] = await Promise.all([
       loadFirestore(),
       loadFirebaseDb(),
@@ -4913,42 +4318,37 @@ export async function saveWebsiteContentToFirestore(
     updatedAt: new Date().toISOString(),
   });
 
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabase = isSupabaseClientConfigured();
-
-  if (!useSupabase) {
-    const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
-      await loadFirebaseCore();
-    const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
-    if (currentUser) {
-      const executeWrite = async () => {
-        const { doc, setDoc } = await loadFirestore();
-        const docRef = doc(db, 'settings', 'website_content');
-        await setDoc(docRef, cleanFirestoreData(merged), { merge: true });
-        try {
-          localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(merged));
-        } catch {}
-        return merged;
-      };
+  const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+    await loadFirebaseCore();
+  const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
+  if (currentUser) {
+    const executeWrite = async () => {
+      const { doc, setDoc } = await loadFirestore();
+      const docRef = doc(db, 'settings', 'website_content');
+      await setDoc(docRef, cleanFirestoreData(merged), { merge: true });
       try {
-        return await executeWrite();
-      } catch (error) {
-        if (isFirebaseTokenExpiredError(error)) {
-          try {
-            await currentUser.getIdToken(true);
-            return await executeWrite();
-          } catch (retryError) {
-            handleFirestoreError(retryError, OperationType.WRITE, 'settings/website_content');
-            throw retryError;
-          }
+        localStorage.setItem(WEBSITE_CONTENT_KEY, JSON.stringify(merged));
+      } catch {}
+      return merged;
+    };
+    try {
+      return await executeWrite();
+    } catch (error) {
+      if (isFirebaseTokenExpiredError(error)) {
+        try {
+          await currentUser.getIdToken(true);
+          return await executeWrite();
+        } catch (retryError) {
+          handleFirestoreError(retryError, OperationType.WRITE, 'settings/website_content');
+          throw retryError;
         }
-        handleFirestoreError(error, OperationType.WRITE, 'settings/website_content');
-        throw error;
       }
+      handleFirestoreError(error, OperationType.WRITE, 'settings/website_content');
+      throw error;
     }
   }
 
-  await ensureSessionBeforeWrite(!useSupabase);
+  await ensureSessionBeforeWrite(true);
 
   const res = await fetchWithAdminAuth('/api/website-content', {
     method: 'POST',
@@ -5068,27 +4468,6 @@ export function getEditorialPosts(): EditorialPost[] {
 }
 
 export async function fetchEditorialPosts(): Promise<EditorialPost[]> {
-  if (isSupabaseEnvConfigured()) {
-    try {
-      const { isSupabaseClientConfigured } = await loadSupabaseCore();
-      if (isSupabaseClientConfigured()) {
-        const res = await fetch('/api/editorial-posts', { cache: 'no-store' });
-        if (res.ok) {
-          const json = await res.json();
-          if (Array.isArray(json?.posts) && json.posts.length > 0) {
-            try {
-              localStorage.setItem(EDITORIAL_KEY, JSON.stringify(json.posts));
-            } catch {}
-            return json.posts as EditorialPost[];
-          }
-        }
-        return getEditorialPosts();
-      }
-    } catch {
-      return getEditorialPosts();
-    }
-  }
-
   try {
     const [{ doc, getDoc }, { db }] = await Promise.all([
       loadFirestore(),
@@ -5116,44 +4495,6 @@ export function subscribeToEditorialPosts(onUpdate: (posts: EditorialPost[]) => 
   let innerUnsubscribe: (() => void) | null = null;
 
   (async () => {
-    if (isSupabaseEnvConfigured()) {
-      const { isSupabaseClientConfigured, getSupabaseClient } = await loadSupabaseCore();
-      if (cancelled) return;
-      if (isSupabaseClientConfigured()) {
-        fetchEditorialPosts()
-          .then((posts) => {
-            if (!cancelled) onUpdate(posts);
-          })
-          .catch(() => {
-            if (!cancelled) onUpdate(getEditorialPosts());
-          });
-
-        const sbClient = getSupabaseClient();
-        if (sbClient) {
-          const channel = sbClient
-            .channel('public-editorial-posts-sync')
-            .on(
-              'postgres_changes',
-              { event: '*', schema: 'public', table: 'website_settings', filter: 'key=eq.editorial' },
-              () => {
-                fetchEditorialPosts()
-                  .then((posts) => {
-                    if (!cancelled) onUpdate(posts);
-                  })
-                  .catch(() => {});
-              }
-            )
-            .subscribe();
-          innerUnsubscribe = () => {
-            try {
-              sbClient.removeChannel(channel);
-            } catch {}
-          };
-        }
-        return;
-      }
-    }
-
     const [{ doc, onSnapshot }, { db }] = await Promise.all([
       loadFirestore(),
       loadFirebaseDb(),
@@ -5197,49 +4538,44 @@ export async function saveEditorialPostsToFirestore(posts: EditorialPost[]): Pro
     })
   ) as EditorialPost[];
 
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabase = isSupabaseClientConfigured();
-
-  if (!useSupabase) {
-    const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
-      await loadFirebaseCore();
-    const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
-    if (currentUser) {
-      const executeWrite = async () => {
-        const { doc, setDoc } = await loadFirestore();
-        const docRef = doc(db, 'settings', 'editorial');
-        await setDoc(
-          docRef,
-          {
-            posts: sanitized,
-            updatedAt: new Date().toISOString(),
-          },
-          { merge: true }
-        );
-        try {
-          localStorage.setItem(EDITORIAL_KEY, JSON.stringify(sanitized));
-        } catch {}
-        return sanitized;
-      };
+  const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
+    await loadFirebaseCore();
+  const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
+  if (currentUser) {
+    const executeWrite = async () => {
+      const { doc, setDoc } = await loadFirestore();
+      const docRef = doc(db, 'settings', 'editorial');
+      await setDoc(
+        docRef,
+        {
+          posts: sanitized,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
       try {
-        return await executeWrite();
-      } catch (error) {
-        if (isFirebaseTokenExpiredError(error)) {
-          try {
-            await currentUser.getIdToken(true);
-            return await executeWrite();
-          } catch (retryError) {
-            handleFirestoreError(retryError, OperationType.WRITE, 'settings/editorial');
-            throw retryError;
-          }
+        localStorage.setItem(EDITORIAL_KEY, JSON.stringify(sanitized));
+      } catch {}
+      return sanitized;
+    };
+    try {
+      return await executeWrite();
+    } catch (error) {
+      if (isFirebaseTokenExpiredError(error)) {
+        try {
+          await currentUser.getIdToken(true);
+          return await executeWrite();
+        } catch (retryError) {
+          handleFirestoreError(retryError, OperationType.WRITE, 'settings/editorial');
+          throw retryError;
         }
-        handleFirestoreError(error, OperationType.WRITE, 'settings/editorial');
-        throw error;
       }
+      handleFirestoreError(error, OperationType.WRITE, 'settings/editorial');
+      throw error;
     }
   }
 
-  await ensureSessionBeforeWrite(!useSupabase);
+  await ensureSessionBeforeWrite(true);
 
   const res = await fetchWithAdminAuth('/api/editorial-posts', {
     method: 'POST',
@@ -5276,11 +4612,8 @@ async function mirrorVehicleQuickPatch(
     updatedAt: new Date().toISOString(),
   });
 
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
-  const useSupabase = isSupabaseClientConfigured();
-
   if (requireBackendSuccess) {
-    await ensureSessionBeforeWrite(!useSupabase);
+    await ensureSessionBeforeWrite(true);
   } else {
     const authHeaders = await getAdminAuthHeaders();
     if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
@@ -5304,11 +4637,10 @@ async function mirrorVehicleQuickPatch(
 }
 
 export async function saveVehicleStatus(vehicleId: string, status: VehicleStatus): Promise<void> {
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
     await loadFirebaseCore();
   const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
-  if (isSupabaseClientConfigured() || !currentUser) {
+  if (!currentUser) {
     await mirrorVehicleQuickPatch(vehicleId, { status }, true);
     return;
   }
@@ -5344,11 +4676,10 @@ export async function saveVehicleStatus(vehicleId: string, status: VehicleStatus
 
 export async function saveVehiclePrice(vehicleId: string, newPrice: number): Promise<void> {
   const price = Number(newPrice) || 0;
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
     await loadFirebaseCore();
   const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
-  if (isSupabaseClientConfigured() || !currentUser) {
+  if (!currentUser) {
     await mirrorVehicleQuickPatch(vehicleId, { price }, true);
     return;
   }
@@ -5383,11 +4714,10 @@ export async function saveVehiclePrice(vehicleId: string, newPrice: number): Pro
 }
 
 export async function saveVehicleFeatured(vehicleId: string, isFeatured: boolean): Promise<void> {
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
     await loadFirebaseCore();
   const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
-  if (isSupabaseClientConfigured() || !currentUser) {
+  if (!currentUser) {
     await mirrorVehicleQuickPatch(vehicleId, { isFeatured }, true);
     return;
   }
@@ -5427,11 +4757,10 @@ export async function saveVehicleSlideshow(
   slideshowOrder?: number
 ): Promise<void> {
   const patch = typeof slideshowOrder === 'number' ? { inSlideshow, slideshowOrder } : { inSlideshow };
-  const { isSupabaseClientConfigured } = await loadSupabaseCore();
   const { auth, db, OperationType, handleFirestoreError, waitForFirebaseAuthReady } =
     await loadFirebaseCore();
   const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
-  if (isSupabaseClientConfigured() || !currentUser) {
+  if (!currentUser) {
     await mirrorVehicleQuickPatch(vehicleId, patch, true);
     return;
   }

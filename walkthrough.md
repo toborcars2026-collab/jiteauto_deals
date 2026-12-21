@@ -16,10 +16,10 @@
 ### Safeguards Verified
 | Area | File | How It's Protected |
 |---|---|---|
-| Administrator Session & Role Enforcement | `api/admin-auth.js`, `lib/supabase-rest.js` | Verifies server-signed HMAC tokens, Firebase RS256 ID tokens against Firestore `admins`, and Supabase JWTs against `admin_profiles` on every protected request; includes IP brute-force rate limiting and scrypt credential hashing with zero hardcoded passwords. |
-| Protected Mutations & Data Access | `api/data.js`, `api/cloudinary.js`, `api/upload-vehicle-image.js`, `server.ts` | All admin reads (`GET /api/leads`, `GET /api/inquiries`, `GET /api/analytics`) and mutations (`POST /api/vehicles/upsert`, `DELETE /api/vehicles/:id`, Cloudinary/Supabase image signing and deletion, settings updates) return HTTP `401` unless `verifyRequestAdmin(req)` succeeds. |
-| Secrets & Key Isolation | `.env.example`, `api/cloudinary.js`, `lib/supabase-rest.js` | Private credentials (`CLOUDINARY_API_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`, `ADMIN_PASSWORD_HASH`, `ADMIN_SESSION_SECRET`) are read exclusively from server-side `process.env` and never bundled into client `VITE_` variables. |
-| Database & Storage Access Rules | `supabase/schema.sql`, `firestore.rules`, `storage.rules` | Supabase Row Level Security restricts `admin_profiles`, `customer_enquiries`, and `inspection_bookings` writes/reads appropriately; Firestore rules enforce `isAuthorizedAdmin()` and restrict public submissions to `status == 'New'`. |
+| Administrator Session & Role Enforcement | `api/admin-auth.js`, `src/services/adminAuth.ts` | Verifies Firebase RS256 ID tokens against verified-email `admins/{uid}` records in Cloud Firestore on every protected request; retired legacy password/setup routes return `410 USE_FIREBASE_AUTH`. |
+| Protected Mutations & Data Access | `api/data.js`, `api/cloudinary.js`, `api/upload-vehicle-image.js`, `server.ts` | All admin reads (`GET /api/leads`, `GET /api/inquiries`, `GET /api/analytics`) and mutations (`POST /api/vehicles/upsert`, `DELETE /api/vehicles/:id`, Cloudinary/local image signing and deletion, settings updates) return HTTP `401` unless `verifyRequestAdmin(req)` succeeds. |
+| Secrets & Key Isolation | `.env.example`, `api/cloudinary.js` | Private credentials (`CLOUDINARY_API_SECRET`, `FIREBASE_SERVICE_ACCOUNT`) are read exclusively from server-side `process.env` and never bundled into client `VITE_` variables. |
+| Database & Storage Access Rules | `firestore.rules`, `storage.rules` | Firestore rules enforce `isAuthorizedAdmin()` and `isEmailVerified()` on bootstrap, invites, and admin writes, and restrict public submissions to `status == 'New'`; Storage rules require verified-email `admins/{uid}` membership for uploads and deletes. |
 
 ---
 

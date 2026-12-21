@@ -2,16 +2,6 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { verifyRequestAdmin, syncRefreshedCookies } from './admin-auth.js';
-import {
-  isSupabaseServerConfigured,
-  hasSupabaseServiceRole,
-  loadSupabaseServerConfig,
-  supabaseRest,
-  supabaseStorageCreateSignedUploadUrl,
-  supabaseStorageUploadBuffer,
-  supabaseStorageDeleteObjects,
-  extractSupabaseStoragePathFromUrl,
-} from '../lib/supabase-rest.js';
 import { applyCorsHeaders } from '../lib/cors.js';
 
 const ALLOWED_UPLOAD_MIMES = new Set([
@@ -36,7 +26,7 @@ function setCorsHeaders(req, res) {
   applyCorsHeaders(req, res, {
     isPrivate: true,
     methods: 'GET, POST, OPTIONS',
-    allowHeaders: 'Content-Type, Authorization, X-Requested-With, x-firebase-id-token, x-firebase-refresh-token, x-supabase-access-token',
+    allowHeaders: 'Content-Type, Authorization, X-Requested-With, x-firebase-id-token, x-firebase-refresh-token',
     extraNoSniff: true,
   });
 }
@@ -107,7 +97,6 @@ function hasValidImageMagicBytes(buffer, mimeType) {
     if (['avif', 'avis', 'heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'].includes(brand)) {
       return true;
     }
-    // Allow generic ISO BMFF only when MIME declared avif/heic/heif
     if (mimeType.includes('avif') || mimeType.includes('heic') || mimeType.includes('heif')) {
       return true;
     }
@@ -138,22 +127,17 @@ export default async function handler(req, res) {
   syncRefreshedCookies(req, res, adminCheck);
 
   const action = getAction(req);
-  const sbCfg = loadSupabaseServerConfig();
-  const sbReady = isSupabaseServerConfigured() && hasSupabaseServiceRole();
   const isVercel = Boolean(process.env.VERCEL || process.env.VERCEL_ENV);
 
   try {
-    // ------------------------------------------------------------------------
-    // 1. GET ?action=status
-    // ------------------------------------------------------------------------
+    // GET ?action=status
     if (req.method === 'GET' && action === 'status') {
       res.statusCode = 200;
       res.end(
         JSON.stringify({
-          configured: sbReady,
-          supabaseConfigured: sbReady,
+          configured: !isVercel,
           localUploadAvailable: !isVercel,
-          bucket: sbCfg.storageBucket || 'vehicle-images',
+          firebaseStoragePrimary: true,
           maxFileSizeBytes: 15 * 1024 * 1024,
         })
       );
@@ -167,116 +151,6 @@ export default async function handler(req, res) {
     }
 
     const body = await readJsonBody(req);
-
-    // ------------------------------------------------------------------------
-    // 2. POST ?action=sign-supabase (Signed direct browser-to-Supabase Storage URL)
-    // ------------------------------------------------------------------------
-    if (action === 'sign-supabase') {
-      if (!sbReady) {
-        res.statusCode = 503;
-        res.end(
-          JSON.stringify({
-            configured: false,
-            error:
-              'Supabase Storage is not configured on this server (missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY).',
-          })
-        );
-        return;
-      }
-
-      const rawVehicleId = String(body?.vehicleId || 'inventory')
-        .replace(/[^a-zA-Z0-9_-]/g, '_')
-        .slice(0, 80) || 'inventory';
-      const rawContentType = String(body?.contentType || 'image/jpeg').toLowerCase();
-      if (!ALLOWED_UPLOAD_MIMES.has(rawContentType)) {
-        res.statusCode = 400;
-        res.end(
-          JSON.stringify({
-            error: 'Unsupported image MIME type. Use JPG, PNG, WebP, AVIF, or HEIC.',
-          })
-        );
-        return;
-      }
-      const ext = mimeToExt(rawContentType);
-      const objectPath = `vehicles/${rawVehicleId}/img_${Date.now()}_${crypto.randomBytes(5).toString('hex')}.${ext}`;
-      const signed = await supabaseStorageCreateSignedUploadUrl(objectPath, sbCfg.storageBucket);
-
-      res.statusCode = 200;
-      res.end(
-        JSON.stringify({
-          success: true,
-          configured: true,
-          ...signed,
-        })
-      );
-      return;
-    }
-
-    // ------------------------------------------------------------------------
-    // 3. POST ?action=delete-supabase (Deletes unshared Supabase Storage files)
-    // ------------------------------------------------------------------------
-    if (action === 'delete-supabase') {
-      if (!sbReady) {
-        res.statusCode = 200;
-        res.end(JSON.stringify({ success: true, skipped: true, deleted: [] }));
-        return;
-      }
-
-      const vehicleId = String(body?.vehicleId || '').trim();
-      const rawPaths = Array.isArray(body?.storagePaths) ? body.storagePaths : [];
-      const rawUrls = Array.isArray(body?.imageUrls) ? body.imageUrls : [];
-
-      const candidatePaths = new Set();
-      for (const p of rawPaths) {
-        if (typeof p === 'string' && p.trim()) {
-          candidatePaths.add(p.trim().replace(/^\/+/, ''));
-        }
-      }
-      for (const u of rawUrls) {
-        const extracted = extractSupabaseStoragePathFromUrl(u, sbCfg.storageBucket);
-        if (extracted) candidatePaths.add(extracted);
-      }
-
-      if (candidatePaths.size === 0) {
-        res.statusCode = 200;
-        res.end(JSON.stringify({ success: true, deleted: [] }));
-        return;
-      }
-
-      const protectedPaths = new Set();
-      try {
-        const otherImgs = await supabaseRest(
-          vehicleId
-            ? `vehicle_images?vehicle_id=neq.${encodeURIComponent(vehicleId)}&select=storage_path,secure_url`
-            : 'vehicle_images?select=storage_path,secure_url'
-        );
-        if (Array.isArray(otherImgs)) {
-          for (const row of otherImgs) {
-            if (row?.storage_path) protectedPaths.add(String(row.storage_path).replace(/^\/+/, ''));
-            const fromUrl = extractSupabaseStoragePathFromUrl(row?.secure_url, sbCfg.storageBucket);
-            if (fromUrl) protectedPaths.add(fromUrl);
-          }
-        }
-      } catch {
-        // Non-blocking
-      }
-
-      const deletable = Array.from(candidatePaths).filter((p) => !protectedPaths.has(p));
-      if (deletable.length === 0) {
-        res.statusCode = 200;
-        res.end(JSON.stringify({ success: true, deleted: [], skippedShared: Array.from(candidatePaths) }));
-        return;
-      }
-
-      const result = await supabaseStorageDeleteObjects(deletable, sbCfg.storageBucket);
-      res.statusCode = 200;
-      res.end(JSON.stringify({ success: true, ...result }));
-      return;
-    }
-
-    // ------------------------------------------------------------------------
-    // 4. POST (Server upload — stores in Supabase Storage or local /uploads in non-Vercel dev)
-    // ------------------------------------------------------------------------
     const { base64Data, vehicleId } = body || {};
     if (!base64Data || typeof base64Data !== 'string') {
       res.statusCode = 400;
@@ -329,30 +203,6 @@ export default async function handler(req, res) {
         .slice(0, 80) || 'car';
     const fileName = `img_${Date.now()}_${crypto.randomBytes(5).toString('hex')}.${ext}`;
 
-    if (sbReady) {
-      const objectPath = `vehicles/${cleanVehicleId}/${fileName}`;
-      const uploaded = await supabaseStorageUploadBuffer(
-        objectPath,
-        buffer,
-        mimeType,
-        sbCfg.storageBucket
-      );
-      res.statusCode = 200;
-      res.end(
-        JSON.stringify({
-          success: true,
-          provider: 'supabase',
-          url: uploaded.publicUrl,
-          publicId: uploaded.path,
-          storagePath: uploaded.path,
-          storageBucket: uploaded.bucket,
-          size: buffer.length,
-          mimeType,
-        })
-      );
-      return;
-    }
-
     if (!isVercel) {
       const uploadsBase = path.resolve(process.cwd(), 'public', 'uploads', 'vehicles');
       const targetDir = path.resolve(uploadsBase, cleanVehicleId);
@@ -392,7 +242,7 @@ export default async function handler(req, res) {
       JSON.stringify({
         configured: false,
         error:
-          'Cloud image storage is not configured on this server. Add SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY or Cloudinary credentials.',
+          'Direct server uploads are disabled on serverless hosting. Use Firebase Storage (primary) or configure Cloudinary credentials.',
       })
     );
   } catch (err) {
@@ -400,5 +250,3 @@ export default async function handler(req, res) {
     res.end(JSON.stringify({ error: 'Upload failed: ' + (err?.message || String(err)) }));
   }
 }
-
-

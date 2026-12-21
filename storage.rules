@@ -1,27 +1,53 @@
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    function isStorageAdmin() {
+    function isSignedIn() {
       return request.auth != null &&
         request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function isAuthorizedStorageAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        (
+          request.auth.token.admin == true ||
+          firestore.exists(/databases/ai-studio-jiteautodeals-74aa2960-b1e2-41ac-9714-42ee44c5712a/documents/admins/$(request.auth.uid))
+        );
+    }
+
+    function isValidImageUpload() {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size < 15 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/.*');
     }
 
     // Direct Vehicle Photographs Storage Path
     match /vehicle-images/{vehicleId}/{allPaths=**} {
       // Public visitors can view vehicle photographs
       allow read: if true;
-      // Only authenticated administrator session can upload, replace, or delete photographs
-      allow write: if isStorageAdmin()
-        && request.resource.size < 15 * 1024 * 1024
-        && request.resource.contentType.matches('image/.*');
+      // Only verified active administrators can upload, replace, or delete photographs
+      allow create, update: if isAuthorizedStorageAdmin() && isValidImageUpload();
+      allow delete: if isAuthorizedStorageAdmin();
     }
 
     // Legacy vehicle photographs path
     match /vehicles/{vehicleId}/{allPaths=**} {
       allow read: if true;
-      allow write: if isStorageAdmin()
-        && request.resource.size < 15 * 1024 * 1024
-        && request.resource.contentType.matches('image/.*');
+      allow create, update: if isAuthorizedStorageAdmin() && isValidImageUpload();
+      allow delete: if isAuthorizedStorageAdmin();
+    }
+
+    // Website & editorial uploaded media
+    match /media/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isAuthorizedStorageAdmin() && isValidImageUpload();
+      allow delete: if isAuthorizedStorageAdmin();
+    }
+
+    // Default deny for everything else
+    match /{allPaths=**} {
+      allow read, write: if false;
     }
   }
 }

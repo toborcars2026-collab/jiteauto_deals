@@ -22,9 +22,6 @@ const VEHICLE_IMAGE_HOSTS = [
 function isCacheableVehicleImageUrl(url) {
   if (!url || url.protocol !== 'https:') return false;
   if (VEHICLE_IMAGE_HOSTS.includes(url.hostname)) return true;
-  if (url.hostname.endsWith('.supabase.co') && url.pathname.includes('/storage/v1/object/')) {
-    return true;
-  }
   return false;
 }
 

@@ -655,7 +655,7 @@ export default function App() {
       startRealtimeSync();
     } else {
       const bootScope: 'home' | 'full' = initialTab === 'home' && !route.slugOrId ? 'home' : 'full';
-      // Single-round-trip lightweight JSON bootstrap immediately on mount (zero Firebase/Supabase SDK JS needed)
+      // Single-round-trip lightweight JSON bootstrap immediately on mount (zero Firebase SDK JS needed)
       fetchPublicBootstrapFast(bootScope)
         .then((boot) => {
           if (isDisposed) return;

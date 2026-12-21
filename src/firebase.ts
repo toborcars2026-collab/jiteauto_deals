@@ -1,16 +1,45 @@
-import { getAuth, setPersistence, browserLocalPersistence, onAuthStateChanged, type User } from 'firebase/auth';
+import {
+  getAuth,
+  setPersistence,
+  browserLocalPersistence,
+  onAuthStateChanged,
+  type User,
+} from 'firebase/auth';
 import { doc, getDocFromServer } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
+import { initializeAppCheck, ReCaptchaV3Provider, type AppCheck } from 'firebase/app-check';
+import firebaseConfig from '../firebase-applet-config.json';
 import { app, db } from './firebase-db';
 
 export { app, db };
 
-// IndexedDB local persistence so verified sessions survive page reloads & browser reopenings,
-// paired with mandatory server RS256 verification and inactivity timeout expiry checks.
+// IndexedDB local persistence so verified Firebase sessions survive page reloads,
+// browser restarts, and tab changes across desktop and mobile devices.
 export const auth = getAuth(app);
 export const authPersistenceReady = setPersistence(auth, browserLocalPersistence).catch(() => {
   // Graceful fallback in constrained/private browser contexts
 });
+
+// Optional Firebase App Check initialization (activates automatically when a reCAPTCHA v3
+// site key is configured in VITE_FIREBASE_APPCHECK_SITE_KEY or firebase-applet-config.json).
+let initializedAppCheck: AppCheck | null = null;
+if (typeof window !== 'undefined') {
+  const envSiteKey = String((import.meta as any).env?.VITE_FIREBASE_APPCHECK_SITE_KEY || '').trim();
+  const cfgSiteKey = String((firebaseConfig as { recaptchaSiteKey?: string }).recaptchaSiteKey || '').trim();
+  const appCheckSiteKey = envSiteKey || cfgSiteKey;
+  if (appCheckSiteKey) {
+    try {
+      initializedAppCheck = initializeAppCheck(app, {
+        provider: new ReCaptchaV3Provider(appCheckSiteKey),
+        isTokenAutoRefreshEnabled: true,
+      });
+    } catch {
+      // Ignore if App Check is already initialized or blocked by browser extension
+    }
+  }
+}
+
+export const appCheck = initializedAppCheck;
 
 let authHydrationPromise: Promise<void> | null = null;
 

@@ -26,14 +26,11 @@ import {
   Image as ImageIcon,
 } from 'lucide-react';
 import { auth } from '../../firebase';
-import { isSupabaseClientConfigured } from '../../lib/supabase';
 import { ensureAdminSessionReady } from '../../services/adminAuth';
 import { Vehicle, VehicleImageRecord } from '../../types';
 import { recordAdminAuditLog } from '../../services/adminAudit';
 import {
   saveVehicleToFirestore,
-  getSupabaseStorageStatus,
-  SupabaseStorageStatus,
   getCloudinaryUploadStatus,
   CloudinaryUploadStatus,
   uploadVehicleImageWithRecovery,
@@ -267,39 +264,30 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
     }
   }, [editingCar?.id]);
 
-  // Storage setup status (Supabase primary, Cloudinary / Firebase / Local Server resilient chain)
-  const [supabaseStorageStatus, setSupabaseStorageStatus] = useState<SupabaseStorageStatus | null>(null);
+  // Storage setup status (Firebase Storage primary, Cloudinary / Local Server fallback)
   const [cloudinaryStatus, setCloudinaryStatus] = useState<CloudinaryUploadStatus | null>(null);
   const [availableProviders, setAvailableProviders] = useState<VehiclePhotoUploadProvider[]>([]);
   const [isCheckingStorage, setIsCheckingStorage] = useState(true);
   const availableProvidersRef = useRef<VehiclePhotoUploadProvider[]>([]);
 
-  const checkStorageConnections = useCallback(async (forceRefresh = false) => {
+  const checkStorageConnections = useCallback(async (_forceRefresh = false) => {
     setIsCheckingStorage(true);
     try {
-      const [sbResult, clResult, fbResult] = await Promise.allSettled([
-        getSupabaseStorageStatus(forceRefresh),
+      const [clResult, fbResult] = await Promise.allSettled([
         getCloudinaryUploadStatus(),
         auth.currentUser ? isFirebaseStorageReachable() : Promise.resolve(false),
       ]);
-      const sbStatus = sbResult.status === 'fulfilled' ? sbResult.value : null;
       const clStatus = clResult.status === 'fulfilled' ? clResult.value : null;
       const fbReady = fbResult.status === 'fulfilled' ? Boolean(fbResult.value) : false;
 
       const providers: VehiclePhotoUploadProvider[] = [];
-      if (sbStatus?.configured) providers.push('supabase');
-      if (clStatus?.configured) providers.push('cloudinary');
       if (fbReady) providers.push('firebase');
-      if (sbStatus?.localUploadAvailable && !sbStatus?.configured) {
-        providers.push('local-server');
-      }
+      if (clStatus?.configured) providers.push('cloudinary');
 
-      setSupabaseStorageStatus(sbStatus);
       setCloudinaryStatus(clStatus);
       setAvailableProviders(providers);
       availableProvidersRef.current = providers;
     } catch {
-      setSupabaseStorageStatus(null);
       setCloudinaryStatus(null);
       setAvailableProviders([]);
       availableProvidersRef.current = [];
@@ -1066,7 +1054,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
 
     try {
       const readiness = await ensureAdminSessionReady({
-        requireCloudDbToken: !isSupabaseClientConfigured(),
+        requireCloudDbToken: true,
       });
       if (!readiness.ready) {
         setErrorMsg(
@@ -1320,7 +1308,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                     Direct Image Upload Needs Environment Configuration
                   </p>
                   <p className="text-amber-900 leading-relaxed">
-                    Configure Supabase Storage (<code className="font-mono bg-amber-100 px-1.5 py-0.5 rounded">SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY</code>) or Cloudinary (<code className="font-mono bg-amber-100 px-1.5 py-0.5 rounded">{cloudinaryStatus.missing.join(', ')}</code>) in your environment variables to enable direct uploads.
+                    Sign in with a verified administrator account to upload directly to Firebase Storage, or configure Cloudinary (<code className="font-mono bg-amber-100 px-1.5 py-0.5 rounded">{cloudinaryStatus.missing.join(', ')}</code>) in your server environment variables.
                   </p>
                 </div>
               </div>
@@ -1382,17 +1370,13 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                 <h3 className="text-sm sm:text-base font-bold font-display">
                   Upload Vehicle Photographs
                 </h3>
-                {supabaseStorageStatus?.configured ? (
+                {availableProviders.includes('firebase') ? (
                   <span className="text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/90 border border-emerald-500/30 px-2 py-0.5 rounded-md">
-                    Supabase Storage Ready
+                    Firebase Storage Ready
                   </span>
                 ) : cloudinaryStatus?.configured ? (
                   <span className="text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/90 border border-emerald-500/30 px-2 py-0.5 rounded-md">
                     Cloudinary Ready
-                  </span>
-                ) : availableProviders.includes('firebase') ? (
-                  <span className="text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/90 border border-emerald-500/30 px-2 py-0.5 rounded-md">
-                    Firebase Storage Ready
                   </span>
                 ) : availableProviders.includes('local-server') ? (
                   <span className="text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/90 border border-emerald-500/30 px-2 py-0.5 rounded-md">
@@ -1587,16 +1571,14 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                     : getImageUrl(item.previewUrl);
 
                   const providerBadgeLabel =
-                    item.provider === 'supabase' || item.storageBucket === 'vehicle-images'
-                      ? 'Supabase'
+                    item.provider === 'firebase'
+                      ? 'Firebase'
                       : item.provider === 'cloudinary' || (item.publicId && !item.storagePath)
                       ? 'Cloudinary'
-                      : item.provider === 'firebase'
-                      ? 'Firebase'
                       : item.provider === 'local-server'
                       ? 'Saved'
                       : item.storagePath || item.storageBucket
-                      ? 'Supabase'
+                      ? 'Firebase'
                       : item.publicId
                       ? 'Cloudinary'
                       : 'Ready';

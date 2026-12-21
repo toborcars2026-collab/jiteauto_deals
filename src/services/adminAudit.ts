@@ -9,7 +9,6 @@ import {
   Timestamp,
 } from 'firebase/firestore';
 import { auth, db, waitForFirebaseAuthReady } from '../firebase';
-import { isSupabaseClientConfigured } from '../lib/supabase';
 import { AdminAuditLogEntry } from '../types';
 import { getAdminAuthHeaders } from './adminAuth';
 
@@ -21,12 +20,12 @@ export interface RecordAuditInput {
 }
 
 /**
- * Writes an immutable administrator security or operational audit event to Supabase / Cloud Firestore
- * (either via verified backend endpoint or Firebase Web SDK when active).
+ * Writes an immutable administrator security or operational audit event to Cloud Firestore
+ * (via Firebase Web SDK when active, falling back to verified backend endpoint).
  */
 export async function recordAdminAuditLog(input: RecordAuditInput): Promise<void> {
   const readyUser = await waitForFirebaseAuthReady();
-  const user = !isSupabaseClientConfigured() ? readyUser || auth.currentUser : null;
+  const user = readyUser || auth.currentUser;
   if (user) {
     try {
       await addDoc(collection(db, 'admin_audit_logs'), {
@@ -67,13 +66,13 @@ export async function recordAdminAuditLog(input: RecordAuditInput): Promise<void
 }
 
 /**
- * Fetches server security logs and database audit logs across Supabase, server-credentials, and Google modes.
+ * Fetches server security logs and Cloud Firestore audit logs for verified administrators.
  */
 export async function fetchAdminAuditLogs(maxEntries = 50): Promise<AdminAuditLogEntry[]> {
   const results: AdminAuditLogEntry[] = [];
   const readyUser = await waitForFirebaseAuthReady();
 
-  if (!isSupabaseClientConfigured() && readyUser) {
+  if (readyUser) {
     try {
       const q = query(
         collection(db, 'admin_audit_logs'),
@@ -139,26 +138,6 @@ export async function fetchAdminAuditLogs(maxEntries = 50): Promise<AdminAuditLo
     }
 
     return results.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-  }
-
-  try {
-    const authHeaders = await getAdminAuthHeaders();
-    if (authHeaders['Authorization'] || authHeaders['x-firebase-id-token']) {
-      const res = await fetch(`/api/admin-auth?action=audit-logs&limit=${maxEntries}`, {
-        method: 'GET',
-        credentials: 'same-origin',
-        headers: authHeaders,
-        cache: 'no-store',
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data.logs)) {
-          return data.logs as AdminAuditLogEntry[];
-        }
-      }
-    }
-  } catch {
-    // Non-blocking fallback
   }
 
   return results;

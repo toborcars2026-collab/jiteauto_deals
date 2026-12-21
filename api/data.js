@@ -4,7 +4,6 @@ import crypto from 'crypto';
 import {
   verifyRequestAdmin,
   extractBearerToken,
-  extractCookieToken,
   syncRefreshedCookies,
 } from './admin-auth.js';
 import {
@@ -13,18 +12,6 @@ import {
   firestoreDeleteDocument,
   firestoreQueryCollection,
 } from './firestore-rest.js';
-import {
-  isSupabaseServerConfigured,
-  hasSupabaseServiceRole,
-  supabaseRest,
-  mapVehicleRowToApp,
-  mapAppVehicleToRow,
-  buildVehicleImageRows,
-  mapEnquiryRowToApp,
-  mapAppLeadToEnquiryRow,
-  mapBookingRowToApp,
-  mapAppInquiryToBookingRow,
-} from '../lib/supabase-rest.js';
 import { applyCorsHeaders } from '../lib/cors.js';
 import { sanitizePublicHttpUrl, sanitizeImageSrcUrl } from '../lib/url-safety.js';
 
@@ -78,34 +65,12 @@ function invalidatePublicCache(scope = 'all') {
   }
 }
 
-async function refreshPublicVehicles(supabaseActive) {
+async function refreshPublicVehicles() {
   if (inflightPublicFetches.vehicles) {
     return inflightPublicFetches.vehicles;
   }
   const run = (async () => {
     const now = Date.now();
-    if (supabaseActive) {
-      try {
-        const vehicles = await fetchVehiclesFromSupabase({ includeHidden: false });
-        const json = JSON.stringify(vehicles);
-        publicMemoryCache.vehicles = {
-          data: vehicles,
-          freshUntil: now + PUBLIC_CACHE_FRESH_MS,
-          staleUntil: now + PUBLIC_CACHE_STALE_MS,
-          etag: computeWeakEtag(json),
-          json,
-        };
-        writeStore('vehicles', vehicles);
-        return vehicles;
-      } catch {
-        const cached = readStore('vehicles');
-        const list = (Array.isArray(cached) ? cached : [])
-          .map(normalizeVehicle)
-          .filter((v) => v && v.id && v.status !== 'Hidden');
-        return list;
-      }
-    }
-
     const fsVehicles = await firestoreQueryCollection('vehicles');
     const byId = new Map();
     for (const fsCar of fsVehicles.map(normalizeVehicle)) {
@@ -132,7 +97,7 @@ async function refreshPublicVehicles(supabaseActive) {
   return run;
 }
 
-async function getPublicVehiclesFast(supabaseActive) {
+async function getPublicVehiclesFast() {
   const now = Date.now();
   const entry = publicMemoryCache.vehicles;
   if (Array.isArray(entry.data)) {
@@ -140,50 +105,32 @@ async function getPublicVehiclesFast(supabaseActive) {
       return entry.data;
     }
     if (now < entry.staleUntil) {
-      refreshPublicVehicles(supabaseActive).catch(() => {});
+      refreshPublicVehicles().catch(() => {});
       return entry.data;
     }
   }
-  return refreshPublicVehicles(supabaseActive);
+  return refreshPublicVehicles();
 }
 
-async function refreshPublicBusinessSettings(supabaseActive) {
+async function refreshPublicBusinessSettings() {
   if (inflightPublicFetches.businessSettings) {
     return inflightPublicFetches.businessSettings;
   }
   const run = (async () => {
     const now = Date.now();
-    if (supabaseActive) {
-      try {
-        const rows = await supabaseRest('website_settings?key=eq.business&select=data,updated_at', {
-          useServiceRole: hasSupabaseServiceRole(),
-        });
-        const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
-        if (row && row.data && Object.keys(row.data).length > 0) {
-          publicMemoryCache.businessSettings = {
-            data: row.data,
-            freshUntil: now + PUBLIC_CACHE_FRESH_MS,
-            staleUntil: now + PUBLIC_CACHE_STALE_MS,
-          };
-          writeStore('business-settings', row.data);
-          return row.data;
-        }
-      } catch {}
-    } else {
-      try {
-        const fsDoc = await firestoreGetDocument('settings/business');
-        if (fsDoc) {
-          delete fsDoc._docId;
-          publicMemoryCache.businessSettings = {
-            data: fsDoc,
-            freshUntil: now + PUBLIC_CACHE_FRESH_MS,
-            staleUntil: now + PUBLIC_CACHE_STALE_MS,
-          };
-          writeStore('business-settings', fsDoc);
-          return fsDoc;
-        }
-      } catch {}
-    }
+    try {
+      const fsDoc = await firestoreGetDocument('settings/business');
+      if (fsDoc) {
+        delete fsDoc._docId;
+        publicMemoryCache.businessSettings = {
+          data: fsDoc,
+          freshUntil: now + PUBLIC_CACHE_FRESH_MS,
+          staleUntil: now + PUBLIC_CACHE_STALE_MS,
+        };
+        writeStore('business-settings', fsDoc);
+        return fsDoc;
+      }
+    } catch {}
     return readStore('business-settings') || null;
   })().finally(() => {
     inflightPublicFetches.businessSettings = null;
@@ -192,56 +139,38 @@ async function refreshPublicBusinessSettings(supabaseActive) {
   return run;
 }
 
-async function getPublicBusinessSettingsFast(supabaseActive) {
+async function getPublicBusinessSettingsFast() {
   const now = Date.now();
   const entry = publicMemoryCache.businessSettings;
   if (entry.data) {
     if (now < entry.freshUntil) return entry.data;
     if (now < entry.staleUntil) {
-      refreshPublicBusinessSettings(supabaseActive).catch(() => {});
+      refreshPublicBusinessSettings().catch(() => {});
       return entry.data;
     }
   }
-  return refreshPublicBusinessSettings(supabaseActive);
+  return refreshPublicBusinessSettings();
 }
 
-async function refreshPublicWebsiteContent(supabaseActive) {
+async function refreshPublicWebsiteContent() {
   if (inflightPublicFetches.websiteContent) {
     return inflightPublicFetches.websiteContent;
   }
   const run = (async () => {
     const now = Date.now();
-    if (supabaseActive) {
-      try {
-        const rows = await supabaseRest('website_settings?key=eq.website_content&select=data,updated_at', {
-          useServiceRole: hasSupabaseServiceRole(),
-        });
-        const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
-        if (row && row.data && Object.keys(row.data).length > 0) {
-          publicMemoryCache.websiteContent = {
-            data: row.data,
-            freshUntil: now + PUBLIC_CACHE_FRESH_MS,
-            staleUntil: now + PUBLIC_CACHE_STALE_MS,
-          };
-          writeStore('website-content', row.data);
-          return row.data;
-        }
-      } catch {}
-    } else {
-      try {
-        const fsDoc = await firestoreGetDocument('settings/website_content');
-        if (fsDoc) {
-          delete fsDoc._docId;
-          publicMemoryCache.websiteContent = {
-            data: fsDoc,
-            freshUntil: now + PUBLIC_CACHE_FRESH_MS,
-            staleUntil: now + PUBLIC_CACHE_STALE_MS,
-          };
-          writeStore('website-content', fsDoc);
-          return fsDoc;
-        }
-      } catch {}
-    }
+    try {
+      const fsDoc = await firestoreGetDocument('settings/website_content');
+      if (fsDoc) {
+        delete fsDoc._docId;
+        publicMemoryCache.websiteContent = {
+          data: fsDoc,
+          freshUntil: now + PUBLIC_CACHE_FRESH_MS,
+          staleUntil: now + PUBLIC_CACHE_STALE_MS,
+        };
+        writeStore('website-content', fsDoc);
+        return fsDoc;
+      }
+    } catch {}
     return readStore('website-content') || null;
   })().finally(() => {
     inflightPublicFetches.websiteContent = null;
@@ -250,17 +179,17 @@ async function refreshPublicWebsiteContent(supabaseActive) {
   return run;
 }
 
-async function getPublicWebsiteContentFast(supabaseActive) {
+async function getPublicWebsiteContentFast() {
   const now = Date.now();
   const entry = publicMemoryCache.websiteContent;
   if (entry.data) {
     if (now < entry.freshUntil) return entry.data;
     if (now < entry.staleUntil) {
-      refreshPublicWebsiteContent(supabaseActive).catch(() => {});
+      refreshPublicWebsiteContent().catch(() => {});
       return entry.data;
     }
   }
-  return refreshPublicWebsiteContent(supabaseActive);
+  return refreshPublicWebsiteContent();
 }
 
 function isVehicleActiveServer(v) {
@@ -529,7 +458,7 @@ function setHeaders(req, res, isPrivate = false) {
   applyCorsHeaders(req, res, {
     isPrivate,
     methods: 'GET, POST, DELETE, PATCH, OPTIONS',
-    allowHeaders: 'Content-Type, Authorization, X-Requested-With, x-firebase-id-token, x-firebase-refresh-token, x-supabase-access-token',
+    allowHeaders: 'Content-Type, Authorization, X-Requested-With, x-firebase-id-token, x-firebase-refresh-token',
     extraNoSniff: true,
   });
 }
@@ -689,30 +618,6 @@ function normalizeVehicle(v) {
   return copy;
 }
 
-async function fetchVehiclesFromSupabase({ includeHidden = false } = {}) {
-  const useSvc = hasSupabaseServiceRole();
-  const filter = includeHidden ? '' : '&status=neq.Hidden';
-  const [rows, imgRows] = await Promise.all([
-    supabaseRest(`vehicles?select=*${filter}&order=created_at.desc`, { useServiceRole: useSvc }),
-    supabaseRest('vehicle_images?select=*&order=position.asc', { useServiceRole: useSvc }).catch(
-      () => []
-    ),
-  ]);
-
-  const imgMap = new Map();
-  if (Array.isArray(imgRows)) {
-    for (const img of imgRows) {
-      if (!img?.vehicle_id) continue;
-      if (!imgMap.has(img.vehicle_id)) imgMap.set(img.vehicle_id, []);
-      imgMap.get(img.vehicle_id).push(img);
-    }
-  }
-
-  return (Array.isArray(rows) ? rows : [])
-    .map((r) => normalizeVehicle(mapVehicleRowToApp(r, imgMap.get(r.id) || [])))
-    .filter((v) => v && v.id);
-}
-
 export default async function handler(req, res) {
   if (req.method === 'OPTIONS') {
     setHeaders(req, res, false);
@@ -722,7 +627,6 @@ export default async function handler(req, res) {
   }
 
   const { resource, action, actionLower, urlObj } = parseRouteParams(req);
-  const supabaseActive = isSupabaseServerConfigured();
 
   try {
     // ------------------------------------------------------------------------
@@ -732,9 +636,9 @@ export default async function handler(req, res) {
       setHeaders(req, res, false);
       const scopeParam = String(req.query?.scope || urlObj.searchParams.get('scope') || '').toLowerCase();
       const [vehiclesRes, settingsRes, contentRes] = await Promise.allSettled([
-        getPublicVehiclesFast(supabaseActive),
-        getPublicBusinessSettingsFast(supabaseActive),
-        getPublicWebsiteContentFast(supabaseActive),
+        getPublicVehiclesFast(),
+        getPublicBusinessSettingsFast(),
+        getPublicWebsiteContentFast(),
       ]);
       const allPublicVehicles = vehiclesRes.status === 'fulfilled' && Array.isArray(vehiclesRes.value)
         ? vehiclesRes.value
@@ -770,12 +674,12 @@ export default async function handler(req, res) {
     }
 
     // ------------------------------------------------------------------------
-    // VEHICLES (Supabase PostgreSQL / Cloud Firestore Authoritative + Local Mirror)
+    // VEHICLES (Cloud Firestore Authoritative + Local Mirror)
     // ------------------------------------------------------------------------
     if (resource === 'vehicles') {
       if (req.method === 'GET' && !actionLower) {
         let isAdminViewer = false;
-        if (extractBearerToken(req) || extractCookieToken(req)) {
+        if (extractBearerToken(req)) {
           const check = await verifyRequestAdmin(req).catch(() => ({ authorized: false }));
           isAdminViewer = Boolean(check?.authorized);
           if (isAdminViewer) {
@@ -787,7 +691,7 @@ export default async function handler(req, res) {
         if (!isAdminViewer) {
           try {
             const lookupParam = String(req.query?.lookup || urlObj.searchParams.get('lookup') || '').trim();
-            const publicVehicles = await getPublicVehiclesFast(supabaseActive);
+            const publicVehicles = await getPublicVehiclesFast();
             if (lookupParam) {
               const matched = findVehicleByLookupServer(publicVehicles, lookupParam);
               if (!matched) {
@@ -813,24 +717,6 @@ export default async function handler(req, res) {
                 error: err?.message || 'Unable to load live vehicles from central database.',
               })
             );
-            return;
-          }
-        }
-
-        if (supabaseActive) {
-          try {
-            const vehicles = await fetchVehiclesFromSupabase({ includeHidden: true });
-            writeStore('vehicles', vehicles);
-            res.statusCode = 200;
-            res.end(JSON.stringify(vehicles));
-            return;
-          } catch {
-            const cached = readStore('vehicles');
-            const list = (Array.isArray(cached) ? cached : [])
-              .map(normalizeVehicle)
-              .filter((v) => v && v.id);
-            res.statusCode = 200;
-            res.end(JSON.stringify(list));
             return;
           }
         }
@@ -875,19 +761,11 @@ export default async function handler(req, res) {
           return;
         }
 
-        if (supabaseActive) {
-          await supabaseRest(`vehicles?id=eq.${encodeURIComponent(id)}`, {
-            method: 'DELETE',
-            accessToken: adminCheck.supabaseAccessToken || '',
-            useServiceRole: hasSupabaseServiceRole(),
-          });
-        } else {
-          if (!adminCheck.firebaseIdToken) {
-            sendMissingCloudDbToken(res);
-            return;
-          }
-          await firestoreDeleteDocument(`vehicles/${id}`, adminCheck.firebaseIdToken);
+        if (!adminCheck.firebaseIdToken) {
+          sendMissingCloudDbToken(res);
+          return;
         }
+        await firestoreDeleteDocument(`vehicles/${id}`, adminCheck.firebaseIdToken);
 
         const rawList = readStore('vehicles');
         const filtered = (Array.isArray(rawList) ? rawList : []).filter((v) => v && v.id !== id);
@@ -924,56 +802,25 @@ export default async function handler(req, res) {
             updatedAt: nowIso,
           });
 
-          if (supabaseActive) {
-            const useSvc = hasSupabaseServiceRole();
-            const accessToken = adminCheck.supabaseAccessToken || '';
-            const rowPayload = mapAppVehicleToRow(vehicle);
-            await supabaseRest('vehicles', {
-              method: 'POST',
-              headers: { Prefer: 'resolution=merge-duplicates,return=representation' },
-              accessToken,
-              useServiceRole: useSvc,
-              body: rowPayload,
-            });
-
-            // Synchronize normalized vehicle_images table rows cleanly
-            await supabaseRest(`vehicle_images?vehicle_id=eq.${encodeURIComponent(vehicle.id)}`, {
-              method: 'DELETE',
-              accessToken,
-              useServiceRole: useSvc,
-            }).catch(() => {});
-
-            const imageRows = buildVehicleImageRows(vehicle);
-            if (imageRows.length > 0) {
-              await supabaseRest('vehicle_images', {
-                method: 'POST',
-                headers: { Prefer: 'resolution=merge-duplicates' },
-                accessToken,
-                useServiceRole: useSvc,
-                body: imageRows,
-              }).catch(() => {});
-            }
-          } else {
-            if (!adminCheck.firebaseIdToken) {
-              sendMissingCloudDbToken(res);
+          if (!adminCheck.firebaseIdToken) {
+            sendMissingCloudDbToken(res);
+            return;
+          }
+          try {
+            await firestorePatchDocument(`vehicles/${vehicle.id}`, vehicle, adminCheck.firebaseIdToken);
+          } catch (fsErr) {
+            const msg = String(fsErr?.message || '');
+            if (msg.includes('exceeds') || msg.includes('1048576') || fsErr?.status === 400) {
+              res.statusCode = 400;
+              res.end(
+                JSON.stringify({
+                  error:
+                    'Vehicle document exceeds Firestore 1MB size limit (too many high-res inline photos). Remove excess photos or compress images.',
+                })
+              );
               return;
             }
-            try {
-              await firestorePatchDocument(`vehicles/${vehicle.id}`, vehicle, adminCheck.firebaseIdToken);
-            } catch (fsErr) {
-              const msg = String(fsErr?.message || '');
-              if (msg.includes('exceeds') || msg.includes('1048576') || fsErr?.status === 400) {
-                res.statusCode = 400;
-                res.end(
-                  JSON.stringify({
-                    error:
-                      'Vehicle document exceeds Firestore 1MB size limit (too many high-res inline photos). Remove excess photos or compress images.',
-                  })
-                );
-                return;
-              }
-              throw fsErr;
-            }
+            throw fsErr;
           }
 
           const rawList = readStore('vehicles');
@@ -998,19 +845,11 @@ export default async function handler(req, res) {
             res.end(JSON.stringify({ error: 'Missing vehicle id' }));
             return;
           }
-          if (supabaseActive) {
-            await supabaseRest(`vehicles?id=eq.${encodeURIComponent(id)}`, {
-              method: 'DELETE',
-              accessToken: adminCheck.supabaseAccessToken || '',
-              useServiceRole: hasSupabaseServiceRole(),
-            });
-          } else {
-            if (!adminCheck.firebaseIdToken) {
-              sendMissingCloudDbToken(res);
-              return;
-            }
-            await firestoreDeleteDocument(`vehicles/${id}`, adminCheck.firebaseIdToken);
+          if (!adminCheck.firebaseIdToken) {
+            sendMissingCloudDbToken(res);
+            return;
           }
+          await firestoreDeleteDocument(`vehicles/${id}`, adminCheck.firebaseIdToken);
 
           const rawList = readStore('vehicles');
           const filtered = (Array.isArray(rawList) ? rawList : []).filter((v) => v && v.id !== id);
@@ -1024,12 +863,11 @@ export default async function handler(req, res) {
     }
 
     // ------------------------------------------------------------------------
-    // LEADS (customer_enquiries) & INQUIRIES (inspection_bookings)
+    // LEADS & INQUIRIES (Cloud Firestore)
     // ------------------------------------------------------------------------
     if (resource === 'leads' || resource === 'inquiries') {
       const storeKey = resource;
       const collectionName = resource;
-      const sbTable = resource === 'leads' ? 'customer_enquiries' : 'inspection_bookings';
 
       if (req.method === 'GET' && !actionLower) {
         setHeaders(req, res, true);
@@ -1040,20 +878,6 @@ export default async function handler(req, res) {
           return;
         }
         syncRefreshedCookies(req, res, adminCheck);
-
-        if (supabaseActive) {
-          const rows = await supabaseRest(`${sbTable}?select=*&order=created_at.desc`, {
-            accessToken: adminCheck.supabaseAccessToken || '',
-            useServiceRole: hasSupabaseServiceRole(),
-          });
-          const mapped = (Array.isArray(rows) ? rows : [])
-            .map((r) => (resource === 'leads' ? mapEnquiryRowToApp(r) : mapBookingRowToApp(r)))
-            .filter(Boolean);
-          writeStore(storeKey, mapped);
-          res.statusCode = 200;
-          res.end(JSON.stringify(mapped));
-          return;
-        }
 
         if (!adminCheck.firebaseIdToken) {
           sendMissingCloudDbToken(res);
@@ -1087,20 +911,7 @@ export default async function handler(req, res) {
         }
         const sanitizedItem = validation.item;
 
-        if (supabaseActive) {
-          const rowPayload =
-            resource === 'leads'
-              ? mapAppLeadToEnquiryRow(sanitizedItem)
-              : mapAppInquiryToBookingRow(sanitizedItem);
-          await supabaseRest(sbTable, {
-            method: 'POST',
-            headers: { Prefer: 'resolution=merge-duplicates' },
-            useServiceRole: hasSupabaseServiceRole(),
-            body: rowPayload,
-          });
-        } else {
-          await firestorePatchDocument(`${collectionName}/${sanitizedItem.id}`, sanitizedItem, '');
-        }
+        await firestorePatchDocument(`${collectionName}/${sanitizedItem.id}`, sanitizedItem, '');
 
         const existing = readStore(storeKey);
         const list = Array.isArray(existing) ? existing : [];
@@ -1128,19 +939,11 @@ export default async function handler(req, res) {
           res.end(JSON.stringify({ error: `Missing ${resource} id` }));
           return;
         }
-        if (supabaseActive) {
-          await supabaseRest(`${sbTable}?id=eq.${encodeURIComponent(id)}`, {
-            method: 'DELETE',
-            accessToken: adminCheck.supabaseAccessToken || '',
-            useServiceRole: hasSupabaseServiceRole(),
-          });
-        } else {
-          if (!adminCheck.firebaseIdToken) {
-            sendMissingCloudDbToken(res);
-            return;
-          }
-          await firestoreDeleteDocument(`${collectionName}/${id}`, adminCheck.firebaseIdToken);
+        if (!adminCheck.firebaseIdToken) {
+          sendMissingCloudDbToken(res);
+          return;
         }
+        await firestoreDeleteDocument(`${collectionName}/${id}`, adminCheck.firebaseIdToken);
         const existing = readStore(storeKey);
         const filtered = (Array.isArray(existing) ? existing : []).filter((x) => x && x.id !== id);
         writeStore(storeKey, filtered);
@@ -1170,19 +973,11 @@ export default async function handler(req, res) {
             res.end(JSON.stringify({ error: `Missing ${resource} id` }));
             return;
           }
-          if (supabaseActive) {
-            await supabaseRest(`${sbTable}?id=eq.${encodeURIComponent(id)}`, {
-              method: 'DELETE',
-              accessToken: adminCheck.supabaseAccessToken || '',
-              useServiceRole: hasSupabaseServiceRole(),
-            });
-          } else {
-            if (!adminCheck.firebaseIdToken) {
-              sendMissingCloudDbToken(res);
-              return;
-            }
-            await firestoreDeleteDocument(`${collectionName}/${id}`, adminCheck.firebaseIdToken);
+          if (!adminCheck.firebaseIdToken) {
+            sendMissingCloudDbToken(res);
+            return;
           }
+          await firestoreDeleteDocument(`${collectionName}/${id}`, adminCheck.firebaseIdToken);
           const existing = readStore(storeKey);
           const filtered = (Array.isArray(existing) ? existing : []).filter((x) => x && x.id !== id);
           writeStore(storeKey, filtered);
@@ -1200,25 +995,16 @@ export default async function handler(req, res) {
             return;
           }
           const nowIso = new Date().toISOString();
-          if (supabaseActive) {
-            await supabaseRest(`${sbTable}?id=eq.${encodeURIComponent(id)}`, {
-              method: 'PATCH',
-              accessToken: adminCheck.supabaseAccessToken || '',
-              useServiceRole: hasSupabaseServiceRole(),
-              body: { status, updated_at: nowIso },
-            });
-          } else {
-            if (!adminCheck.firebaseIdToken) {
-              sendMissingCloudDbToken(res);
-              return;
-            }
-            await firestorePatchDocument(
-              `${collectionName}/${id}`,
-              { status, updatedAt: nowIso },
-              adminCheck.firebaseIdToken,
-              ['status', 'updatedAt']
-            );
+          if (!adminCheck.firebaseIdToken) {
+            sendMissingCloudDbToken(res);
+            return;
           }
+          await firestorePatchDocument(
+            `${collectionName}/${id}`,
+            { status, updatedAt: nowIso },
+            adminCheck.firebaseIdToken,
+            ['status', 'updatedAt']
+          );
           const existing = readStore(storeKey);
           const list = Array.isArray(existing) ? existing : [];
           const updated = list.map((item) =>
@@ -1242,34 +1028,16 @@ export default async function handler(req, res) {
           const patchPayload = { ...updates, updatedAt: nowIso };
           delete patchPayload.id;
 
-          if (supabaseActive) {
-            const sbPatch = { updated_at: nowIso };
-            if (typeof patchPayload.status === 'string') sbPatch.status = patchPayload.status;
-            if (typeof patchPayload.notes === 'string') sbPatch.notes = patchPayload.notes;
-            if (typeof patchPayload.followUpNotes === 'string') sbPatch.follow_up_notes = patchPayload.followUpNotes;
-            if (typeof patchPayload.assignedAdmin === 'string') sbPatch.assigned_admin = patchPayload.assignedAdmin;
-            if (typeof patchPayload.aiSummary === 'string') sbPatch.ai_summary = patchPayload.aiSummary;
-            if (typeof patchPayload.preferredDate === 'string') sbPatch.preferred_date = patchPayload.preferredDate;
-            if (typeof patchPayload.preferredTime === 'string') sbPatch.preferred_time = patchPayload.preferredTime;
-            if (typeof patchPayload.message === 'string') sbPatch.message = patchPayload.message;
-            await supabaseRest(`${sbTable}?id=eq.${encodeURIComponent(id)}`, {
-              method: 'PATCH',
-              accessToken: adminCheck.supabaseAccessToken || '',
-              useServiceRole: hasSupabaseServiceRole(),
-              body: sbPatch,
-            });
-          } else {
-            if (!adminCheck.firebaseIdToken) {
-              sendMissingCloudDbToken(res);
-              return;
-            }
-            await firestorePatchDocument(
-              `${collectionName}/${id}`,
-              patchPayload,
-              adminCheck.firebaseIdToken,
-              Object.keys(patchPayload)
-            );
+          if (!adminCheck.firebaseIdToken) {
+            sendMissingCloudDbToken(res);
+            return;
           }
+          await firestorePatchDocument(
+            `${collectionName}/${id}`,
+            patchPayload,
+            adminCheck.firebaseIdToken,
+            Object.keys(patchPayload)
+          );
           const existing = readStore(storeKey);
           const list = Array.isArray(existing) ? existing : [];
           const updated = list.map((item) =>
@@ -1284,12 +1052,12 @@ export default async function handler(req, res) {
     }
 
     // ------------------------------------------------------------------------
-    // BUSINESS SETTINGS (Supabase website_settings[business] / Firestore)
+    // BUSINESS SETTINGS (Cloud Firestore settings/business)
     // ------------------------------------------------------------------------
     if (resource === 'business-settings') {
       if (req.method === 'GET') {
         setHeaders(req, res, false);
-        const settings = await getPublicBusinessSettingsFast(supabaseActive);
+        const settings = await getPublicBusinessSettingsFast();
         sendJsonWithEtag(req, res, { settings });
         return;
       }
@@ -1315,25 +1083,11 @@ export default async function handler(req, res) {
         const settings = { ...rawSettings, updatedAt: nowIso };
         delete settings._docId;
 
-        if (supabaseActive) {
-          await supabaseRest('website_settings', {
-            method: 'POST',
-            headers: { Prefer: 'resolution=merge-duplicates' },
-            accessToken: adminCheck.supabaseAccessToken || '',
-            useServiceRole: hasSupabaseServiceRole(),
-            body: {
-              key: 'business',
-              data: settings,
-              updated_at: nowIso,
-            },
-          });
-        } else {
-          if (!adminCheck.firebaseIdToken) {
-            sendMissingCloudDbToken(res);
-            return;
-          }
-          await firestorePatchDocument('settings/business', settings, adminCheck.firebaseIdToken);
+        if (!adminCheck.firebaseIdToken) {
+          sendMissingCloudDbToken(res);
+          return;
         }
+        await firestorePatchDocument('settings/business', settings, adminCheck.firebaseIdToken);
         writeStore('business-settings', settings);
         invalidatePublicCache('business-settings');
         res.statusCode = 200;
@@ -1343,39 +1097,22 @@ export default async function handler(req, res) {
     }
 
     // ------------------------------------------------------------------------
-    // WEBSITE CONTENT CMS (Supabase website_settings[website_content] / Firestore)
+    // WEBSITE CONTENT CMS (Cloud Firestore settings/website_content)
     // ------------------------------------------------------------------------
     if (resource === 'website-content') {
       if (req.method === 'GET') {
         setHeaders(req, res, false);
-        if (supabaseActive) {
-          try {
-            const rows = await supabaseRest('website_settings?key=eq.website_content&select=data,updated_at', {
-              useServiceRole: hasSupabaseServiceRole(),
-            });
-            const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
-            if (row && row.data && Object.keys(row.data).length > 0) {
-              writeStore('website-content', row.data);
-              res.statusCode = 200;
-              res.end(JSON.stringify({ content: row.data }));
-              return;
-            }
-          } catch {
-            // Fall through
+        try {
+          const fsDoc = await firestoreGetDocument('settings/website_content');
+          if (fsDoc) {
+            delete fsDoc._docId;
+            writeStore('website-content', fsDoc);
+            res.statusCode = 200;
+            res.end(JSON.stringify({ content: fsDoc }));
+            return;
           }
-        } else {
-          try {
-            const fsDoc = await firestoreGetDocument('settings/website_content');
-            if (fsDoc) {
-              delete fsDoc._docId;
-              writeStore('website-content', fsDoc);
-              res.statusCode = 200;
-              res.end(JSON.stringify({ content: fsDoc }));
-              return;
-            }
-          } catch {
-            // Fall through
-          }
+        } catch {
+          // Fall through
         }
         res.statusCode = 200;
         res.end(JSON.stringify({ content: null }));
@@ -1402,25 +1139,11 @@ export default async function handler(req, res) {
         const content = { ...rawContent, updatedAt: nowIso };
         delete content._docId;
 
-        if (supabaseActive) {
-          await supabaseRest('website_settings', {
-            method: 'POST',
-            headers: { Prefer: 'resolution=merge-duplicates' },
-            accessToken: adminCheck.supabaseAccessToken || '',
-            useServiceRole: hasSupabaseServiceRole(),
-            body: {
-              key: 'website_content',
-              data: content,
-              updated_at: nowIso,
-            },
-          });
-        } else {
-          if (!adminCheck.firebaseIdToken) {
-            sendMissingCloudDbToken(res);
-            return;
-          }
-          await firestorePatchDocument('settings/website_content', content, adminCheck.firebaseIdToken);
+        if (!adminCheck.firebaseIdToken) {
+          sendMissingCloudDbToken(res);
+          return;
         }
+        await firestorePatchDocument('settings/website_content', content, adminCheck.firebaseIdToken);
         writeStore('website-content', content);
         invalidatePublicCache('website-content');
         res.statusCode = 200;
@@ -1430,39 +1153,21 @@ export default async function handler(req, res) {
     }
 
     // ------------------------------------------------------------------------
-    // EDITORIAL POSTS (Supabase website_settings[editorial] / Firestore)
+    // EDITORIAL POSTS (Cloud Firestore settings/editorial)
     // ------------------------------------------------------------------------
     if (resource === 'editorial-posts') {
       if (req.method === 'GET') {
         setHeaders(req, res, false);
-        if (supabaseActive) {
-          try {
-            const rows = await supabaseRest('website_settings?key=eq.editorial&select=data,updated_at', {
-              useServiceRole: hasSupabaseServiceRole(),
-            });
-            const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
-            const posts = Array.isArray(row?.data?.posts) ? row.data.posts : null;
-            if (posts) {
-              writeStore('editorial-posts', posts);
-              res.statusCode = 200;
-              res.end(JSON.stringify({ posts }));
-              return;
-            }
-          } catch {
-            // Fall through to local cache
+        try {
+          const fsDoc = await firestoreGetDocument('settings/editorial');
+          if (fsDoc && Array.isArray(fsDoc.posts)) {
+            writeStore('editorial-posts', fsDoc.posts);
+            res.statusCode = 200;
+            res.end(JSON.stringify({ posts: fsDoc.posts }));
+            return;
           }
-        } else {
-          try {
-            const fsDoc = await firestoreGetDocument('settings/editorial');
-            if (fsDoc && Array.isArray(fsDoc.posts)) {
-              writeStore('editorial-posts', fsDoc.posts);
-              res.statusCode = 200;
-              res.end(JSON.stringify({ posts: fsDoc.posts }));
-              return;
-            }
-          } catch {
-            // Fall back to local cache
-          }
+        } catch {
+          // Fall back to local cache
         }
         const posts = readStore('editorial-posts');
         res.statusCode = 200;
@@ -1487,29 +1192,15 @@ export default async function handler(req, res) {
           return;
         }
         const nowIso = new Date().toISOString();
-        if (supabaseActive) {
-          await supabaseRest('website_settings', {
-            method: 'POST',
-            headers: { Prefer: 'resolution=merge-duplicates' },
-            accessToken: adminCheck.supabaseAccessToken || '',
-            useServiceRole: hasSupabaseServiceRole(),
-            body: {
-              key: 'editorial',
-              data: { posts, updatedAt: nowIso },
-              updated_at: nowIso,
-            },
-          });
-        } else {
-          if (!adminCheck.firebaseIdToken) {
-            sendMissingCloudDbToken(res);
-            return;
-          }
-          await firestorePatchDocument(
-            'settings/editorial',
-            { posts, updatedAt: nowIso },
-            adminCheck.firebaseIdToken
-          );
+        if (!adminCheck.firebaseIdToken) {
+          sendMissingCloudDbToken(res);
+          return;
         }
+        await firestorePatchDocument(
+          'settings/editorial',
+          { posts, updatedAt: nowIso },
+          adminCheck.firebaseIdToken
+        );
         writeStore('editorial-posts', posts);
         res.statusCode = 200;
         res.end(JSON.stringify({ success: true, posts }));
@@ -1530,23 +1221,7 @@ export default async function handler(req, res) {
           return;
         }
         syncRefreshedCookies(req, res, adminCheck);
-        if (supabaseActive) {
-          try {
-            const rows = await supabaseRest('website_settings?key=eq.analytics&select=data,updated_at', {
-              accessToken: adminCheck.supabaseAccessToken || '',
-              useServiceRole: hasSupabaseServiceRole(),
-            });
-            const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
-            if (row?.data) {
-              writeStore('analytics', row.data);
-              res.statusCode = 200;
-              res.end(JSON.stringify({ analytics: row.data }));
-              return;
-            }
-          } catch {
-            // Fall through
-          }
-        } else if (adminCheck.firebaseIdToken) {
+        if (adminCheck.firebaseIdToken) {
           try {
             const fsDoc = await firestoreGetDocument('settings/analytics', adminCheck.firebaseIdToken);
             if (fsDoc) {
@@ -1577,13 +1252,7 @@ export default async function handler(req, res) {
           syncRefreshedCookies(req, res, adminCheck);
           const nowIso = new Date().toISOString();
           const blank = { updatedAt: nowIso, lastUpdated: nowIso };
-          if (supabaseActive && hasSupabaseServiceRole()) {
-            await supabaseRest('website_settings', {
-              method: 'POST',
-              headers: { Prefer: 'resolution=merge-duplicates' },
-              body: { key: 'analytics', data: blank, updated_at: nowIso },
-            });
-          } else if (adminCheck.firebaseIdToken) {
+          if (adminCheck.firebaseIdToken) {
             await firestorePatchDocument('settings/analytics', blank, adminCheck.firebaseIdToken);
           }
           writeStore('analytics', blank);
@@ -1619,17 +1288,7 @@ export default async function handler(req, res) {
           res.end(JSON.stringify({ error: 'Invalid analytics counter field' }));
           return;
         }
-        let current = readStore('analytics') || {};
-        if (supabaseActive && hasSupabaseServiceRole()) {
-          try {
-            const rows = await supabaseRest('website_settings?key=eq.analytics&select=data');
-            if (Array.isArray(rows) && rows[0]?.data) {
-              current = { ...rows[0].data };
-            }
-          } catch {
-            // Use local fallback
-          }
-        }
+        const current = readStore('analytics') || {};
         const nowIso = new Date().toISOString();
         const next = {
           ...current,
@@ -1660,13 +1319,6 @@ export default async function handler(req, res) {
         }
 
         writeStore('analytics', next);
-        if (supabaseActive && hasSupabaseServiceRole()) {
-          await supabaseRest('website_settings', {
-            method: 'POST',
-            headers: { Prefer: 'resolution=merge-duplicates' },
-            body: { key: 'analytics', data: next, updated_at: nowIso },
-          }).catch(() => {});
-        }
         res.statusCode = 200;
         res.end(JSON.stringify({ success: true }));
         return;
@@ -1685,48 +1337,13 @@ export default async function handler(req, res) {
         return;
       }
       syncRefreshedCookies(req, res, adminCheck);
-      if (!supabaseActive && !adminCheck.firebaseIdToken) {
+      if (!adminCheck.firebaseIdToken) {
         sendMissingCloudDbToken(res);
         return;
       }
 
       if (req.method === 'GET') {
         const nowIso = new Date().toISOString();
-        if (supabaseActive) {
-          const [vehicles, leadRows, inquiryRows, settingsRows] = await Promise.all([
-            fetchVehiclesFromSupabase({ includeHidden: true }),
-            supabaseRest('customer_enquiries?select=*&order=created_at.desc', {
-              useServiceRole: hasSupabaseServiceRole(),
-            }).catch(() => []),
-            supabaseRest('inspection_bookings?select=*&order=created_at.desc', {
-              useServiceRole: hasSupabaseServiceRole(),
-            }).catch(() => []),
-            supabaseRest('website_settings?select=key,data', {
-              useServiceRole: hasSupabaseServiceRole(),
-            }).catch(() => []),
-          ]);
-          const settingsMap = new Map(
-            (Array.isArray(settingsRows) ? settingsRows : []).map((r) => [r.key, r.data])
-          );
-          res.statusCode = 200;
-          res.end(
-            JSON.stringify({
-              version: 1,
-              exportedAt: nowIso,
-              databaseEngine: 'supabase',
-              data: {
-                vehicles,
-                leads: (Array.isArray(leadRows) ? leadRows : []).map(mapEnquiryRowToApp).filter(Boolean),
-                inquiries: (Array.isArray(inquiryRows) ? inquiryRows : []).map(mapBookingRowToApp).filter(Boolean),
-                businessSettings: settingsMap.get('business') || null,
-                websiteContent: settingsMap.get('website_content') || null,
-                editorialPosts: settingsMap.get('editorial')?.posts || [],
-                analytics: settingsMap.get('analytics') || null,
-              },
-            })
-          );
-          return;
-        }
 
         const fbToken = adminCheck.firebaseIdToken;
         const [vehicles, leads, inquiries, businessSettings, websiteContent, editorialDoc, analytics] =
@@ -1789,100 +1406,40 @@ export default async function handler(req, res) {
           return valid.length;
         };
 
-        if (supabaseActive) {
-          if (Array.isArray(payload.vehicles)) {
-            counts.vehicles = await restoreBatch(payload.vehicles, async (v) => {
-              await supabaseRest('vehicles', {
-                method: 'POST',
-                headers: { Prefer: 'resolution=merge-duplicates' },
-                useServiceRole: hasSupabaseServiceRole(),
-                body: mapAppVehicleToRow(normalizeVehicle(v)),
-              });
-            });
-          }
-          if (Array.isArray(payload.leads)) {
-            counts.leads = await restoreBatch(payload.leads, async (l) => {
-              await supabaseRest('customer_enquiries', {
-                method: 'POST',
-                headers: { Prefer: 'resolution=merge-duplicates' },
-                useServiceRole: hasSupabaseServiceRole(),
-                body: mapAppLeadToEnquiryRow(l),
-              });
-            });
-          }
-          if (Array.isArray(payload.inquiries)) {
-            counts.inquiries = await restoreBatch(payload.inquiries, async (inq) => {
-              await supabaseRest('inspection_bookings', {
-                method: 'POST',
-                headers: { Prefer: 'resolution=merge-duplicates' },
-                useServiceRole: hasSupabaseServiceRole(),
-                body: mapAppInquiryToBookingRow(inq),
-              });
-            });
-          }
-          if (payload.businessSettings && typeof payload.businessSettings === 'object') {
-            await supabaseRest('website_settings', {
-              method: 'POST',
-              headers: { Prefer: 'resolution=merge-duplicates' },
-              useServiceRole: hasSupabaseServiceRole(),
-              body: { key: 'business', data: { ...payload.businessSettings, updatedAt: nowIso }, updated_at: nowIso },
-            });
-            counts.settingsUpdated = true;
-          }
-          if (payload.websiteContent && typeof payload.websiteContent === 'object') {
-            await supabaseRest('website_settings', {
-              method: 'POST',
-              headers: { Prefer: 'resolution=merge-duplicates' },
-              useServiceRole: hasSupabaseServiceRole(),
-              body: { key: 'website_content', data: { ...payload.websiteContent, updatedAt: nowIso }, updated_at: nowIso },
-            });
-            counts.settingsUpdated = true;
-          }
-          if (Array.isArray(payload.editorialPosts)) {
-            await supabaseRest('website_settings', {
-              method: 'POST',
-              headers: { Prefer: 'resolution=merge-duplicates' },
-              useServiceRole: hasSupabaseServiceRole(),
-              body: { key: 'editorial', data: { posts: payload.editorialPosts, updatedAt: nowIso }, updated_at: nowIso },
-            });
-            counts.settingsUpdated = true;
-          }
-        } else {
-          if (Array.isArray(payload.vehicles)) {
-            counts.vehicles = await restoreBatch(payload.vehicles, async (v) => {
-              const cleanV = normalizeVehicle({ ...v, updatedAt: v.updatedAt || nowIso });
-              await firestorePatchDocument(`vehicles/${cleanV.id}`, cleanV, fbToken);
-            });
-          }
-          if (Array.isArray(payload.leads)) {
-            counts.leads = await restoreBatch(payload.leads, async (l) => {
-              const cleanL = { ...l };
-              delete cleanL._docId;
-              await firestorePatchDocument(`leads/${cleanL.id}`, cleanL, fbToken);
-            });
-          }
-          if (Array.isArray(payload.inquiries)) {
-            counts.inquiries = await restoreBatch(payload.inquiries, async (inq) => {
-              const cleanI = { ...inq };
-              delete cleanI._docId;
-              if (!cleanI.vehicleName && cleanI.vehicleTitle) {
-                cleanI.vehicleName = cleanI.vehicleTitle;
-              }
-              await firestorePatchDocument(`inquiries/${cleanI.id}`, cleanI, fbToken);
-            });
-          }
-          if (payload.businessSettings && typeof payload.businessSettings === 'object') {
-            await firestorePatchDocument('settings/business', { ...payload.businessSettings, updatedAt: nowIso }, fbToken);
-            counts.settingsUpdated = true;
-          }
-          if (payload.websiteContent && typeof payload.websiteContent === 'object') {
-            await firestorePatchDocument('settings/website_content', { ...payload.websiteContent, updatedAt: nowIso }, fbToken);
-            counts.settingsUpdated = true;
-          }
-          if (Array.isArray(payload.editorialPosts)) {
-            await firestorePatchDocument('settings/editorial', { posts: payload.editorialPosts, updatedAt: nowIso }, fbToken);
-            counts.settingsUpdated = true;
-          }
+        if (Array.isArray(payload.vehicles)) {
+          counts.vehicles = await restoreBatch(payload.vehicles, async (v) => {
+            const cleanV = normalizeVehicle({ ...v, updatedAt: v.updatedAt || nowIso });
+            await firestorePatchDocument(`vehicles/${cleanV.id}`, cleanV, fbToken);
+          });
+        }
+        if (Array.isArray(payload.leads)) {
+          counts.leads = await restoreBatch(payload.leads, async (l) => {
+            const cleanL = { ...l };
+            delete cleanL._docId;
+            await firestorePatchDocument(`leads/${cleanL.id}`, cleanL, fbToken);
+          });
+        }
+        if (Array.isArray(payload.inquiries)) {
+          counts.inquiries = await restoreBatch(payload.inquiries, async (inq) => {
+            const cleanI = { ...inq };
+            delete cleanI._docId;
+            if (!cleanI.vehicleName && cleanI.vehicleTitle) {
+              cleanI.vehicleName = cleanI.vehicleTitle;
+            }
+            await firestorePatchDocument(`inquiries/${cleanI.id}`, cleanI, fbToken);
+          });
+        }
+        if (payload.businessSettings && typeof payload.businessSettings === 'object') {
+          await firestorePatchDocument('settings/business', { ...payload.businessSettings, updatedAt: nowIso }, fbToken);
+          counts.settingsUpdated = true;
+        }
+        if (payload.websiteContent && typeof payload.websiteContent === 'object') {
+          await firestorePatchDocument('settings/website_content', { ...payload.websiteContent, updatedAt: nowIso }, fbToken);
+          counts.settingsUpdated = true;
+        }
+        if (Array.isArray(payload.editorialPosts)) {
+          await firestorePatchDocument('settings/editorial', { posts: payload.editorialPosts, updatedAt: nowIso }, fbToken);
+          counts.settingsUpdated = true;
         }
 
         invalidatePublicCache('all');

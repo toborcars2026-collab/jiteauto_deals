@@ -12,7 +12,6 @@ import cloudinaryHandler from "./api/cloudinary.js";
 import dataHandler from "./api/data.js";
 import uploadVehicleImageHandler from "./api/upload-vehicle-image.js";
 import { firestoreQueryCollection } from "./api/firestore-rest.js";
-import { isSupabaseServerConfigured, supabaseRest, mapVehicleRowToApp } from "./lib/supabase-rest.js";
 import renderPageHandler from "./api/render.js";
 import resolveImageHandler from "./api/resolve-image.js";
 
@@ -196,7 +195,7 @@ app.get("/api/download-android-project", (_req, res) => {
   return res.status(404).json({ error: "Android package not found" });
 });
 
-// Direct vehicle image upload & Supabase Storage signing/cleanup endpoint
+// Direct vehicle image upload fallback endpoint (primary uploads use Firebase Storage)
 app.all("/api/upload-vehicle-image", async (req, res) => {
   return uploadVehicleImageHandler(req, res);
 });
@@ -238,12 +237,6 @@ app.post("/api/vehicles/delete", async (req, res) => {
 
 app.post("/api/vehicles/reset", requireVerifiedAdmin, async (_req, res) => {
   try {
-    if (isSupabaseServerConfigured()) {
-      const rows = await supabaseRest("vehicles?select=*&order=created_at.desc");
-      const sbVehicles = (Array.isArray(rows) ? rows : []).map((r: any) => mapVehicleRowToApp(r)).filter(Boolean);
-      saveVehiclesStore(sbVehicles);
-      return res.json({ success: true, vehicles: sbVehicles });
-    }
     const fsVehicles = await firestoreQueryCollection("vehicles");
     saveVehiclesStore(fsVehicles);
     return res.json({ success: true, vehicles: fsVehicles });

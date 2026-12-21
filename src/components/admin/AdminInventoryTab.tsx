@@ -30,7 +30,6 @@ import {
   saveVehicleFeatured,
   saveVehicleSlideshow,
   deleteVehicleFromFirestore,
-  deleteVehicleSupabaseAssets,
   deleteVehicleCloudinaryAssets,
   getVehicleShareUrl,
   getOptimizedImageUrl,
@@ -211,28 +210,17 @@ export default function AdminInventoryTab({
       let cleanupSummary = '';
       if (cleanupCloudinaryOnDelete && (car.images?.length || car.imageMetadata?.length)) {
         try {
-          const storagePaths = (car.imageMetadata || [])
-            .map((m) => m.storagePath)
-            .filter((sp): sp is string => Boolean(sp));
           const publicIds = (car.imageMetadata || [])
             .map((m) => m.publicId)
             .filter((pid): pid is string => Boolean(pid && !pid.startsWith('external_')));
 
-          const [sbCleanup, cldCleanup] = await Promise.all([
-            deleteVehicleSupabaseAssets({
-              vehicleId: car.id,
-              storagePaths,
-              imageUrls: car.images || [],
-            }).catch(() => null),
-            deleteVehicleCloudinaryAssets({
-              vehicleId: car.id,
-              publicIds,
-              imageUrls: car.images || [],
-            }).catch(() => null),
-          ]);
+          const cldCleanup = await deleteVehicleCloudinaryAssets({
+            vehicleId: car.id,
+            publicIds,
+            imageUrls: car.images || [],
+          }).catch(() => null);
 
-          const totalDeleted =
-            (sbCleanup?.deleted?.length || 0) + (cldCleanup?.deleted?.length || 0);
+          const totalDeleted = cldCleanup?.deleted?.length || 0;
           if (totalDeleted > 0) {
             cleanupSummary = ` Cleaned up ${totalDeleted} unshared cloud image(s).`;
           }

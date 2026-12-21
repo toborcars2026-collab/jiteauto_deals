@@ -109,7 +109,7 @@ export default function AndroidAppSimulatorModal({
       setIsSubmitting(true);
       setFormError(null);
 
-      // Save to backend bookings/inquiries store (Supabase or Firestore)
+      // Save to backend bookings/inquiries store (Cloud Firestore)
       const savedInquiry = saveInquiry({
         name: fullName.trim(),
         phone: whatsappNum.trim(),

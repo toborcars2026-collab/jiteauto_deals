@@ -38,7 +38,6 @@ function parseArgs(argv) {
 function summarizeVehicleImages(vehicles) {
   let cloudinaryCount = 0;
   let imgbbCount = 0;
-  let supabaseCount = 0;
   let firebaseStorageCount = 0;
   let dataUriCount = 0;
   let otherUrlCount = 0;
@@ -52,7 +51,6 @@ function summarizeVehicleImages(vehicles) {
       if (u.startsWith('data:')) dataUriCount++;
       else if (u.includes('res.cloudinary.com')) cloudinaryCount++;
       else if (u.includes('ibb.co')) imgbbCount++;
-      else if (u.includes('.supabase.co/storage')) supabaseCount++;
       else if (u.includes('firebasestorage.googleapis.com')) firebaseStorageCount++;
       else otherUrlCount++;
     }
@@ -62,7 +60,6 @@ function summarizeVehicleImages(vehicles) {
     totalVehicles: vehicles.length,
     cloudinaryCount,
     imgbbCount,
-    supabaseCount,
     firebaseStorageCount,
     dataUriCount,
     otherUrlCount,

@@ -5,6 +5,8 @@ import {
   signInWithRedirect,
   getRedirectResult,
   signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
   sendPasswordResetEmail,
   updateProfile,
   updatePassword,
@@ -14,8 +16,9 @@ import {
   unlink,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
+  deleteUser,
   signOut,
-  User,
+  type User,
 } from 'firebase/auth';
 import {
   collection,
@@ -36,7 +39,6 @@ import {
   handleFirestoreError,
   testFirestoreConnection,
 } from '../firebase';
-import { isSupabaseClientConfigured } from '../lib/supabase';
 import { AdminInvite, AdminProfile, SecurityDiagnosticStatus } from '../types';
 import { recordAdminAuditLog } from './adminAudit';
 
@@ -48,33 +50,17 @@ export interface AdminBootstrapStatus {
   requiresInitialSetup?: boolean;
   hasGoogleOwner?: boolean;
   cloudBootstrapped?: boolean;
-  dashboardOverride?: boolean;
-  backend?: 'server-credentials' | 'firebase';
-  supabaseConfigured?: boolean;
-  envManaged?: boolean;
-  envOverridden?: boolean;
-  setupSecretRequired: boolean;
-  setupSecretConfigured?: boolean;
-  serviceAccountConfigured?: boolean;
+  setupMethod?: string | null;
+  backend?: 'firebase';
   firebaseAuthConfigured: boolean;
   passwordLoginAvailable?: boolean;
-}
-
-export interface ServerAdminSession {
-  token: string;
-  expiresAt: number;
-  firebaseIdToken?: string;
-  firebaseRefreshToken?: string;
-  firebaseExpiresAt?: number;
-  firebaseSyncCode?: string;
-  profile: AdminProfile;
+  setupSecretRequired?: boolean;
 }
 
 export interface AdminSessionReadiness {
   ready: boolean;
-  mode: 'firebase' | 'server-credentials' | 'none';
+  mode: 'firebase' | 'none';
   hasCloudDbToken: boolean;
-  firebaseSyncCode?: string;
   error?: string;
 }
 
@@ -87,7 +73,7 @@ export interface AdminVerificationResult {
   invited?: boolean;
   signInProvider?: string;
   bootstrapped?: boolean;
-  authMode?: 'server-credentials' | 'google-firebase';
+  authMode?: 'firebase-password' | 'google-firebase';
   error?: string;
   code?: string;
 }
@@ -106,375 +92,22 @@ export interface PasswordStrengthResult {
 }
 
 export const AUTH_MESSAGES = {
-  SETUP_CREATED: 'Congratulations! Your administrator account has been created successfully.',
+  SETUP_CREATED: 'Congratulations! Your administrator account has been verified and created successfully.',
   SETUP_READY_BANNER:
-    'Congratulations! Your Jite Auto Deals Administrator Account has been successfully configured. Your administration dashboard is now ready.',
+    'Congratulations! Your Jite Auto Deals Administrator Account has been configured and permanently locked.',
   LOGIN_WELCOME: 'Welcome back! Your Jite Auto Deals dashboard is ready.',
   INVALID_PASSWORD: 'The email or password you entered is incorrect. Please try again.',
   UNAUTHORIZED_ACCOUNT: 'This account does not have administrator access.',
+  EMAIL_NOT_VERIFIED:
+    'Please verify your email address by clicking the link we sent to your inbox before accessing the dashboard.',
   AUTH_CONFIG_ISSUE:
-    'Authentication is not fully configured. Please check the administrator security configuration.',
+    'Authentication is not fully configured. Please check the Firebase Authentication settings.',
   NETWORK_ISSUE: 'Connection interrupted. Please check your internet connection and try again.',
 } as const;
 
 const LAST_ACTIVITY_KEY = 'jite_admin_last_activity_ms';
 const TIMEOUT_MINUTES_KEY = 'jite_admin_timeout_min';
-const CONFIG_ALERT_SESSION_KEY = 'jite_admin_auth_config_alert';
-
-// In-memory Bearer session for Email/Password auth (never stored in localStorage/sessionStorage;
-// backed by HttpOnly partitionable cookie jite_admin_session for seamless mobile tab reload recovery)
-let activeServerSession: ServerAdminSession | null = null;
-let inflightServerRefreshPromise: Promise<ServerAdminSession | null> | null = null;
-
-function buildAdminProfileFromServerAdmin(
-  adminData: any,
-  fallbackProfile?: AdminProfile
-): AdminProfile {
-  const nowIso = new Date().toISOString();
-  return {
-    uid: String(adminData?.uid || fallbackProfile?.uid || 'server_admin_owner'),
-    email: String(adminData?.email || fallbackProfile?.email || ''),
-    displayName: String(adminData?.displayName || fallbackProfile?.displayName || 'Primary Administrator'),
-    role: adminData?.role === 'admin' ? 'admin' : fallbackProfile?.role === 'admin' ? 'admin' : 'owner',
-    authMethods: fallbackProfile?.authMethods?.length ? fallbackProfile.authMethods : ['password'],
-    active: true,
-    inactivityTimeoutMinutes:
-      Number(adminData?.inactivityTimeoutMinutes) || fallbackProfile?.inactivityTimeoutMinutes || 30,
-    lastLoginAt: adminData?.lastLoginAt || fallbackProfile?.lastLoginAt || nowIso,
-    createdAt: adminData?.createdAt || fallbackProfile?.createdAt,
-    updatedAt: adminData?.updatedAt || fallbackProfile?.updatedAt,
-    authMode: 'server-credentials',
-    firebaseSynced: Boolean(adminData?.firebaseSynced ?? fallbackProfile?.firebaseSynced),
-    envManaged: Boolean(adminData?.envManaged ?? fallbackProfile?.envManaged),
-  };
-}
-
-export function getCurrentServerAdminSession(): ServerAdminSession | null {
-  if (!activeServerSession) return null;
-  const maxExp = Math.max(
-    activeServerSession.expiresAt || 0,
-    activeServerSession.firebaseExpiresAt || 0
-  );
-  if (Date.now() >= maxExp && !activeServerSession.firebaseRefreshToken) {
-    // Preserve in-memory pointer within refresh grace window only via refreshActiveServerSession();
-    // treat expired token as needing refresh.
-    return activeServerSession;
-  }
-  return activeServerSession;
-}
-
-export async function refreshActiveServerSession(options?: {
-  force?: boolean;
-  allowCookieRestore?: boolean;
-  silent?: boolean;
-}): Promise<ServerAdminSession | null> {
-  const srv = activeServerSession;
-  const bufferMs = 15 * 60 * 1000;
-  const fbBufferMs = 4 * 60 * 1000;
-  const requireCloudDbToken = !isSupabaseClientConfigured();
-
-  if (!options?.force && srv) {
-    const srvFresh = !srv.expiresAt || Date.now() < srv.expiresAt - bufferMs;
-    const fbFresh = requireCloudDbToken
-      ? srv.firebaseIdToken
-        ? Boolean(srv.firebaseExpiresAt && Date.now() < srv.firebaseExpiresAt - fbBufferMs)
-        : Boolean(srv.firebaseSyncCode)
-      : !srv.firebaseIdToken || !srv.firebaseExpiresAt || Date.now() < srv.firebaseExpiresAt - fbBufferMs;
-    if (srvFresh && fbFresh) {
-      return srv;
-    }
-  }
-
-  if (!srv && !options?.allowCookieRestore) {
-    return null;
-  }
-
-  if (inflightServerRefreshPromise) {
-    return inflightServerRefreshPromise;
-  }
-
-  inflightServerRefreshPromise = (async () => {
-    try {
-      const hasFbRefresh = Boolean(srv?.firebaseRefreshToken);
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'JiteAdmin',
-      };
-      if (srv?.token) {
-        headers['Authorization'] = `Bearer ${srv.token}`;
-      }
-      if (srv?.firebaseRefreshToken) {
-        headers['x-firebase-refresh-token'] = srv.firebaseRefreshToken;
-      }
-
-      const res = await fetch('/api/admin-auth?action=refresh', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers,
-        body: JSON.stringify({
-          ...(hasFbRefresh ? { refreshToken: srv!.firebaseRefreshToken, provider: 'firebase' } : {}),
-          ...(srv?.token ? { token: srv.token } : {}),
-        }),
-      });
-
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data?.success && data?.token) {
-        const nextProfile = data.admin
-          ? buildAdminProfileFromServerAdmin(data.admin, srv?.profile)
-          : srv?.profile || buildAdminProfileFromServerAdmin({});
-
-        const nextSession: ServerAdminSession = {
-          token: String(data.token),
-          expiresAt: Number(data.expiresAt) || Date.now() + 8 * 60 * 60 * 1000,
-          firebaseIdToken: data.firebaseIdToken
-            ? String(data.firebaseIdToken)
-            : srv?.firebaseIdToken,
-          firebaseRefreshToken: data.firebaseRefreshToken
-            ? String(data.firebaseRefreshToken)
-            : srv?.firebaseRefreshToken,
-          firebaseExpiresAt: data.firebaseExpiresAt
-            ? Number(data.firebaseExpiresAt)
-            : srv?.firebaseExpiresAt,
-          firebaseSyncCode: data.firebaseSyncCode
-            ? String(data.firebaseSyncCode)
-            : data.firebaseIdToken
-            ? undefined
-            : srv?.firebaseSyncCode,
-          profile: nextProfile,
-        };
-
-        activeServerSession = nextSession;
-        if (!options?.silent) {
-          touchAdminActivity(nextProfile.inactivityTimeoutMinutes);
-          if (typeof window !== 'undefined') {
-            window.dispatchEvent(new CustomEvent('jite-admin-activity'));
-          }
-        }
-        return nextSession;
-      }
-
-      if (res.status === 401 || res.status === 403) {
-        activeServerSession = null;
-        return null;
-      }
-    } catch {
-      // Transient network error — preserve existing session if still valid
-    } finally {
-      inflightServerRefreshPromise = null;
-    }
-
-    if (activeServerSession && activeServerSession.expiresAt > Date.now()) {
-      return activeServerSession;
-    }
-    return null;
-  })();
-
-  return inflightServerRefreshPromise;
-}
-
-export async function restoreServerAdminSession(): Promise<ServerAdminSession | null> {
-  if (isAdminSessionTimedOut(30)) {
-    return null;
-  }
-  return refreshActiveServerSession({ force: true, allowCookieRestore: true });
-}
-
-export async function getActiveAdminBearerToken(forceRefresh = false): Promise<string | null> {
-  await waitForFirebaseAuthReady();
-  const requireCloudDbToken = !isSupabaseClientConfigured();
-
-  if (activeServerSession) {
-    const fbTokenMissingOrExpiring =
-      (requireCloudDbToken && !activeServerSession.firebaseIdToken && !activeServerSession.firebaseSyncCode) ||
-      (Boolean(activeServerSession.firebaseExpiresAt) &&
-        Date.now() >= (activeServerSession.firebaseExpiresAt || 0) - 4 * 60 * 1000);
-
-    const needsRefresh =
-      forceRefresh ||
-      (activeServerSession.expiresAt > 0 && Date.now() >= activeServerSession.expiresAt - 15 * 60 * 1000) ||
-      fbTokenMissingOrExpiring;
-
-    if (needsRefresh) {
-      const refreshed = await refreshActiveServerSession({
-        force: true,
-        allowCookieRestore: true,
-      });
-      if (refreshed) {
-        return refreshed.token || refreshed.firebaseIdToken || null;
-      }
-    } else if (activeServerSession.token) {
-      return activeServerSession.token;
-    }
-  }
-
-  if (auth.currentUser) {
-    try {
-      return await auth.currentUser.getIdToken(forceRefresh);
-    } catch {
-      if (!forceRefresh) {
-        try {
-          return await auth.currentUser.getIdToken(true);
-        } catch {
-          return null;
-        }
-      }
-      return null;
-    }
-  }
-
-  if (!isAdminSessionTimedOut(30)) {
-    const restored = await restoreServerAdminSession();
-    if (restored?.token) {
-      return restored.token;
-    }
-  }
-
-  return null;
-}
-
-export async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
-  await waitForFirebaseAuthReady();
-  const requireCloudDbToken = !isSupabaseClientConfigured();
-  const headers: Record<string, string> = {
-    'X-Requested-With': 'JiteAdmin',
-  };
-
-  const bearer = await getActiveAdminBearerToken(forceRefresh);
-  if (bearer) {
-    headers['Authorization'] = `Bearer ${bearer}`;
-  }
-
-  let fbToken: string | null = activeServerSession?.firebaseIdToken || null;
-  if (auth.currentUser) {
-    try {
-      fbToken = await auth.currentUser.getIdToken(forceRefresh);
-    } catch {
-      // Keep activeServerSession.firebaseIdToken if available
-    }
-  } else if (activeServerSession) {
-    const fbMissingOrStale =
-      (requireCloudDbToken && !fbToken && !activeServerSession.firebaseSyncCode) ||
-      (Boolean(activeServerSession.firebaseExpiresAt) &&
-        Date.now() >= (activeServerSession.firebaseExpiresAt || 0) - 60 * 1000) ||
-      forceRefresh;
-    if (fbMissingOrStale) {
-      const refreshed = await refreshActiveServerSession({ force: true, allowCookieRestore: true });
-      fbToken = refreshed?.firebaseIdToken || fbToken;
-    }
-  }
-
-  if (fbToken && !fbToken.startsWith('srv.')) {
-    headers['x-firebase-id-token'] = fbToken;
-  }
-
-  return headers;
-}
-
-export async function ensureAdminSessionReady(options?: {
-  requireCloudDbToken?: boolean;
-  forceRefresh?: boolean;
-  silent?: boolean;
-}): Promise<AdminSessionReadiness> {
-  const requireCloudDbToken = options?.requireCloudDbToken ?? !isSupabaseClientConfigured();
-  const forceRefresh = Boolean(options?.forceRefresh);
-  const silent = Boolean(options?.silent);
-
-  const user = await waitForFirebaseAuthReady();
-  if (user) {
-    try {
-      const idToken = await user.getIdToken(forceRefresh);
-      if (idToken) {
-        return {
-          ready: true,
-          mode: 'firebase',
-          hasCloudDbToken: true,
-        };
-      }
-    } catch (err: any) {
-      try {
-        const retryToken = await user.getIdToken(true);
-        if (retryToken) {
-          return {
-            ready: true,
-            mode: 'firebase',
-            hasCloudDbToken: true,
-          };
-        }
-      } catch {
-        // Fall through
-      }
-      if (!activeServerSession) {
-        return {
-          ready: false,
-          mode: 'none',
-          hasCloudDbToken: false,
-          error: err?.message || 'Your Google administrator session expired. Please sign in again.',
-        };
-      }
-    }
-  }
-
-  if (!activeServerSession && !isAdminSessionTimedOut(30)) {
-    await restoreServerAdminSession();
-  }
-
-  if (activeServerSession) {
-    const needsRefresh =
-      forceRefresh ||
-      (activeServerSession.expiresAt > 0 && Date.now() >= activeServerSession.expiresAt - 5 * 60 * 1000) ||
-      (requireCloudDbToken &&
-        (!activeServerSession.firebaseIdToken ||
-          !activeServerSession.firebaseExpiresAt ||
-          Date.now() >= activeServerSession.firebaseExpiresAt - 4 * 60 * 1000));
-
-    if (needsRefresh) {
-      await refreshActiveServerSession({ force: true, allowCookieRestore: true, silent });
-    }
-
-    const currentSrv = activeServerSession;
-    if (!currentSrv) {
-      return {
-        ready: false,
-        mode: 'none',
-        hasCloudDbToken: false,
-        error: 'Administrator session expired. Please sign in again.',
-      };
-    }
-
-    const hasValidFbToken = Boolean(
-      currentSrv.firebaseIdToken &&
-        (!currentSrv.firebaseExpiresAt || Date.now() < currentSrv.firebaseExpiresAt - 30 * 1000)
-    );
-
-    if (requireCloudDbToken && !hasValidFbToken) {
-      const syncCode = currentSrv.firebaseSyncCode;
-      return {
-        ready: false,
-        mode: 'server-credentials',
-        hasCloudDbToken: false,
-        firebaseSyncCode: syncCode,
-        error:
-          syncCode === 'FIREBASE_PASSWORD_MISMATCH'
-            ? 'Cloud database session token missing because your dashboard password differs from Firebase Auth. Sign in with Google or update your password under Security & Account.'
-            : 'Cloud database session token missing. Please sign in again.',
-      };
-    }
-
-    return {
-      ready: true,
-      mode: 'server-credentials',
-      hasCloudDbToken: hasValidFbToken,
-      firebaseSyncCode: currentSrv.firebaseSyncCode,
-    };
-  }
-
-  return {
-    ready: false,
-    mode: 'none',
-    hasCloudDbToken: false,
-    error: 'Administrator session expired. Please sign in again.',
-  };
-}
+const PENDING_SETUP_NAME_KEY = 'jite_pending_admin_setup_name';
 
 function isRunningInsideIframe(): boolean {
   try {
@@ -513,26 +146,131 @@ export function isAdminSessionTimedOut(fallbackMinutes = 30): boolean {
 }
 
 export function clearAdminActivityState(): void {
-  activeServerSession = null;
   try {
     if (typeof window === 'undefined') return;
     window.localStorage.removeItem(LAST_ACTIVITY_KEY);
     window.localStorage.removeItem(TIMEOUT_MINUTES_KEY);
-    window.sessionStorage.removeItem(CONFIG_ALERT_SESSION_KEY);
+    window.sessionStorage.removeItem(PENDING_SETUP_NAME_KEY);
   } catch {
     // Ignore
   }
 }
 
-function recordSessionConfigAlert(note: string): void {
+export function savePendingSetupDisplayName(fullName: string): void {
   try {
-    if (typeof window !== 'undefined') {
-      window.sessionStorage.setItem(CONFIG_ALERT_SESSION_KEY, note);
+    if (typeof window !== 'undefined' && fullName.trim()) {
+      window.sessionStorage.setItem(PENDING_SETUP_NAME_KEY, fullName.trim());
     }
   } catch {
     // Ignore
   }
 }
+
+export function getPendingSetupDisplayName(): string {
+  try {
+    if (typeof window !== 'undefined') {
+      return window.sessionStorage.getItem(PENDING_SETUP_NAME_KEY) || '';
+    }
+  } catch {
+    // Ignore
+  }
+  return '';
+}
+
+export function clearPendingSetupDisplayName(): void {
+  try {
+    if (typeof window !== 'undefined') {
+      window.sessionStorage.removeItem(PENDING_SETUP_NAME_KEY);
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+// ============================================================================
+// BEARER TOKENS & SESSION READINESS (PURE FIREBASE AUTH)
+// ============================================================================
+
+export async function getActiveAdminBearerToken(forceRefresh = false): Promise<string | null> {
+  const user = await waitForFirebaseAuthReady();
+  if (!user) return null;
+  try {
+    return await user.getIdToken(forceRefresh);
+  } catch {
+    if (!forceRefresh) {
+      try {
+        return await user.getIdToken(true);
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+}
+
+export async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'JiteAdmin',
+  };
+  const token = await getActiveAdminBearerToken(forceRefresh);
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+    headers['x-firebase-id-token'] = token;
+  }
+  return headers;
+}
+
+export async function ensureAdminSessionReady(options?: {
+  requireCloudDbToken?: boolean;
+  forceRefresh?: boolean;
+  silent?: boolean;
+}): Promise<AdminSessionReadiness> {
+  const user = await waitForFirebaseAuthReady();
+  if (!user) {
+    return {
+      ready: false,
+      mode: 'none',
+      hasCloudDbToken: false,
+      error: 'Administrator session expired. Please sign in again.',
+    };
+  }
+
+  try {
+    const idToken = await user.getIdToken(Boolean(options?.forceRefresh));
+    if (idToken) {
+      return {
+        ready: true,
+        mode: 'firebase',
+        hasCloudDbToken: true,
+      };
+    }
+  } catch (err: any) {
+    try {
+      const retry = await user.getIdToken(true);
+      if (retry) {
+        return { ready: true, mode: 'firebase', hasCloudDbToken: true };
+      }
+    } catch {
+      return {
+        ready: false,
+        mode: 'none',
+        hasCloudDbToken: false,
+        error: err?.message || 'Your Firebase session expired. Please sign in again.',
+      };
+    }
+  }
+
+  return {
+    ready: false,
+    mode: 'none',
+    hasCloudDbToken: false,
+    error: 'Administrator session expired. Please sign in again.',
+  };
+}
+
+// ============================================================================
+// ERROR MAPPING & PASSWORD STRENGTH
+// ============================================================================
 
 export function mapFirebaseAuthError(
   err: any,
@@ -551,10 +289,9 @@ export function mapFirebaseAuthError(
   if (code === 'auth/operation-not-allowed' || code === 'auth/configuration-not-found') {
     const providerHint = rawMsg.toLowerCase().includes('google')
       ? 'Enable Google sign-in in Firebase Console > Authentication > Sign-in method.'
-      : context === 'link'
+      : context === 'setup' || context === 'link'
       ? 'Enable Email/Password sign-in in Firebase Console > Authentication > Sign-in method.'
       : 'Enable this sign-in provider in Firebase Console > Authentication > Sign-in method.';
-    recordSessionConfigAlert(providerHint);
     return {
       code,
       message: `${AUTH_MESSAGES.AUTH_CONFIG_ISSUE} ${providerHint}`,
@@ -563,33 +300,54 @@ export function mapFirebaseAuthError(
 
   if (code === 'auth/unauthorized-domain' || rawMsg.includes('auth/unauthorized-domain')) {
     const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
-    const domainHint = `Add "${host}" under Firebase Console > Authentication > Settings > Authorized domains.`;
-    recordSessionConfigAlert(domainHint);
     return {
       code: 'auth/unauthorized-domain',
-      message: `${AUTH_MESSAGES.AUTH_CONFIG_ISSUE} ${domainHint}`,
+      message: `${AUTH_MESSAGES.AUTH_CONFIG_ISSUE} Add "${host}" under Firebase Console > Authentication > Settings > Authorized domains.`,
     };
   }
 
-  if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+  if (code === 'auth/wrong-password' || code === 'auth/invalid-credential' || code === 'auth/user-not-found') {
     return {
       code,
-      message: AUTH_MESSAGES.INVALID_PASSWORD,
+      message:
+        context === 'reset'
+          ? 'If an administrator account exists for this email, a recovery link has been sent.'
+          : AUTH_MESSAGES.INVALID_PASSWORD,
+    };
+  }
+
+  if (code === 'auth/invalid-email') {
+    return { code, message: 'Please enter a valid email address.' };
+  }
+
+  if (code === 'auth/weak-password') {
+    return {
+      code,
+      message: 'Password is too weak. Use at least 10 characters combining uppercase, lowercase, numbers, or symbols.',
+    };
+  }
+
+  if (code === 'auth/email-already-in-use') {
+    return {
+      code,
+      message:
+        context === 'setup'
+          ? 'An account with this email already exists in Firebase Authentication. Try signing in or use Forgot Password to verify ownership.'
+          : 'This email address is already registered to another account.',
     };
   }
 
   if (code === 'auth/user-mismatch') {
     return {
       code,
-      message:
-        'The selected Google account does not match your currently signed-in administrator account.',
+      message: 'The selected account does not match your currently signed-in administrator account.',
     };
   }
 
-  if (code === 'auth/credential-already-in-use' || code === 'auth/email-already-in-use') {
+  if (code === 'auth/credential-already-in-use') {
     return {
       code,
-      message: 'This Google account is already registered to another user profile.',
+      message: 'This Google account is already linked to another user profile.',
     };
   }
 
@@ -624,8 +382,7 @@ export function mapFirebaseAuthError(
   if (code === 'auth/popup-blocked') {
     return {
       code,
-      message:
-        'Your browser blocked the authentication popup window. Allow popups for this site or try again.',
+      message: 'Your browser blocked the sign-in popup window. Allow popups for this site and try again.',
     };
   }
 
@@ -666,167 +423,114 @@ export function evaluatePasswordStrength(password: string): PasswordStrengthResu
   return { score, label, isValid, checks };
 }
 
+// ============================================================================
+// AUTHORITATIVE BOOTSTRAP STATUS (CLOUD FIRESTORE ONLY)
+// ============================================================================
+
 /**
- * Queries the backend auth status and verifies Cloud Firestore settings/admin_bootstrap as fail-safe
- * so an existing administrator setup is never accidentally reset into First-Time Setup.
+ * Checks Cloud Firestore settings/admin_bootstrap directly (and /api/admin-auth?action=status)
+ * to determine whether the one-time administrator account has already been established.
+ * Once completed, first-time setup is permanently disabled across all browsers and devices.
  */
 export async function getAdminAuthStatus(): Promise<AdminBootstrapStatus> {
-  const clientSbConfigured = isSupabaseClientConfigured();
-  let apiStatus: AdminBootstrapStatus | null = null;
   try {
-    const res = await fetch('/api/admin-auth?action=status', {
-      method: 'GET',
-      cache: 'no-store',
-    });
-    if (res.ok) {
-      const data = await res.json();
+    const snap = await getDoc(doc(db, 'settings', 'admin_bootstrap'));
+    if (snap.exists()) {
+      const data = snap.data() || {};
+      const hasPrimaryOwner = Boolean(
+        data.setupCompleted === true ||
+          data.setupConsumed === true ||
+          (typeof data.primaryAdminUid === 'string' && data.primaryAdminUid.length > 0)
+      );
       const passwordInitialized = Boolean(
-        data.passwordInitialized ?? data.configured ?? data.bootstrapped
+        data.passwordInitialized === true ||
+          (typeof data.passwordUpdatedAt === 'string' && data.passwordUpdatedAt.length > 0) ||
+          data.setupMethod === 'email-verified' ||
+          data.setupMethod === 'password'
       );
-      const setupConsumed = Boolean(data.setupConsumed ?? passwordInitialized);
-      const requiresInitialSetup =
-        typeof data.requiresInitialSetup === 'boolean'
-          ? data.requiresInitialSetup
-          : !passwordInitialized && !setupConsumed;
-      const backend: 'server-credentials' | 'firebase' =
-        data.backend === 'firebase' ? 'firebase' : 'server-credentials';
-      apiStatus = {
-        bootstrapped: passwordInitialized || setupConsumed,
-        configured: passwordInitialized,
-        passwordInitialized,
-        setupConsumed,
-        requiresInitialSetup,
-        hasGoogleOwner: Boolean(data.hasGoogleOwner),
-        cloudBootstrapped: Boolean(data.cloudBootstrapped),
-        dashboardOverride: Boolean(data.dashboardOverride),
-        backend,
-        supabaseConfigured: Boolean(data.supabaseConfigured ?? clientSbConfigured),
-        envManaged: Boolean(data.envManaged),
-        envOverridden: Boolean(data.envOverridden),
-        setupSecretRequired: Boolean(data.setupSecretRequired ?? true),
-        setupSecretConfigured:
-          typeof data.setupSecretConfigured === 'boolean' ? data.setupSecretConfigured : undefined,
-        serviceAccountConfigured: Boolean(data.serviceAccountConfigured),
-        firebaseAuthConfigured: Boolean(data.firebaseAuthConfigured ?? true),
-        passwordLoginAvailable:
-          typeof data.passwordLoginAvailable === 'boolean'
-            ? data.passwordLoginAvailable
-            : passwordInitialized,
-      };
-      if (passwordInitialized || setupConsumed) {
-        return apiStatus;
-      }
-    }
-  } catch {
-    // Graceful network fallback to Firestore direct check below
-  }
-
-  // Secondary direct Cloud Firestore check to verify whether password initialization exists
-  if (!clientSbConfigured) {
-    try {
-      const snap = await getDoc(doc(db, 'settings', 'admin_bootstrap'));
-      const data = snap.exists() ? snap.data() : null;
-      const fsHasPassword = Boolean(
-        data &&
-          (data.passwordInitialized === true ||
-            data.setupConsumed === true ||
-            (typeof data.passwordUpdatedAt === 'string' && data.passwordUpdatedAt.length > 0) ||
-            data.dashboardOverride === true)
-      );
-      const fsHasGoogleOwner = Boolean(
-        data &&
-          data.setupCompleted === true &&
-          typeof data.primaryAdminUid === 'string' &&
-          data.primaryAdminUid.length > 0
-      );
-
-      if (fsHasPassword) {
-        return {
-          bootstrapped: true,
-          configured: true,
-          passwordInitialized: true,
-          setupConsumed: true,
-          requiresInitialSetup: false,
-          hasGoogleOwner: fsHasGoogleOwner,
-          cloudBootstrapped: true,
-          dashboardOverride: Boolean(data?.dashboardOverride),
-          backend: 'server-credentials',
-          supabaseConfigured: false,
-          envManaged: Boolean(apiStatus?.envManaged),
-          envOverridden: Boolean(apiStatus?.envOverridden),
-          setupSecretRequired: Boolean(apiStatus?.setupSecretRequired ?? true),
-          setupSecretConfigured: apiStatus?.setupSecretConfigured,
-          serviceAccountConfigured: apiStatus?.serviceAccountConfigured,
-          firebaseAuthConfigured: true,
-          passwordLoginAvailable: true,
-        };
-      }
-
-      if (apiStatus) {
-        return {
-          ...apiStatus,
-          hasGoogleOwner: Boolean(apiStatus.hasGoogleOwner || fsHasGoogleOwner),
-        };
-      }
+      const hasGoogleOwner = Boolean(hasPrimaryOwner && !passwordInitialized);
 
       return {
-        bootstrapped: false,
-        configured: false,
-        passwordInitialized: false,
-        setupConsumed: false,
-        requiresInitialSetup: true,
-        hasGoogleOwner: fsHasGoogleOwner,
-        cloudBootstrapped: fsHasGoogleOwner,
-        backend: 'server-credentials',
-        supabaseConfigured: false,
-        envManaged: false,
-        envOverridden: false,
-        setupSecretRequired: true,
+        bootstrapped: hasPrimaryOwner,
+        configured: hasPrimaryOwner,
+        passwordInitialized,
+        setupConsumed: hasPrimaryOwner,
+        requiresInitialSetup: !hasPrimaryOwner,
+        hasGoogleOwner,
+        cloudBootstrapped: hasPrimaryOwner,
+        setupMethod: typeof data.setupMethod === 'string' ? data.setupMethod : hasGoogleOwner ? 'google-only' : null,
+        backend: 'firebase',
         firebaseAuthConfigured: true,
-        passwordLoginAvailable: false,
+        passwordLoginAvailable: passwordInitialized,
+        setupSecretRequired: false,
       };
-    } catch {
-      return (
-        apiStatus || {
-          bootstrapped: true,
-          configured: true,
-          passwordInitialized: true,
-          setupConsumed: true,
-          requiresInitialSetup: false,
-          backend: 'server-credentials',
-          supabaseConfigured: clientSbConfigured,
-          envManaged: false,
-          envOverridden: false,
-          setupSecretRequired: true,
-          firebaseAuthConfigured: true,
-          passwordLoginAvailable: true,
-        }
-      );
     }
-  }
 
-  return (
-    apiStatus || {
+    // Document explicitly does not exist yet -> truly fresh uninitialized database
+    return {
+      bootstrapped: false,
+      configured: false,
+      passwordInitialized: false,
+      setupConsumed: false,
+      requiresInitialSetup: true,
+      hasGoogleOwner: false,
+      cloudBootstrapped: false,
+      setupMethod: null,
+      backend: 'firebase',
+      firebaseAuthConfigured: true,
+      passwordLoginAvailable: false,
+      setupSecretRequired: false,
+    };
+  } catch {
+    // Fallback to server API check (never falsely open setup if Firestore check failed due to network)
+    try {
+      const res = await fetch('/api/admin-auth?action=status', {
+        method: 'GET',
+        cache: 'no-store',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        return {
+          bootstrapped: Boolean(data.bootstrapped),
+          configured: Boolean(data.configured),
+          passwordInitialized: Boolean(data.passwordInitialized),
+          setupConsumed: Boolean(data.setupConsumed),
+          requiresInitialSetup: Boolean(data.requiresInitialSetup),
+          hasGoogleOwner: Boolean(data.hasGoogleOwner),
+          cloudBootstrapped: Boolean(data.cloudBootstrapped),
+          setupMethod: data.setupMethod || null,
+          backend: 'firebase',
+          firebaseAuthConfigured: Boolean(data.firebaseAuthConfigured ?? true),
+          passwordLoginAvailable: Boolean(data.passwordLoginAvailable),
+          setupSecretRequired: false,
+        };
+      }
+    } catch {
+      // Ignore
+    }
+
+    // Fail closed to normal Login if network is unreachable so setup is never falsely reopened
+    return {
       bootstrapped: true,
       configured: true,
       passwordInitialized: true,
       setupConsumed: true,
       requiresInitialSetup: false,
-      backend: 'server-credentials',
-      supabaseConfigured: clientSbConfigured,
-      envManaged: false,
-      envOverridden: false,
-      setupSecretRequired: true,
+      hasGoogleOwner: false,
+      cloudBootstrapped: true,
+      setupMethod: null,
+      backend: 'firebase',
       firebaseAuthConfigured: true,
       passwordLoginAvailable: true,
-    }
-  );
+      setupSecretRequired: false,
+    };
+  }
 }
 
-/**
- * Verifies a signed-in Firebase Google user against backend RS256 verification + Firestore registry.
- * (Not called for standalone Email + Password sign-in.)
- */
+// ============================================================================
+// SESSION VERIFICATION & PROFILE SYNC
+// ============================================================================
+
 export async function verifyCurrentAdminSession(user: User): Promise<AdminVerificationResult> {
   try {
     const idToken = await user.getIdToken(true);
@@ -841,38 +545,102 @@ export async function verifyCurrentAdminSession(user: User): Promise<AdminVerifi
     });
 
     const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.success) {
+    if (res.ok && data.success) {
       return {
-        authorized: false,
-        error: AUTH_MESSAGES.UNAUTHORIZED_ACCOUNT,
-        code: data.code,
+        authorized: true,
+        uid: data.uid,
+        email: data.email,
+        emailVerified: Boolean(data.emailVerified),
+        role: data.role === 'owner' ? 'owner' : 'admin',
+        invited: Boolean(data.invited),
+        signInProvider: data.signInProvider,
+        authMode: data.authMode || 'google-firebase',
+        bootstrapped: true,
       };
     }
 
-    return {
-      authorized: true,
-      uid: data.uid,
-      email: data.email,
-      emailVerified: Boolean(data.emailVerified),
-      role: data.role === 'owner' ? 'owner' : 'admin',
-      invited: Boolean(data.invited),
-      signInProvider: data.signInProvider,
-      authMode: data.authMode || 'google-firebase',
-      bootstrapped: true,
-    };
-  } catch (err: any) {
+    if (res.status === 401 || res.status === 403) {
+      return {
+        authorized: false,
+        error: data.error || AUTH_MESSAGES.UNAUTHORIZED_ACCOUNT,
+        code: data.code || 'ACCESS_DENIED',
+      };
+    }
+  } catch {
+    // Fallback to direct Firestore RBAC check if backend route is briefly unreachable
+  }
+
+  // Secondary direct Firestore check (still enforced by firestore.rules on the server)
+  try {
+    const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+    if (adminSnap.exists()) {
+      const adminData = adminSnap.data() || {};
+      if (adminData.active === false) {
+        return {
+          authorized: false,
+          code: 'ADMIN_REVOKED',
+          error: 'This administrator account has been deactivated.',
+        };
+      }
+      const primaryProvider = user.providerData?.[0]?.providerId || 'password';
+      return {
+        authorized: true,
+        uid: user.uid,
+        email: adminData.email || user.email || '',
+        emailVerified: Boolean(user.emailVerified),
+        role: adminData.role === 'owner' ? 'owner' : 'admin',
+        signInProvider: primaryProvider,
+        authMode: primaryProvider === 'google.com' ? 'google-firebase' : 'firebase-password',
+        bootstrapped: true,
+      };
+    }
+
+    const bootSnap = await getDoc(doc(db, 'settings', 'admin_bootstrap'));
+    if (bootSnap.exists() && bootSnap.data()?.primaryAdminUid === user.uid) {
+      const primaryProvider = user.providerData?.[0]?.providerId || 'google.com';
+      return {
+        authorized: true,
+        uid: user.uid,
+        email: user.email || '',
+        emailVerified: Boolean(user.emailVerified),
+        role: 'owner',
+        signInProvider: primaryProvider,
+        authMode: primaryProvider === 'google.com' ? 'google-firebase' : 'firebase-password',
+        bootstrapped: true,
+      };
+    }
+
+    if (user.email && user.emailVerified) {
+      const inviteSnap = await getDoc(doc(db, 'admin_invites', user.email.trim().toLowerCase()));
+      if (inviteSnap.exists() && inviteSnap.data()?.active === true) {
+        return {
+          authorized: true,
+          uid: user.uid,
+          email: user.email,
+          emailVerified: true,
+          role: 'admin',
+          invited: true,
+          signInProvider: user.providerData?.[0]?.providerId || 'password',
+          authMode: 'firebase-password',
+          bootstrapped: true,
+        };
+      }
+    }
+  } catch {
     return {
       authorized: false,
-      error: err?.message?.toLowerCase().includes('fetch')
-        ? AUTH_MESSAGES.NETWORK_ISSUE
-        : err?.message || 'Verification failed.',
+      code: 'NETWORK_ERROR',
+      error: AUTH_MESSAGES.NETWORK_ISSUE,
     };
   }
+
+  return {
+    authorized: false,
+    code: 'ACCESS_DENIED',
+    error: AUTH_MESSAGES.UNAUTHORIZED_ACCOUNT,
+  };
 }
 
-/**
- * Synchronizes an optional Google-authenticated administrator profile in Firestore.
- */
 export async function syncAdminProfileInFirestore(
   user: User,
   overrides?: Partial<Pick<AdminProfile, 'displayName' | 'role' | 'inactivityTimeoutMinutes'>>
@@ -880,20 +648,23 @@ export async function syncAdminProfileInFirestore(
   if (!user) return null;
   const nowIso = new Date().toISOString();
   const providerList = Array.from(new Set(user.providerData.map((p) => p.providerId).filter(Boolean)));
+  const authMode: AdminProfile['authMode'] = providerList.includes('google.com')
+    ? 'google-firebase'
+    : 'firebase-password';
 
   try {
     const adminRef = doc(db, 'admins', user.uid);
     const existingSnap = await getDoc(adminRef);
     const existing = existingSnap.exists() ? (existingSnap.data() as Partial<AdminProfile>) : null;
 
-    let resolvedRole: 'owner' | 'admin' = overrides?.role ?? (existing?.role === 'owner' ? 'owner' : 'admin');
+    let resolvedRole: 'owner' | 'admin' =
+      overrides?.role ?? (existing?.role === 'owner' ? 'owner' : 'admin');
     let resolvedDisplayName =
       overrides?.displayName ?? existing?.displayName ?? user.displayName ?? 'Administrator';
 
     if (!existing && user.email && user.emailVerified) {
       try {
-        const inviteRef = doc(db, 'admin_invites', user.email.trim().toLowerCase());
-        const inviteSnap = await getDoc(inviteRef);
+        const inviteSnap = await getDoc(doc(db, 'admin_invites', user.email.trim().toLowerCase()));
         if (inviteSnap.exists()) {
           const inviteData = inviteSnap.data() as Partial<AdminInvite>;
           resolvedRole = 'admin';
@@ -911,14 +682,14 @@ export async function syncAdminProfileInFirestore(
       email: user.email || existing?.email || '',
       displayName: resolvedDisplayName,
       role: resolvedRole,
-      authMethods: providerList.length > 0 ? providerList : existing?.authMethods || ['google.com'],
+      authMethods: providerList.length > 0 ? providerList : existing?.authMethods || ['password'],
       active: existing?.active !== false,
       inactivityTimeoutMinutes:
         overrides?.inactivityTimeoutMinutes ?? existing?.inactivityTimeoutMinutes ?? 30,
       lastLoginAt: nowIso,
       createdAt: existing?.createdAt || nowIso,
       updatedAt: nowIso,
-      authMode: 'google-firebase',
+      authMode,
     };
 
     await setDoc(adminRef, payload, { merge: true });
@@ -929,33 +700,41 @@ export async function syncAdminProfileInFirestore(
   }
 }
 
-async function executeAtomicBootstrapClaim(user: User, fullName: string): Promise<AdminProfile> {
+async function executeAtomicBootstrapClaim(
+  user: User,
+  fullName: string,
+  method: 'email-verified' | 'google'
+): Promise<AdminProfile> {
   const nowIso = new Date().toISOString();
   const providerList = Array.from(new Set(user.providerData.map((p) => p.providerId).filter(Boolean)));
+  const isPasswordMethod = method === 'email-verified' || providerList.includes('password');
+
   const profile: AdminProfile = {
     uid: user.uid,
     email: user.email || '',
     displayName: fullName.trim() || user.displayName || 'Primary Administrator',
     role: 'owner',
-    authMethods: providerList.length > 0 ? providerList : ['google.com'],
+    authMethods: providerList.length > 0 ? providerList : [isPasswordMethod ? 'password' : 'google.com'],
     active: true,
     inactivityTimeoutMinutes: 30,
     lastLoginAt: nowIso,
     createdAt: nowIso,
     updatedAt: nowIso,
-    authMode: 'google-firebase',
+    authMode: method === 'google' ? 'google-firebase' : 'firebase-password',
   };
 
   try {
     const batch = writeBatch(db);
     batch.set(doc(db, 'settings', 'admin_bootstrap'), {
       setupCompleted: true,
-      passwordInitialized: false,
-      setupConsumed: false,
-      setupMethod: 'google-only',
+      passwordInitialized: isPasswordMethod,
+      setupConsumed: true,
+      setupMethod: method,
       primaryAdminUid: user.uid,
+      primaryAdminEmail: user.email || '',
       setupCompletedAt: nowIso,
       updatedAt: nowIso,
+      ...(isPasswordMethod ? { passwordUpdatedAt: nowIso } : {}),
     });
     batch.set(doc(db, 'admins', user.uid), profile);
     await batch.commit();
@@ -963,8 +742,389 @@ async function executeAtomicBootstrapClaim(user: User, fullName: string): Promis
     handleFirestoreError(err, OperationType.WRITE, `admins/${user.uid}`);
   }
 
+  clearPendingSetupDisplayName();
   touchAdminActivity(profile.inactivityTimeoutMinutes);
   return profile;
+}
+
+// ============================================================================
+// FIRST-TIME SETUP WITH MANDATORY FIREBASE EMAIL VERIFICATION
+// ============================================================================
+
+export async function startFirstTimeEmailSetup(params: {
+  fullName: string;
+  email: string;
+  password: string;
+  confirmPassword: string;
+}): Promise<{
+  success: boolean;
+  step?: 'verify-email' | 'complete';
+  email?: string;
+  user?: User;
+  profile?: AdminProfile | null;
+  error?: string;
+  code?: string;
+}> {
+  const fullName = params.fullName.trim();
+  const email = params.email.trim();
+  const password = params.password;
+  const confirmPassword = params.confirmPassword;
+
+  if (!fullName || fullName.length < 2) {
+    return { success: false, error: 'Please enter your administrator full name.' };
+  }
+  if (!email || !email.includes('@')) {
+    return { success: false, error: 'Please enter a valid administrator email address.' };
+  }
+  if (password !== confirmPassword) {
+    return { success: false, error: 'Password and confirmation password do not match.' };
+  }
+  const strength = evaluatePasswordStrength(password);
+  if (!strength.isValid) {
+    return {
+      success: false,
+      error:
+        'Password must be at least 10 characters and combine at least 3 of: uppercase, lowercase, numbers, or symbols.',
+    };
+  }
+
+  // Always verify live bootstrap lock before creating any account
+  const status = await getAdminAuthStatus();
+  if (!status.requiresInitialSetup) {
+    return {
+      success: false,
+      code: 'SETUP_ALREADY_COMPLETED',
+      error:
+        'Administrator setup has already been completed and permanently locked. Please sign in with your administrator credentials.',
+    };
+  }
+
+  try {
+    await authPersistenceReady;
+    const cred = await createUserWithEmailAndPassword(auth, email, password);
+    const user = cred.user;
+
+    await updateProfile(user, { displayName: fullName }).catch(() => {});
+    savePendingSetupDisplayName(fullName);
+
+    await sendEmailVerification(user, {
+      url: `${window.location.origin}/admin`,
+      handleCodeInApp: false,
+    }).catch(async () => {
+      // Retry without actionCodeSettings if domain isn't configured in Firebase allowlist yet
+      await sendEmailVerification(user);
+    });
+
+    return {
+      success: true,
+      step: 'verify-email',
+      email: user.email || email,
+      user,
+    };
+  } catch (err: any) {
+    const mapped = mapFirebaseAuthError(err, 'setup');
+    return {
+      success: false,
+      code: mapped.code,
+      error: mapped.message,
+    };
+  }
+}
+
+export async function resendVerificationEmailForCurrentUser(): Promise<{
+  success: boolean;
+  message: string;
+}> {
+  const user = auth.currentUser;
+  if (!user) {
+    return {
+      success: false,
+      message: 'Your pending setup session expired. Please sign in with your email and password to resend verification.',
+    };
+  }
+  try {
+    await user.reload();
+    if (user.emailVerified) {
+      return {
+        success: true,
+        message: 'Your email is already verified! Click "Complete Setup" below to enter your dashboard.',
+      };
+    }
+    await sendEmailVerification(user, {
+      url: `${window.location.origin}/admin`,
+      handleCodeInApp: false,
+    }).catch(async () => {
+      await sendEmailVerification(user);
+    });
+    return {
+      success: true,
+      message: `A fresh verification link has been sent to ${user.email}. Please check your inbox and spam folder.`,
+    };
+  } catch (err: any) {
+    const mapped = mapFirebaseAuthError(err, 'setup');
+    return { success: false, message: mapped.message };
+  }
+}
+
+export async function completeVerifiedEmailBootstrap(fullNameOverride?: string): Promise<{
+  success: boolean;
+  user?: User;
+  profile?: AdminProfile | null;
+  error?: string;
+  code?: string;
+}> {
+  const user = auth.currentUser;
+  if (!user) {
+    return {
+      success: false,
+      code: 'NO_PENDING_USER',
+      error: 'Please sign in with the email and password you just created to verify your account.',
+    };
+  }
+
+  try {
+    await user.reload();
+    // Force refresh ID token so email_verified=true claim reaches Firestore Security Rules immediately
+    await user.getIdToken(true);
+
+    if (!user.emailVerified) {
+      return {
+        success: false,
+        code: 'EMAIL_NOT_VERIFIED',
+        error:
+          'Your email has not been verified yet. Open the verification email from Firebase, click the link, then press this button again.',
+      };
+    }
+
+    const status = await getAdminAuthStatus();
+    if (!status.requiresInitialSetup) {
+      const verify = await verifyCurrentAdminSession(user);
+      if (verify.authorized) {
+        const profile = await syncAdminProfileInFirestore(user);
+        return { success: true, user, profile };
+      }
+      await signOut(auth).catch(() => {});
+      return {
+        success: false,
+        code: 'SETUP_ALREADY_COMPLETED',
+        error: 'Another verified administrator has already completed initial setup.',
+      };
+    }
+
+    const resolvedName =
+      fullNameOverride?.trim() || getPendingSetupDisplayName() || user.displayName || 'Primary Administrator';
+    const profile = await executeAtomicBootstrapClaim(user, resolvedName, 'email-verified');
+
+    await recordAdminAuditLog({
+      action: 'BOOTSTRAP_COMPLETED',
+      status: 'success',
+      details: `Primary administrator "${resolvedName}" verified email and permanently locked setup.`,
+      authMethod: 'password',
+    }).catch(() => {});
+
+    return { success: true, user, profile };
+  } catch (err: any) {
+    const mapped = mapFirebaseAuthError(err, 'setup');
+    return {
+      success: false,
+      code: mapped.code,
+      error: mapped.message,
+    };
+  }
+}
+
+export async function cancelPendingEmailSetup(): Promise<void> {
+  const user = auth.currentUser;
+  clearPendingSetupDisplayName();
+  if (user && !user.emailVerified) {
+    try {
+      await deleteUser(user);
+    } catch {
+      await signOut(auth).catch(() => {});
+    }
+  } else {
+    await signOut(auth).catch(() => {});
+  }
+  clearAdminActivityState();
+}
+
+export async function completeGoogleBootstrap(params: {
+  fullName?: string;
+}): Promise<{
+  success: boolean;
+  user?: User;
+  profile?: AdminProfile | null;
+  error?: string;
+  code?: string;
+}> {
+  const status = await getAdminAuthStatus();
+  if (!status.requiresInitialSetup) {
+    return {
+      success: false,
+      code: 'SETUP_ALREADY_COMPLETED',
+      error: 'Administrator setup has already been completed. Please sign in normally.',
+    };
+  }
+
+  try {
+    await authPersistenceReady;
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const cred = await signInWithPopup(auth, provider);
+
+    const displayName = params.fullName?.trim() || cred.user.displayName || 'Primary Administrator';
+    const profile = await executeAtomicBootstrapClaim(cred.user, displayName, 'google');
+
+    await recordAdminAuditLog({
+      action: 'BOOTSTRAP_COMPLETED',
+      status: 'success',
+      details: `Primary administrator "${displayName}" completed initial setup with verified Google account.`,
+      authMethod: 'google.com',
+    }).catch(() => {});
+
+    return { success: true, user: cred.user, profile };
+  } catch (err: any) {
+    await signOut(auth).catch(() => {});
+    const mapped = mapFirebaseAuthError(err, 'setup');
+    return { success: false, code: mapped.code, error: mapped.message };
+  }
+}
+
+// ============================================================================
+// EXISTING ADMINISTRATOR SIGN-IN (FIREBASE AUTH ONLY)
+// ============================================================================
+
+export async function signInAdminWithEmailPassword(
+  email: string,
+  password: string
+): Promise<{
+  success: boolean;
+  requiresEmailVerification?: boolean;
+  user?: User;
+  profile?: AdminProfile | null;
+  error?: string;
+  code?: string;
+}> {
+  const trimmedEmail = email.trim();
+  if (!trimmedEmail || !password) {
+    return { success: false, error: 'Please enter both your email address and password.' };
+  }
+
+  // Always check whether setup is actually complete before returning any password error
+  const status = await getAdminAuthStatus();
+  if (status.requiresInitialSetup) {
+    return {
+      success: false,
+      code: 'SETUP_REQUIRED',
+      error: 'No administrator account has been initialized yet. Complete the one-time setup first.',
+    };
+  }
+
+  try {
+    await authPersistenceReady;
+    const cred = await signInWithEmailAndPassword(auth, trimmedEmail, password);
+    const user = cred.user;
+
+    if (!user.emailVerified) {
+      return {
+        success: false,
+        requiresEmailVerification: true,
+        user,
+        code: 'EMAIL_NOT_VERIFIED',
+        error: AUTH_MESSAGES.EMAIL_NOT_VERIFIED,
+      };
+    }
+
+    const verify = await verifyCurrentAdminSession(user);
+    if (!verify.authorized) {
+      await signOut(auth).catch(() => {});
+      return {
+        success: false,
+        code: verify.code || 'ACCESS_DENIED',
+        error: verify.error || AUTH_MESSAGES.UNAUTHORIZED_ACCOUNT,
+      };
+    }
+
+    const profile = await syncAdminProfileInFirestore(user, { role: verify.role });
+    await recordAdminAuditLog({
+      action: 'LOGIN_SUCCESS',
+      status: 'success',
+      details: 'Administrator signed in with verified Firebase Email & Password.',
+      authMethod: 'password',
+    }).catch(() => {});
+
+    return { success: true, user, profile };
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (
+      (code === 'auth/wrong-password' ||
+        code === 'auth/invalid-credential' ||
+        code === 'auth/user-not-found') &&
+      status.hasGoogleOwner &&
+      !status.passwordInitialized
+    ) {
+      return {
+        success: false,
+        code: 'GOOGLE_OWNER_NEEDS_LINK',
+        error:
+          'This website administrator account was initially set up with Google Sign-In. Click "Sign in with Google" below, then you can link an Email & Password inside Security & Account — or use "Forgot Password?" if you registered with this email.',
+      };
+    }
+    const mapped = mapFirebaseAuthError(err, 'login');
+    return { success: false, code: mapped.code, error: mapped.message };
+  }
+}
+
+export async function signInAdminWithGoogle(): Promise<{
+  success: boolean;
+  redirecting?: boolean;
+  user?: User;
+  profile?: AdminProfile | null;
+  error?: string;
+  code?: string;
+}> {
+  try {
+    await authPersistenceReady;
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+
+    const cred = await signInWithPopup(auth, provider);
+    const verify = await verifyCurrentAdminSession(cred.user);
+
+    if (!verify.authorized) {
+      await signOut(auth).catch(() => {});
+      return {
+        success: false,
+        code: verify.code || 'ACCESS_DENIED',
+        error: verify.error || AUTH_MESSAGES.UNAUTHORIZED_ACCOUNT,
+      };
+    }
+
+    const profile = await syncAdminProfileInFirestore(cred.user, { role: verify.role });
+    await recordAdminAuditLog({
+      action: 'LOGIN_SUCCESS',
+      status: 'success',
+      details: 'Administrator signed in with verified Google account.',
+      authMethod: 'google.com',
+    }).catch(() => {});
+
+    return { success: true, user: cred.user, profile };
+  } catch (err: any) {
+    if (err?.code === 'auth/popup-blocked' && !isRunningInsideIframe()) {
+      try {
+        const provider = new GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: 'select_account' });
+        await signInWithRedirect(auth, provider);
+        return { success: false, redirecting: true };
+      } catch {
+        // Fall through
+      }
+    }
+
+    await signOut(auth).catch(() => {});
+    const mapped = mapFirebaseAuthError(err, 'login');
+    return { success: false, code: mapped.code, error: mapped.message };
+  }
 }
 
 export async function checkPendingGoogleRedirect(): Promise<{
@@ -991,13 +1151,13 @@ export async function checkPendingGoogleRedirect(): Promise<{
       };
     }
 
-    const profile = await syncAdminProfileInFirestore(result.user);
+    const profile = await syncAdminProfileInFirestore(result.user, { role: verify.role });
     await recordAdminAuditLog({
       action: 'LOGIN_SUCCESS',
       status: 'success',
       details: 'Administrator completed Google redirect sign-in.',
       authMethod: 'google.com',
-    });
+    }).catch(() => {});
 
     return { handled: true, success: true, user: result.user, profile };
   } catch (err: any) {
@@ -1006,685 +1166,181 @@ export async function checkPendingGoogleRedirect(): Promise<{
   }
 }
 
-/**
- * Standalone Server Email + Password Sign-In.
- * ZERO integration with Firestore (/admins, /settings/admin_bootstrap) or Firebase Auth.
- */
-export async function signInAdminWithEmailPassword(
-  email: string,
-  password: string
-): Promise<{
-  success: boolean;
-  serverSession?: ServerAdminSession;
-  profile?: AdminProfile | null;
-  error?: string;
-  code?: string;
-}> {
-  const trimmedEmail = email.trim();
-  if (!trimmedEmail || !password) {
-    return { success: false, error: 'Please enter both your email address and password.' };
-  }
+// ============================================================================
+// PASSWORD RECOVERY & ACCOUNT MANAGEMENT (FIREBASE AUTH)
+// ============================================================================
 
-  let clientFirebaseIdToken = '';
-  let clientFirebaseRefreshToken = '';
-  let signedInClientSdkHere = false;
-
-  if (!isSupabaseClientConfigured()) {
-    try {
-      await authPersistenceReady;
-      const cred = await signInWithEmailAndPassword(auth, trimmedEmail, password);
-      if (cred?.user) {
-        signedInClientSdkHere = true;
-        clientFirebaseIdToken = await cred.user.getIdToken(true);
-        clientFirebaseRefreshToken = cred.user.refreshToken || '';
-      }
-    } catch {
-      // Allow server endpoint to enforce rate-limiting, env fallback, or structured errors
-    }
-  }
-
-  try {
-    const res = await fetch('/api/admin-auth?action=login', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        email: trimmedEmail,
-        password,
-        ...(clientFirebaseIdToken ? { clientFirebaseIdToken } : {}),
-        ...(clientFirebaseRefreshToken ? { clientFirebaseRefreshToken } : {}),
-      }),
-    });
-
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.success || !data.token || !data.admin) {
-      if (signedInClientSdkHere) {
-        await signOut(auth).catch(() => {});
-      }
-      return {
-        success: false,
-        code: data.code || 'INVALID_CREDENTIALS',
-        error: data.error || AUTH_MESSAGES.INVALID_PASSWORD,
-      };
-    }
-
-    const nowIso = new Date().toISOString();
-    const profile: AdminProfile = {
-      uid: String(data.admin.uid || 'server_admin_owner'),
-      email: String(data.admin.email || trimmedEmail),
-      displayName: String(data.admin.displayName || 'Primary Administrator'),
-      role: data.admin.role === 'admin' ? 'admin' : 'owner',
-      authMethods: ['password'],
-      active: true,
-      inactivityTimeoutMinutes: Number(data.admin.inactivityTimeoutMinutes) || 30,
-      lastLoginAt: data.admin.lastLoginAt || nowIso,
-      createdAt: data.admin.createdAt,
-      updatedAt: data.admin.updatedAt,
-      authMode: 'server-credentials',
-      firebaseSynced: Boolean(data.admin.firebaseSynced),
-      envManaged: Boolean(data.admin.envManaged),
-    };
-
-    const session: ServerAdminSession = {
-      token: String(data.token),
-      expiresAt: Number(data.expiresAt) || Date.now() + 8 * 60 * 60 * 1000,
-      firebaseIdToken: data.firebaseIdToken
-        ? String(data.firebaseIdToken)
-        : clientFirebaseIdToken || undefined,
-      firebaseRefreshToken: data.firebaseRefreshToken
-        ? String(data.firebaseRefreshToken)
-        : clientFirebaseRefreshToken || undefined,
-      firebaseExpiresAt: data.firebaseExpiresAt ? Number(data.firebaseExpiresAt) : undefined,
-      firebaseSyncCode: data.firebaseSyncCode ? String(data.firebaseSyncCode) : undefined,
-      profile,
-    };
-
-    activeServerSession = session;
-    touchAdminActivity(profile.inactivityTimeoutMinutes);
-
-    return {
-      success: true,
-      serverSession: session,
-      profile,
-    };
-  } catch (err: any) {
-    if (signedInClientSdkHere) {
-      await signOut(auth).catch(() => {});
-    }
-    return {
-      success: false,
-      code: 'NETWORK_ERROR',
-      error: err?.message?.toLowerCase().includes('fetch')
-        ? AUTH_MESSAGES.NETWORK_ISSUE
-        : err?.message || 'Unable to verify credentials right now.',
-    };
-  }
-}
-
-/**
- * Optional Google Sign-In (secondary authentication method via Firebase + Firestore).
- */
-export async function signInAdminWithGoogle(): Promise<{
-  success: boolean;
-  redirecting?: boolean;
-  user?: User;
-  profile?: AdminProfile | null;
-  error?: string;
-  code?: string;
-}> {
-  try {
-    await authPersistenceReady;
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: 'select_account' });
-
-    const cred = await signInWithPopup(auth, provider);
-    const verify = await verifyCurrentAdminSession(cred.user);
-
-    if (!verify.authorized) {
-      await signOut(auth).catch(() => {});
-      return {
-        success: false,
-        code: 'ACCESS_DENIED',
-        error: verify.error || AUTH_MESSAGES.UNAUTHORIZED_ACCOUNT,
-      };
-    }
-
-    const profile = await syncAdminProfileInFirestore(cred.user);
-    await recordAdminAuditLog({
-      action: 'LOGIN_SUCCESS',
-      status: 'success',
-      details: 'Administrator signed in with verified Google account.',
-      authMethod: 'google.com',
-    });
-
-    return { success: true, user: cred.user, profile };
-  } catch (err: any) {
-    if (err?.code === 'auth/popup-blocked' && !isRunningInsideIframe()) {
-      try {
-        const provider = new GoogleAuthProvider();
-        provider.setCustomParameters({ prompt: 'select_account' });
-        await signInWithRedirect(auth, provider);
-        return { success: false, redirecting: true };
-      } catch {
-        // Fall through
-      }
-    }
-
-    await signOut(auth).catch(() => {});
-    const mapped = mapFirebaseAuthError(err, 'login');
-    return {
-      success: false,
-      code: mapped.code,
-      error: mapped.message,
-    };
-  }
-}
-
-/**
- * Sends a real password recovery email via authenticated server dispatch or Firebase Auth Web SDK fallback.
- */
 export async function sendAdminPasswordReset(email: string): Promise<{
   success: boolean;
   message: string;
 }> {
   const trimmed = email.trim();
   if (!trimmed || !trimmed.includes('@')) {
-    return {
-      success: false,
-      message: 'Please enter a valid email address.',
-    };
+    return { success: false, message: 'Please enter a valid email address.' };
   }
-
-  let serverErrorMessage = '';
-  let serverErrorCode = '';
 
   try {
     await waitForFirebaseAuthReady();
-    const authHeaders = await getAdminAuthHeaders().catch(() => ({} as Record<string, string>));
-    const res = await fetch('/api/admin-auth?action=password-reset', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        ...authHeaders,
-      },
-      body: JSON.stringify({ email: trimmed }),
+    await sendPasswordResetEmail(auth, trimmed, {
+      url: `${window.location.origin}/admin`,
+      handleCodeInApp: false,
+    }).catch(async (firstErr) => {
+      if (firstErr?.code === 'auth/unauthorized-continue-uri' || firstErr?.code === 'auth/invalid-continue-uri') {
+        await sendPasswordResetEmail(auth, trimmed);
+        return;
+      }
+      throw firstErr;
     });
-    const data = await res.json().catch(() => ({}));
 
-    if (res.ok && data.success && data.delivered !== false) {
-      return {
-        success: true,
-        message:
-          data.message ||
-          `A password recovery email has been sent to ${trimmed}. Check your inbox (and spam folder) and follow the link to reset your password.`,
-      };
-    }
-
-    serverErrorCode = String(data?.code || '');
-    serverErrorMessage = String(data?.error || '');
-
-    if (res.status === 429 || serverErrorCode.includes('TOO_MANY_ATTEMPTS')) {
-      return {
-        success: false,
-        message:
-          serverErrorMessage ||
-          'Too many reset requests. Please wait a few minutes and try again.',
-      };
-    }
-  } catch {
-    // Fall through to Firebase Web SDK attempt
-  }
-
-  // Fallback directly to Firebase Client SDK (works with browser Referer whether or not auth.currentUser is set)
-  try {
-    await waitForFirebaseAuthReady();
-    await sendPasswordResetEmail(auth, trimmed);
     recordAdminAuditLog({
       action: 'PASSWORD_RESET_DISPATCHED',
       status: 'success',
-      details: `Password recovery email sent to ${trimmed} via Firebase Auth client SDK.`,
-      authMethod: auth.currentUser ? 'google.com' : 'password',
+      details: `Password recovery email requested for ${trimmed}.`,
+      authMethod: auth.currentUser ? 'firebase' : 'password',
     }).catch(() => {});
+
     return {
       success: true,
-      message: `A password recovery email has been sent to ${trimmed}. Check your inbox (and spam folder) and follow the link to set a new password.`,
+      message: `A password reset link has been sent to ${trimmed}. Check your inbox (and spam folder) and follow the link to create a new password.`,
     };
   } catch (err: any) {
-    const code = String(err?.code || '');
-    if (code === 'auth/user-not-found') {
-      return {
-        success: false,
-        message:
-          serverErrorMessage ||
-          `No Firebase password account was found for ${trimmed}. Click "Change Password" to set/sync your password, or sign in with Google.`,
-      };
-    }
     const mapped = mapFirebaseAuthError(err, 'reset');
-    return {
-      success: false,
-      message:
-        serverErrorMessage && code === 'auth/network-request-failed'
-          ? serverErrorMessage
-          : mapped.message || serverErrorMessage || AUTH_MESSAGES.NETWORK_ISSUE,
-    };
-  }
-}
-
-/**
- * One-Time Initial Administrator Email + Password Setup on Standalone Backend Server.
- * ZERO Firestore dependency.
- */
-export async function completeFirstTimeSetup(params: {
-  fullName: string;
-  email: string;
-  password: string;
-  confirmPassword?: string;
-  setupSecret?: string;
-}): Promise<{
-  success: boolean;
-  serverSession?: ServerAdminSession;
-  profile?: AdminProfile | null;
-  error?: string;
-  code?: string;
-}> {
-  const fullName = params.fullName.trim();
-  const email = params.email.trim();
-  const password = params.password;
-  const confirmPassword =
-    typeof params.confirmPassword === 'string' ? params.confirmPassword : password;
-  const setupSecret = params.setupSecret?.trim();
-
-  if (!fullName || fullName.length < 2) {
-    return { success: false, error: 'Please enter your administrator full name.' };
-  }
-  if (!email || !email.includes('@')) {
-    return { success: false, error: 'Please enter a valid email address.' };
-  }
-  if (password !== confirmPassword) {
-    return { success: false, error: 'Password and confirmation password do not match.' };
-  }
-  const strength = evaluatePasswordStrength(password);
-  if (!strength.isValid) {
-    return {
-      success: false,
-      error:
-        'Password must be at least 10 characters and combine at least 3 of: uppercase, lowercase, numbers, or symbols.',
-    };
-  }
-
-  try {
-    const res = await fetch('/api/admin-auth?action=setup', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(setupSecret ? { 'x-admin-setup-secret': setupSecret } : {}),
-      },
-      body: JSON.stringify({ fullName, email, password, confirmPassword, setupSecret }),
-    });
-
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.success || !data.token || !data.admin) {
+    if (mapped.code === 'auth/user-not-found') {
       return {
-        success: false,
-        code: data.code,
-        error: data.error || 'Could not configure administrator credentials.',
+        success: true,
+        message: `If an administrator account exists for ${trimmed}, a password recovery email has been sent.`,
       };
     }
-
-    const nowIso = new Date().toISOString();
-    const profile: AdminProfile = {
-      uid: String(data.admin.uid || 'server_admin_owner'),
-      email: String(data.admin.email || email),
-      displayName: String(data.admin.displayName || fullName),
-      role: 'owner',
-      authMethods: ['password'],
-      active: true,
-      inactivityTimeoutMinutes: Number(data.admin.inactivityTimeoutMinutes) || 30,
-      lastLoginAt: nowIso,
-      createdAt: nowIso,
-      authMode: 'server-credentials',
-      firebaseSynced: Boolean(data.admin.firebaseSynced),
-      envManaged: Boolean(data.admin.envManaged),
-    };
-
-    const session: ServerAdminSession = {
-      token: String(data.token),
-      expiresAt: Number(data.expiresAt) || Date.now() + 8 * 60 * 60 * 1000,
-      firebaseIdToken: data.firebaseIdToken ? String(data.firebaseIdToken) : undefined,
-      firebaseRefreshToken: data.firebaseRefreshToken ? String(data.firebaseRefreshToken) : undefined,
-      firebaseExpiresAt: data.firebaseExpiresAt ? Number(data.firebaseExpiresAt) : undefined,
-      firebaseSyncCode: data.firebaseSyncCode ? String(data.firebaseSyncCode) : undefined,
-      profile,
-    };
-
-    activeServerSession = session;
-    touchAdminActivity(profile.inactivityTimeoutMinutes);
-
-    if (profile.firebaseSynced && !isSupabaseClientConfigured() && !auth.currentUser) {
-      await authPersistenceReady.catch(() => {});
-      await signInWithEmailAndPassword(auth, email, password).catch(() => {});
-    }
-
-    return { success: true, serverSession: session, profile };
-  } catch (err: any) {
-    return {
-      success: false,
-      code: 'NETWORK_ERROR',
-      error: err?.message?.toLowerCase().includes('fetch')
-        ? AUTH_MESSAGES.NETWORK_ISSUE
-        : err?.message || 'Setup failed due to a connection error.',
-    };
-  }
-}
-
-/**
- * Optional Google-based setup (secondary).
- */
-export async function completeGoogleBootstrap(params: {
-  fullName?: string;
-  setupSecret?: string;
-}): Promise<{
-  success: boolean;
-  user?: User;
-  profile?: AdminProfile | null;
-  error?: string;
-  code?: string;
-}> {
-  try {
-    await authPersistenceReady;
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: 'select_account' });
-    const cred = await signInWithPopup(auth, provider);
-
-    const displayName = params.fullName?.trim() || cred.user.displayName || 'Primary Administrator';
-    const profile = await executeAtomicBootstrapClaim(cred.user, displayName);
-
-    await recordAdminAuditLog({
-      action: 'BOOTSTRAP_COMPLETED',
-      status: 'success',
-      details: `Administrator account "${displayName}" signed in via Google.`,
-      authMethod: 'google.com',
-    });
-
-    return { success: true, user: cred.user, profile };
-  } catch (err: any) {
-    await signOut(auth).catch(() => {});
-    const mapped = mapFirebaseAuthError(err, 'setup');
-    return {
-      success: false,
-      code: mapped.code,
-      error: mapped.message,
-    };
-  }
-}
-
-async function reauthenticateCurrentAdmin(currentPassword?: string): Promise<void> {
-  const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Active administrator session required.');
-  }
-
-  const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
-  const hasGoogleProvider = user.providerData.some((p) => p.providerId === 'google.com');
-
-  if (hasPasswordProvider && currentPassword && user.email) {
-    const cred = EmailAuthProvider.credential(user.email, currentPassword);
-    await reauthenticateWithCredential(user, cred);
-    return;
-  }
-
-  if (hasGoogleProvider) {
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({
-      prompt: 'select_account',
-      ...(user.email ? { login_hint: user.email } : {}),
-    });
-    await reauthenticateWithPopup(user, provider);
-    return;
-  }
-
-  if (!currentPassword) {
-    const err: any = new Error('Please enter your current password to verify your identity.');
-    err.code = 'auth/requires-recent-login';
-    throw err;
-  }
-
-  if (user.email) {
-    const cred = EmailAuthProvider.credential(user.email, currentPassword);
-    await reauthenticateWithCredential(user, cred);
+    return { success: false, message: mapped.message };
   }
 }
 
 export async function linkEmailPasswordToCurrentAdmin(
-  password: string
-): Promise<{ success: boolean; error?: string; profile?: AdminProfile | null }> {
+  newPassword: string
+): Promise<{ success: boolean; error?: string }> {
   const user = auth.currentUser;
   if (!user || !user.email) {
-    return { success: false, error: 'You must be signed in with a valid email account.' };
+    return { success: false, error: 'You must be signed in with a verified email to link a password.' };
   }
-
-  const strength = evaluatePasswordStrength(password);
+  const strength = evaluatePasswordStrength(newPassword);
   if (!strength.isValid) {
     return {
       success: false,
-      error:
-        'Password must be at least 10 characters and combine at least 3 of: uppercase, lowercase, numbers, or symbols.',
+      error: 'Password must be at least 10 characters and include at least 3 character types.',
     };
   }
 
   try {
-    await reauthenticateCurrentAdmin();
-    const cred = EmailAuthProvider.credential(user.email, password);
-    await linkWithCredential(user, cred);
-    await user.reload().catch(() => {});
-    const profile = await syncAdminProfileInFirestore(user);
+    const credential = EmailAuthProvider.credential(user.email, newPassword);
+    await linkWithCredential(user, credential);
     const nowIso = new Date().toISOString();
-
+    await updateDoc(doc(db, 'admins', user.uid), {
+      authMethods: Array.from(new Set([...user.providerData.map((p) => p.providerId), 'password'])),
+      updatedAt: nowIso,
+    }).catch(() => {});
     await setDoc(
       doc(db, 'settings', 'admin_bootstrap'),
       {
         setupCompleted: true,
         passwordInitialized: true,
         setupConsumed: true,
-        setupMethod: 'google-linked-password',
-        primaryAdminUid: user.uid,
-        dashboardOverride: true,
         passwordUpdatedAt: nowIso,
         updatedAt: nowIso,
       },
       { merge: true }
     ).catch(() => {});
 
-    const idToken = await user.getIdToken(true).catch(() => '');
-    if (idToken) {
-      await fetch('/api/admin-auth?action=sync-bootstrap', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          password,
-          email: user.email,
-          fullName: profile?.displayName || user.displayName || 'Primary Administrator',
-        }),
-      }).catch(() => {});
-    }
-
     await recordAdminAuditLog({
-      action: 'BOOTSTRAP_COMPLETED',
+      action: 'PASSWORD_LINKED',
       status: 'success',
-      details: 'Administrator initialized Email & Password sign-in and locked one-time setup.',
+      details: 'Administrator linked Email & Password authentication to their Firebase account.',
       authMethod: 'password',
     }).catch(() => {});
 
-    return { success: true, profile };
-  } catch (err: any) {
-    return {
-      success: false,
-      error: mapFirebaseAuthError(err, 'link').message,
-    };
-  }
-}
-
-export async function linkGoogleToCurrentAdmin(
-  currentPassword?: string
-): Promise<{ success: boolean; error?: string }> {
-  const user = auth.currentUser;
-  if (!user) {
-    return { success: false, error: 'Google account linking is only available for Google/Firebase sessions.' };
-  }
-
-  const alreadyHasGoogle = user.providerData.some((p) => p.providerId === 'google.com');
-  if (alreadyHasGoogle) {
-    return { success: false, error: 'A Google account is already linked to this administrator account.' };
-  }
-
-  try {
-    if (currentPassword && user.email) {
-      const emailCred = EmailAuthProvider.credential(user.email, currentPassword);
-      await reauthenticateWithCredential(user, emailCred);
-    }
-
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({
-      prompt: 'select_account',
-      ...(user.email ? { login_hint: user.email } : {}),
-    });
-
-    await linkWithPopup(user, provider);
-    await user.reload();
-    await syncAdminProfileInFirestore(user);
     return { success: true };
   } catch (err: any) {
     const mapped = mapFirebaseAuthError(err, 'link');
-    return {
-      success: false,
-      error: mapped.message,
-    };
+    return { success: false, error: mapped.message };
   }
 }
 
-export async function unlinkGoogleFromCurrentAdmin(
-  currentPassword?: string
-): Promise<{ success: boolean; error?: string }> {
+export async function linkGoogleToCurrentAdmin(): Promise<{ success: boolean; error?: string }> {
   const user = auth.currentUser;
-  if (!user) {
-    return { success: false, error: 'You must be signed in first.' };
+  if (!user) return { success: false, error: 'Please sign in first.' };
+  try {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    await linkWithPopup(user, provider);
+    await updateDoc(doc(db, 'admins', user.uid), {
+      authMethods: Array.from(new Set(user.providerData.map((p) => p.providerId))),
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {});
+    return { success: true };
+  } catch (err: any) {
+    const mapped = mapFirebaseAuthError(err, 'link');
+    return { success: false, error: mapped.message };
   }
+}
 
+export async function unlinkGoogleFromCurrentAdmin(): Promise<{ success: boolean; error?: string }> {
+  const user = auth.currentUser;
+  if (!user) return { success: false, error: 'Please sign in first.' };
   const hasPassword = user.providerData.some((p) => p.providerId === 'password');
   if (!hasPassword) {
     return {
       success: false,
-      error: 'Configure an Email & Password login before unlinking Google so you never lose access.',
+      error: 'Link an Email & Password login before unlinking Google so you never lock yourself out.',
     };
   }
-
   try {
-    await reauthenticateCurrentAdmin(currentPassword);
     await unlink(user, 'google.com');
-    await user.reload();
-    await syncAdminProfileInFirestore(user);
+    await updateDoc(doc(db, 'admins', user.uid), {
+      authMethods: Array.from(new Set(user.providerData.map((p) => p.providerId))),
+      updatedAt: new Date().toISOString(),
+    }).catch(() => {});
     return { success: true };
   } catch (err: any) {
-    return {
-      success: false,
-      error: mapFirebaseAuthError(err, 'link').message,
-    };
+    const mapped = mapFirebaseAuthError(err, 'link');
+    return { success: false, error: mapped.message };
   }
 }
 
-/**
- * Updates administrator password cleanly on server store (standalone mode) or Firebase Auth (Google mode).
- */
 export async function changeAdminPassword(params: {
   currentPassword?: string;
   newPassword: string;
-}): Promise<{ success: boolean; error?: string; message?: string; profile?: AdminProfile }> {
+  confirmPassword: string;
+}): Promise<{ success: boolean; error?: string; code?: string }> {
+  const user = auth.currentUser;
+  if (!user) return { success: false, error: 'Please sign in again to change your password.' };
+
+  if (params.newPassword !== params.confirmPassword) {
+    return { success: false, error: 'New password and confirmation do not match.' };
+  }
   const strength = evaluatePasswordStrength(params.newPassword);
   if (!strength.isValid) {
     return {
       success: false,
-      error:
-        'Password must be at least 10 characters and combine at least 3 of: uppercase, lowercase, numbers, or symbols.',
+      error: 'Password must be at least 10 characters and combine at least 3 character types.',
     };
-  }
-
-  const srv = getCurrentServerAdminSession();
-  if (srv) {
-    try {
-      const authHeaders = await getAdminAuthHeaders();
-      const res = await fetch('/api/admin-auth?action=update-credentials', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders,
-        },
-        body: JSON.stringify({
-          currentPassword: params.currentPassword || '',
-          newPassword: params.newPassword,
-          firebaseRefreshToken: srv.firebaseRefreshToken || '',
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) {
-        return { success: false, error: data.error || 'Could not update password.' };
-      }
-
-      const updatedProfile: AdminProfile = {
-        ...srv.profile,
-        uid: data.admin?.uid || srv.profile.uid,
-        email: data.admin?.email || srv.profile.email,
-        displayName: data.admin?.displayName || srv.profile.displayName,
-        authMode: 'server-credentials',
-        firebaseSynced: Boolean(data.admin?.firebaseSynced ?? srv.profile.firebaseSynced),
-        envManaged: false,
-        updatedAt: data.admin?.updatedAt || new Date().toISOString(),
-      };
-      activeServerSession = {
-        token: data.token || srv.token,
-        expiresAt: Number(data.expiresAt) || srv.expiresAt,
-        firebaseIdToken: data.firebaseIdToken || srv.firebaseIdToken,
-        firebaseRefreshToken: data.firebaseRefreshToken || srv.firebaseRefreshToken,
-        firebaseExpiresAt: Number(data.firebaseExpiresAt) || srv.firebaseExpiresAt,
-        profile: updatedProfile,
-      };
-      return {
-        success: true,
-        profile: updatedProfile,
-        message: 'Administrator password updated and synced across your live site and workspace.',
-      };
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Failed to update password.' };
-    }
-  }
-
-  const user = auth.currentUser;
-  if (!user) {
-    return { success: false, error: 'Active administrator session required.' };
   }
 
   const hasPasswordProvider = user.providerData.some((p) => p.providerId === 'password');
-  if (!hasPasswordProvider) {
-    const linkRes = await linkEmailPasswordToCurrentAdmin(params.newPassword);
-    return {
-      success: linkRes.success,
-      error: linkRes.error,
-      profile: linkRes.profile || undefined,
-      message: linkRes.success
-        ? 'Email & Password login enabled and locked cleanly across your site and database.'
-        : undefined,
-    };
-  }
 
   try {
-    await reauthenticateCurrentAdmin(params.currentPassword);
+    if (!hasPasswordProvider) {
+      return await linkEmailPasswordToCurrentAdmin(params.newPassword);
+    }
+
+    if (params.currentPassword && user.email) {
+      const cred = EmailAuthProvider.credential(user.email, params.currentPassword);
+      await reauthenticateWithCredential(user, cred);
+    } else if (user.providerData.some((p) => p.providerId === 'google.com')) {
+      const provider = new GoogleAuthProvider();
+      await reauthenticateWithPopup(user, provider);
+    }
+
     await updatePassword(user, params.newPassword);
+
     const nowIso = new Date().toISOString();
     await setDoc(
       doc(db, 'settings', 'admin_bootstrap'),
@@ -1692,577 +1348,214 @@ export async function changeAdminPassword(params: {
         setupCompleted: true,
         passwordInitialized: true,
         setupConsumed: true,
-        setupMethod: 'password',
-        primaryAdminUid: user.uid,
-        dashboardOverride: true,
         passwordUpdatedAt: nowIso,
         updatedAt: nowIso,
       },
       { merge: true }
     ).catch(() => {});
 
-    const idToken = await user.getIdToken(true).catch(() => '');
-    if (idToken) {
-      await fetch('/api/admin-auth?action=sync-bootstrap', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${idToken}`,
-        },
-        body: JSON.stringify({
-          password: params.newPassword,
-          email: user.email || '',
-          fullName: user.displayName || 'Primary Administrator',
-        }),
-      }).catch(() => {});
-    }
-
     await recordAdminAuditLog({
       action: 'PASSWORD_CHANGED',
       status: 'success',
-      details: 'Administrator password updated and synced globally.',
+      details: 'Administrator updated their Firebase Authentication password.',
       authMethod: 'password',
-    });
-    return {
-      success: true,
-      message: 'Administrator password updated and synced across your live site and workspace.',
-    };
+    }).catch(() => {});
+
+    return { success: true };
   } catch (err: any) {
-    return {
-      success: false,
-      error: mapFirebaseAuthError(err, 'login').message,
-    };
+    const mapped = mapFirebaseAuthError(err, 'login');
+    return { success: false, code: mapped.code, error: mapped.message };
   }
 }
 
-/**
- * Updates administrator email cleanly on Firebase Auth + Cloud Firestore.
- */
 export async function changeAdminEmail(params: {
-  currentPassword?: string;
   newEmail: string;
-}): Promise<{ success: boolean; error?: string; message?: string; profile?: AdminProfile }> {
-  const trimmed = params.newEmail.trim();
-  if (!trimmed || !trimmed.includes('@')) {
+  currentPassword?: string;
+}): Promise<{ success: boolean; message?: string; error?: string }> {
+  const user = auth.currentUser;
+  if (!user) return { success: false, error: 'Please sign in first.' };
+  const newEmail = params.newEmail.trim();
+  if (!newEmail || !newEmail.includes('@')) {
     return { success: false, error: 'Please enter a valid new email address.' };
   }
 
-  const srv = getCurrentServerAdminSession();
-  if (srv) {
-    if (srv.profile.email.toLowerCase() === trimmed.toLowerCase()) {
-      return { success: false, error: 'New email address must differ from the current email.' };
-    }
-    try {
-      const authHeaders = await getAdminAuthHeaders();
-      const res = await fetch('/api/admin-auth?action=update-credentials', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders,
-        },
-        body: JSON.stringify({
-          currentPassword: params.currentPassword || '',
-          newEmail: trimmed,
-          firebaseRefreshToken: srv.firebaseRefreshToken || '',
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) {
-        if (
-          data?.code === 'VERIFICATION_REQUIRED' &&
-          auth.currentUser &&
-          !isSupabaseClientConfigured()
-        ) {
-          try {
-            await reauthenticateCurrentAdmin(params.currentPassword);
-            await verifyBeforeUpdateEmail(auth.currentUser, trimmed);
-            return {
-              success: true,
-              message: `A verification link has been sent to ${trimmed}. Click the link in that inbox to finalize updating your login email.`,
-            };
-          } catch (fbEmailErr: any) {
-            return {
-              success: false,
-              error: mapFirebaseAuthError(fbEmailErr, 'login').message,
-            };
-          }
-        }
-        return { success: false, error: data.error || 'Could not update administrator email.' };
-      }
-
-      const updatedProfile: AdminProfile = {
-        ...srv.profile,
-        uid: data.admin?.uid || srv.profile.uid,
-        email: data.admin?.email || trimmed,
-        displayName: data.admin?.displayName || srv.profile.displayName,
-        authMode: 'server-credentials',
-        firebaseSynced: Boolean(data.admin?.firebaseSynced ?? srv.profile.firebaseSynced),
-        envManaged: false,
-        updatedAt: data.admin?.updatedAt || new Date().toISOString(),
-      };
-      activeServerSession = {
-        token: data.token || srv.token,
-        expiresAt: Number(data.expiresAt) || srv.expiresAt,
-        firebaseIdToken: data.firebaseIdToken || srv.firebaseIdToken,
-        firebaseRefreshToken: data.firebaseRefreshToken || srv.firebaseRefreshToken,
-        firebaseExpiresAt: Number(data.firebaseExpiresAt) || srv.firebaseExpiresAt,
-        profile: updatedProfile,
-      };
-      return {
-        success: true,
-        profile: updatedProfile,
-        message: `Administrator login email updated to ${updatedProfile.email}.`,
-      };
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Failed to update administrator email.' };
-    }
-  }
-
-  const user = auth.currentUser;
-  if (!user) {
-    return { success: false, error: 'Active administrator session required.' };
-  }
-  if (user.email?.toLowerCase() === trimmed.toLowerCase()) {
-    return { success: false, error: 'New email address must differ from the current email.' };
-  }
-
   try {
-    await reauthenticateCurrentAdmin(params.currentPassword);
-    await verifyBeforeUpdateEmail(user, trimmed);
+    if (params.currentPassword && user.email) {
+      const cred = EmailAuthProvider.credential(user.email, params.currentPassword);
+      await reauthenticateWithCredential(user, cred);
+    } else if (user.providerData.some((p) => p.providerId === 'google.com')) {
+      const provider = new GoogleAuthProvider();
+      await reauthenticateWithPopup(user, provider);
+    }
+
+    await verifyBeforeUpdateEmail(user, newEmail);
     return {
       success: true,
-      message: `A verification link has been sent to ${trimmed}. Click the link in that inbox to finalize updating your email.`,
+      message: `A verification link has been sent to ${newEmail}. Click the link to confirm and switch your administrator email.`,
     };
   } catch (err: any) {
-    return {
-      success: false,
-      error: mapFirebaseAuthError(err, 'login').message,
-    };
+    const mapped = mapFirebaseAuthError(err, 'login');
+    return { success: false, error: mapped.message };
   }
 }
 
 export async function updateAdminProfileSettings(params: {
-  displayName: string;
-  inactivityTimeoutMinutes: number;
+  displayName?: string;
+  inactivityTimeoutMinutes?: number;
 }): Promise<{ success: boolean; profile?: AdminProfile | null; error?: string }> {
-  const cleanName = params.displayName.trim();
-  if (!cleanName || cleanName.length < 2) {
-    return { success: false, error: 'Administrator display name must be at least 2 characters.' };
-  }
-
-  const srv = getCurrentServerAdminSession();
-  if (srv) {
-    try {
-      const authHeaders = await getAdminAuthHeaders();
-      const res = await fetch('/api/admin-auth?action=update-credentials', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders,
-        },
-        body: JSON.stringify({
-          fullName: cleanName,
-          inactivityTimeoutMinutes: params.inactivityTimeoutMinutes,
-          firebaseRefreshToken: srv.firebaseRefreshToken || '',
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) {
-        return { success: false, error: data.error || 'Could not save preferences.' };
-      }
-
-      const updatedProfile: AdminProfile = {
-        ...srv.profile,
-        uid: data.admin?.uid || srv.profile.uid,
-        displayName: cleanName,
-        inactivityTimeoutMinutes: params.inactivityTimeoutMinutes,
-        updatedAt: data.admin?.updatedAt || new Date().toISOString(),
-      };
-      activeServerSession = {
-        token: data.token || srv.token,
-        expiresAt: Number(data.expiresAt) || srv.expiresAt,
-        firebaseIdToken: data.firebaseIdToken || srv.firebaseIdToken,
-        firebaseRefreshToken: data.firebaseRefreshToken || srv.firebaseRefreshToken,
-        firebaseExpiresAt: Number(data.firebaseExpiresAt) || srv.firebaseExpiresAt,
-        profile: updatedProfile,
-      };
-      touchAdminActivity(params.inactivityTimeoutMinutes);
-      return { success: true, profile: updatedProfile };
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Failed to update profile settings.' };
-    }
-  }
-
   const user = auth.currentUser;
-  if (!user) {
-    return { success: false, error: 'Active administrator session required.' };
-  }
+  if (!user) return { success: false, error: 'Not signed in.' };
 
   try {
-    await updateProfile(user, { displayName: cleanName });
-    const profile = await syncAdminProfileInFirestore(user, {
-      displayName: cleanName,
-      inactivityTimeoutMinutes: params.inactivityTimeoutMinutes,
+    if (params.displayName && params.displayName.trim()) {
+      await updateProfile(user, { displayName: params.displayName.trim() }).catch(() => {});
+    }
+    const updated = await syncAdminProfileInFirestore(user, {
+      ...(params.displayName ? { displayName: params.displayName.trim() } : {}),
+      ...(typeof params.inactivityTimeoutMinutes === 'number'
+        ? { inactivityTimeoutMinutes: Math.max(5, Math.min(180, params.inactivityTimeoutMinutes)) }
+        : {}),
     });
-    return { success: true, profile };
+    return { success: true, profile: updated };
   } catch (err: any) {
-    return { success: false, error: err?.message || 'Failed to update profile settings.' };
+    return { success: false, error: err?.message || 'Could not update profile settings.' };
   }
 }
 
-export async function listAuthorizedAdmins(): Promise<AdminProfile[]> {
-  const user = await waitForFirebaseAuthReady();
-  if (!user) {
-    const authHeaders = await getAdminAuthHeaders();
-    const srv = getCurrentServerAdminSession();
-    if (authHeaders['Authorization'] || authHeaders['x-firebase-id-token']) {
-      try {
-        const res = await fetch('/api/admin-auth?action=access-registry', {
-          credentials: 'same-origin',
-          headers: authHeaders,
-          cache: 'no-store',
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data.admins) && data.admins.length > 0) {
-            return data.admins;
-          }
-        }
-      } catch {
-        // Fallback below
-      }
-    }
-    return srv ? [srv.profile] : [];
-  }
+// ============================================================================
+// AUTHORIZED ADMINISTRATORS & INVITES (FIRESTORE RBAC)
+// ============================================================================
 
+export async function listAuthorizedAdmins(): Promise<AdminProfile[]> {
+  if (!auth.currentUser) return [];
   try {
     const snap = await getDocs(collection(db, 'admins'));
-    const list: AdminProfile[] = [];
-    snap.forEach((d) => {
-      const data = d.data();
-      list.push({
-        uid: d.id,
-        email: String(data.email || ''),
-        displayName: typeof data.displayName === 'string' ? data.displayName : undefined,
-        role: data.role === 'owner' ? 'owner' : 'admin',
-        authMethods: Array.isArray(data.authMethods) ? data.authMethods : [],
-        active: data.active !== false,
-        inactivityTimeoutMinutes:
-          typeof data.inactivityTimeoutMinutes === 'number' ? data.inactivityTimeoutMinutes : 30,
-        lastLoginAt: typeof data.lastLoginAt === 'string' ? data.lastLoginAt : undefined,
-        createdAt: typeof data.createdAt === 'string' ? data.createdAt : undefined,
-        updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
-      });
-    });
-    return list;
+    return snap.docs.map((d) => ({ ...(d.data() as AdminProfile), uid: d.id }));
   } catch {
     return [];
   }
 }
 
 export async function listAdminInvites(): Promise<AdminInvite[]> {
-  const user = await waitForFirebaseAuthReady();
-  if (!user) {
-    const authHeaders = await getAdminAuthHeaders();
-    if (authHeaders['Authorization'] || authHeaders['x-firebase-id-token']) {
-      try {
-        const res = await fetch('/api/admin-auth?action=access-registry', {
-          credentials: 'same-origin',
-          headers: authHeaders,
-          cache: 'no-store',
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data.invites)) {
-            return data.invites;
-          }
-        }
-      } catch {
-        return [];
-      }
-    }
-    return [];
-  }
-
+  if (!auth.currentUser) return [];
   try {
     const snap = await getDocs(collection(db, 'admin_invites'));
-    const list: AdminInvite[] = [];
-    snap.forEach((d) => {
-      const data = d.data();
-      list.push({
-        email: String(data.email || d.id),
-        displayName: typeof data.displayName === 'string' ? data.displayName : undefined,
-        role: 'admin',
-        active: data.active !== false,
-        invitedByUid: typeof data.invitedByUid === 'string' ? data.invitedByUid : undefined,
-        createdAt: typeof data.createdAt === 'string' ? data.createdAt : undefined,
-        updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
-      });
-    });
-    return list;
+    return snap.docs.map((d) => ({ ...(d.data() as AdminInvite), email: d.id }));
   } catch {
     return [];
   }
 }
 
 export async function registerAuthorizedAdmin(input: {
-  uid?: string;
   email: string;
-  displayName: string;
-  role: 'owner' | 'admin';
-}): Promise<{ success: boolean; error?: string; mode?: 'uid' | 'invite' }> {
-  const cleanUid = (input.uid || '').trim();
-  const cleanEmail = input.email.trim();
-  const cleanName = input.displayName.trim();
-
-  if (!cleanEmail || !cleanEmail.includes('@')) {
-    return { success: false, error: 'Valid administrator email address is required.' };
-  }
-  if (!cleanName || cleanName.length < 2) {
-    return { success: false, error: 'Administrator full name is required.' };
-  }
-
-  const user = await waitForFirebaseAuthReady();
-  if (!user) {
-    const authHeaders = await getAdminAuthHeaders();
-    if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
-      return { success: false, error: 'Active administrator session required.' };
-    }
-    try {
-      const res = await fetch('/api/admin-auth?action=authorize-admin', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders,
-        },
-        body: JSON.stringify({
-          uid: cleanUid || undefined,
-          email: cleanEmail,
-          displayName: cleanName,
-          role: input.role,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) {
-        return { success: false, error: data.error || 'Unable to authorize administrator.' };
-      }
-      return { success: true, mode: data.mode };
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Network error authorizing administrator.' };
-    }
+  displayName?: string;
+}): Promise<{ success: boolean; error?: string }> {
+  const user = auth.currentUser;
+  if (!user) return { success: false, error: 'Please sign in as an administrator.' };
+  const emailLower = input.email.trim().toLowerCase();
+  if (!emailLower || !emailLower.includes('@')) {
+    return { success: false, error: 'Please enter a valid email address.' };
   }
 
   try {
     const nowIso = new Date().toISOString();
-
-    if (cleanUid) {
-      if (cleanUid.length < 6) {
-        return { success: false, error: 'Provided Firebase Auth UID appears too short.' };
-      }
-      await setDoc(
-        doc(db, 'admins', cleanUid),
-        {
-          uid: cleanUid,
-          email: cleanEmail,
-          displayName: cleanName,
-          role: input.role,
-          active: true,
-          authMethods: [],
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        },
-        { merge: true }
-      );
-      return { success: true, mode: 'uid' };
-    }
-
-    const emailLower = cleanEmail.toLowerCase();
-    await setDoc(
-      doc(db, 'admin_invites', emailLower),
-      {
-        email: cleanEmail,
-        displayName: cleanName,
-        role: 'admin',
-        active: true,
-        invitedByUid: auth.currentUser?.uid || '',
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      },
-      { merge: true }
-    );
-    return { success: true, mode: 'invite' };
+    await setDoc(doc(db, 'admin_invites', emailLower), {
+      email: emailLower,
+      displayName: (input.displayName || '').trim() || 'Invited Administrator',
+      role: 'admin',
+      active: true,
+      invitedByUid: user.uid,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    await recordAdminAuditLog({
+      action: 'ADMIN_INVITED',
+      status: 'success',
+      details: `Pre-authorized administrator email invitation created for ${emailLower}.`,
+      authMethod: user.providerData?.[0]?.providerId || 'firebase',
+    }).catch(() => {});
+    return { success: true };
   } catch (err: any) {
-    return { success: false, error: err?.message || 'Unable to authorize administrator record.' };
+    return { success: false, error: err?.message || 'Failed to invite administrator.' };
   }
 }
 
 export async function removeAdminInvite(email: string): Promise<{ success: boolean; error?: string }> {
-  const user = await waitForFirebaseAuthReady();
-  if (!user) {
-    const authHeaders = await getAdminAuthHeaders();
-    if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
-      return { success: false, error: 'Active administrator session required.' };
-    }
-    try {
-      const res = await fetch('/api/admin-auth?action=remove-invite', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders,
-        },
-        body: JSON.stringify({ email }),
-      });
-      const data = await res.json().catch(() => ({}));
-      return res.ok && data.success
-        ? { success: true }
-        : { success: false, error: data.error || 'Failed to remove invitation.' };
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Failed to remove invitation.' };
-    }
-  }
-
+  if (!auth.currentUser) return { success: false, error: 'Please sign in as an administrator.' };
   try {
     await deleteDoc(doc(db, 'admin_invites', email.trim().toLowerCase()));
     return { success: true };
   } catch (err: any) {
-    return { success: false, error: err?.message || 'Failed to remove administrator invitation.' };
+    return { success: false, error: err?.message || 'Failed to remove invitation.' };
   }
 }
 
 export async function setAuthorizedAdminActive(
-  targetUid: string,
-  active: boolean,
-  targetRole?: 'owner' | 'admin'
+  uid: string,
+  active: boolean
 ): Promise<{ success: boolean; error?: string }> {
-  const user = await waitForFirebaseAuthReady();
-  if (!user) {
-    const authHeaders = await getAdminAuthHeaders();
-    if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
-      return { success: false, error: 'Active administrator session required.' };
-    }
-    try {
-      const res = await fetch('/api/admin-auth?action=toggle-admin', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'Content-Type': 'application/json',
-          ...authHeaders,
-        },
-        body: JSON.stringify({ uid: targetUid, active, role: targetRole }),
-      });
-      const data = await res.json().catch(() => ({}));
-      return res.ok && data.success
-        ? { success: true }
-        : { success: false, error: data.error || 'Failed to update administrator status.' };
-    } catch (err: any) {
-      return { success: false, error: err?.message || 'Failed to update administrator status.' };
-    }
+  if (!auth.currentUser) return { success: false, error: 'Please sign in as an administrator.' };
+  if (uid === auth.currentUser.uid && !active) {
+    return { success: false, error: 'You cannot deactivate your own active session.' };
   }
-
-  const currentUid = user.uid;
-  if (targetUid === currentUid && !active) {
-    return { success: false, error: 'You cannot revoke your own currently active administrator account.' };
-  }
-  if (targetRole === 'owner' && !active) {
-    return {
-      success: false,
-      error: 'Primary owner accounts are protected and cannot be revoked or removed.',
-    };
-  }
-
   try {
-    await updateDoc(doc(db, 'admins', targetUid), {
+    await updateDoc(doc(db, 'admins', uid), {
       active,
       updatedAt: new Date().toISOString(),
     });
     return { success: true };
   } catch (err: any) {
-    return { success: false, error: err?.message || 'Failed to update administrator status.' };
+    return { success: false, error: err?.message || 'Could not update administrator status.' };
   }
 }
 
+// ============================================================================
+// DIAGNOSTICS & SECURE LOGOUT
+// ============================================================================
+
 export async function runSecurityDiagnostics(): Promise<SecurityDiagnosticStatus> {
-  const srv = getCurrentServerAdminSession();
-  const user = auth.currentUser;
+  const checkedAt = new Date().toISOString();
   const warnings: string[] = [];
+  const user = auth.currentUser;
 
-  let databaseConnected = false;
-  let databaseSummary = '';
-
-  if (isSupabaseClientConfigured()) {
-    try {
-      const dbRes = await fetch('/api/vehicles', { method: 'GET', cache: 'no-store' });
-      databaseConnected = dbRes.ok;
-      databaseSummary = databaseConnected
-        ? 'Supabase PostgreSQL reachable and synchronized across live storefront & admin.'
-        : `Database endpoint returned HTTP ${dbRes.status}.`;
-    } catch {
-      databaseConnected = false;
-      databaseSummary = 'Unable to reach database backend API cleanly.';
-    }
-  } else {
-    databaseConnected = await testFirestoreConnection();
-    databaseSummary = databaseConnected
-      ? 'Database reachable and synchronized.'
-      : 'Unable to reach Cloud Firestore server cleanly.';
-  }
-
-  const authHeaders = await getAdminAuthHeaders();
-  const hasAuthHeader = Boolean(authHeaders['Authorization'] || authHeaders['x-firebase-id-token']);
-
+  let firebaseAuthOk = false;
+  let firebaseAuthSummary = 'No active Firebase Auth session detected.';
   let authorizationOk = false;
-  let authorizationSummary: string = AUTH_MESSAGES.UNAUTHORIZED_ACCOUNT;
-  let firebaseSynced = Boolean(user || srv?.firebaseIdToken);
+  let authorizationSummary = 'Administrator role could not be verified.';
 
-  if (hasAuthHeader) {
+  if (user) {
     try {
-      const diagRes = await fetch('/api/admin-auth?action=diagnostics', {
-        method: 'GET',
-        credentials: 'same-origin',
-        headers: authHeaders,
-        cache: 'no-store',
-      });
-      if (diagRes.ok) {
-        const diagData = await diagRes.json();
-        authorizationOk = Boolean(diagData.success);
-        firebaseSynced = Boolean(diagData.firebaseSynced ?? firebaseSynced);
-        authorizationSummary = diagData.envManaged
-          ? 'Authenticated via server environment variables (ADMIN_EMAIL / ADMIN_PASSWORD).'
-          : firebaseSynced
-          ? 'Dashboard credentials & Cloud Firestore admin permissions verified globally.'
-          : 'Server administrator session verified cleanly.';
-      } else {
-        authorizationSummary = `Backend verification returned HTTP ${diagRes.status}.`;
+      await user.getIdToken(true);
+      firebaseAuthOk = true;
+      firebaseAuthSummary = `Signed in via Firebase Auth (${user.email || user.uid})${user.emailVerified ? ' • Email verified' : ' • Email unverified'}.`;
+      if (!user.emailVerified) {
+        warnings.push('Administrator email is not verified yet.');
       }
-    } catch {
-      authorizationSummary = 'Could not reach backend authorization endpoint.';
+      const verify = await verifyCurrentAdminSession(user);
+      if (verify.authorized) {
+        authorizationOk = true;
+        authorizationSummary = `Authorized ${verify.role === 'owner' ? 'Primary Owner' : 'Administrator'} verified via RS256 token & Cloud Firestore.`;
+      } else {
+        authorizationSummary = verify.error || 'Not authorized.';
+      }
+    } catch (err: any) {
+      firebaseAuthSummary = err?.message || 'Firebase token refresh failed.';
     }
   }
 
-  if (!isSupabaseClientConfigured() && authorizationOk && !firebaseSynced) {
-    warnings.push(
-      'Cloud database write token is not synced for this session. Sign in with Google or enable Email/Password under Firebase Console > Authentication > Sign-in method.'
-    );
+  const databaseConnected = await testFirestoreConnection().catch(() => false);
+  const databaseSummary = databaseConnected
+    ? 'Cloud Firestore connected and responding normally.'
+    : 'Cloud Firestore could not be reached. Check internet connectivity.';
+
+  if (!databaseConnected) {
+    warnings.push('Cloud Firestore connection check failed.');
   }
 
-  const authMode: 'server-credentials' | 'google-firebase' =
-    srv ? 'server-credentials' : 'google-firebase';
-
-  const firebaseAuthOk = srv ? true : Boolean(user);
-  const firebaseAuthSummary = srv
-    ? 'Email & Password authenticated via server credentials.'
-    : user
-    ? 'Authenticated via Google Sign-In.'
-    : 'No active administrator session.';
-
+  const primaryProvider = user?.providerData?.[0]?.providerId;
   return {
-    checkedAt: new Date().toISOString(),
-    authMode,
+    checkedAt,
+    authMode: primaryProvider === 'google.com' ? 'google-firebase' : 'firebase-password',
     firebaseAuthOk,
     firebaseAuthSummary,
     databaseConnected,
@@ -2274,29 +1567,17 @@ export async function runSecurityDiagnostics(): Promise<SecurityDiagnosticStatus
 }
 
 export async function logoutAdminSession(reason: 'manual' | 'timeout' = 'manual'): Promise<void> {
-  await recordAdminAuditLog({
-    action: reason === 'timeout' ? 'SESSION_TIMEOUT' : 'LOGOUT',
-    status: reason === 'timeout' ? 'warning' : 'success',
-    details:
-      reason === 'timeout'
-        ? 'Administrator session ended automatically due to inactivity timeout.'
-        : 'Administrator signed out explicitly.',
-  }).catch(() => {});
-
-  clearAdminActivityState();
-
   try {
+    const headers = await getAdminAuthHeaders().catch(() => ({} as Record<string, string>));
     await fetch('/api/admin-auth?action=logout', {
       method: 'POST',
       credentials: 'same-origin',
-    });
+      headers,
+      body: JSON.stringify({ reason }),
+    }).catch(() => {});
   } catch {
-    // ignore
+    // Non-blocking
   }
-
-  try {
-    await signOut(auth);
-  } catch {
-    // ignore
-  }
+  clearAdminActivityState();
+  await signOut(auth).catch(() => {});
 }
