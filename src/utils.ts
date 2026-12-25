@@ -1,5 +1,4 @@
-import { Vehicle, VehicleImageRecord, Lead, Inquiry, BusinessSettings, WebsiteContent, VehicleStatus, LeadStatus, EditorialPost } from './types';
-import { INITIAL_VEHICLES } from './data';
+import { Vehicle, VehicleImageRecord, Lead, Inquiry, BusinessSettings, WebsiteContent, VehicleStatus, LeadStatus, EditorialPost, ImageHostingProvider } from './types';
 import {
   FALLBACK_VEHICLE_IMAGE,
   EDITORIAL_INSPECTION_IMAGE,
@@ -977,11 +976,11 @@ export async function fetchPublicBootstrapFast(
           : null;
 
       let normalizedVehicles: Vehicle[] | null = null;
-      if (Array.isArray(payload.vehicles) && payload.vehicles.length > 0) {
+      if (Array.isArray(payload.vehicles)) {
         normalizedVehicles = payload.vehicles.map(normalizeVehicleData);
         if (!isPartial) {
           syncVehiclesCache(normalizedVehicles, true);
-        } else if (activeVehiclesCache.length === 0) {
+        } else if (activeVehiclesCache.length === 0 && normalizedVehicles.length > 0) {
           activeVehiclesCache = normalizedVehicles;
         }
       }
@@ -1446,27 +1445,26 @@ export function getInitialVehicleRoute(): { slugOrId: string | null; qualify: bo
 }
 
 /**
- * Gets cached vehicles from localStorage when available.
- * Only seeds from INITIAL_VEHICLES prior to any authoritative DB synchronization so deleted/empty catalogs stay empty.
+ * Gets cached vehicles from memory/localStorage when available.
+ * Never injects hardcoded seed vehicles over live production data.
  */
 export function getVehicles(): Vehicle[] {
-  if (hasAuthoritativeVehiclesSync && activeVehiclesCache.length > 0) {
+  if (hasAuthoritativeVehiclesSync) {
     return activeVehiclesCache.slice();
   }
   try {
-    const synced = hasAuthoritativeVehiclesSync || localStorage.getItem(VEHICLES_SYNCED_KEY) === '1';
     const data = localStorage.getItem(VEHICLES_KEY);
-    if (!data) return synced ? activeVehiclesCache : INITIAL_VEHICLES;
+    if (!data) return [];
     const parsed = JSON.parse(data) as Vehicle[];
-    if (!Array.isArray(parsed)) return synced ? activeVehiclesCache : INITIAL_VEHICLES;
-    if (parsed.length === 0) return synced ? [] : INITIAL_VEHICLES;
+    if (!Array.isArray(parsed)) return [];
+    if (parsed.length === 0) return [];
     const list = parsed.map(normalizeVehicleData);
     if (list.length > 0 && activeVehiclesCache.length === 0) {
       activeVehiclesCache = list;
     }
     return list;
   } catch {
-    return hasAuthoritativeVehiclesSync ? activeVehiclesCache : INITIAL_VEHICLES;
+    return activeVehiclesCache.slice();
   }
 }
 
@@ -1994,121 +1992,15 @@ export async function uploadVehicleImageFile(
   index: number,
   onProgress?: (progressPercent: number, bytesTransferred?: number, totalBytes?: number, statusNote?: string) => void
 ): Promise<string> {
-  const cleanId = (vehicleId || 'car').replace(/[^a-zA-Z0-9_-]/g, '_');
-  const uniqueId = `${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-
-  // Step 1: Optimize locally on client with automatic original image fallback
-  const optimizedResult = await optimizeVehicleImage(file, 1920, 1920, 0.82);
-  const uploadBlob = optimizedResult.blob;
-  const isWebP = optimizedResult.mimeType.includes('webp');
-  const fileExt = isWebP ? 'webp' : 'jpg';
-  const filename = `vehicle-images/${cleanId}/img_${index + 1}_${uniqueId}.${fileExt}`;
-
-  // Notify initial preparation status
-  if (onProgress) {
-    onProgress(5, 0, uploadBlob.size, optimizedResult.statusNote);
-  }
-
-  const { auth, storage, waitForFirebaseAuthReady } = await loadFirebaseCore();
-  const readyUser = await waitForFirebaseAuthReady();
-  const isStorageReady = readyUser || auth.currentUser ? await isFirebaseStorageReachable() : false;
-
-  if (isStorageReady) {
-    try {
-      const { ref, uploadBytesResumable, getDownloadURL } = await loadStorage();
-      const storageRef = ref(storage, filename);
-      const uploadTask = uploadBytesResumable(storageRef, uploadBlob, {
-        contentType: optimizedResult.mimeType,
-        cacheControl: 'public, max-age=31536000',
-      });
-
-      if (onProgress) {
-        uploadTask.on('state_changed', (snapshot) => {
-          if (snapshot.totalBytes > 0) {
-            const rawPercent = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 100);
-            onProgress(
-              Math.min(99, Math.max(5, rawPercent)),
-              snapshot.bytesTransferred,
-              snapshot.totalBytes,
-              optimizedResult.statusNote
-            );
-          }
-        });
-      }
-
-      const snapshot = await uploadTask;
-      const downloadUrl = await getDownloadURL(snapshot.ref);
-      storageBucketReachable = true;
-      if (onProgress) onProgress(100, uploadBlob.size, uploadBlob.size);
-      return downloadUrl;
-    } catch (storageErr: any) {
-      console.warn('[Firebase Storage Notice] Using high-speed direct upload route:', storageErr?.message || storageErr);
-      storageBucketReachable = false;
-    }
-  }
-
-  const base64Data = await readBlobAsDataUrl(uploadBlob);
-  const sendXhrUpload = async (forceRefresh: boolean) => {
-    const authHeaders = await getAdminAuthHeaders(forceRefresh);
-    return new Promise<{ status: number; statusText: string; data: any }>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', '/api/upload-vehicle-image', true);
-      xhr.withCredentials = true;
-      xhr.setRequestHeader('Content-Type', 'application/json');
-      Object.entries(authHeaders).forEach(([k, v]) => {
-        xhr.setRequestHeader(k, v);
-      });
-
-      if (xhr.upload && onProgress) {
-        xhr.upload.onprogress = (e) => {
-          if (e.lengthComputable && e.total > 0) {
-            const rawPercent = Math.round((e.loaded / e.total) * 100);
-            onProgress(
-              Math.min(99, Math.max(10, rawPercent)),
-              e.loaded,
-              e.total,
-              optimizedResult.statusNote
-            );
-          }
-        };
-      }
-
-      xhr.onload = () => {
-        let parsed: any = {};
-        try {
-          parsed = JSON.parse(xhr.responseText);
-        } catch {}
-        resolve({ status: xhr.status, statusText: xhr.statusText, data: parsed });
-      };
-
-      xhr.onerror = () => reject(new Error('Network error during photo upload. Please check your connection.'));
-      xhr.ontimeout = () => reject(new Error('Upload timed out. Please retry.'));
-      xhr.timeout = 45000;
-
-      xhr.send(
-        JSON.stringify({
-          vehicleId: cleanId,
-          base64Data,
-          filename: `img_${index + 1}.${fileExt}`,
-        })
-      );
-    });
-  };
-
-  let uploadRes = await sendXhrUpload(false);
-  if (uploadRes.status === 401) {
-    uploadRes = await sendXhrUpload(true);
-  }
-  if (uploadRes.status >= 200 && uploadRes.status < 300) {
-    if (uploadRes.data?.url) {
-      if (onProgress) onProgress(100, uploadBlob.size, uploadBlob.size);
-      return uploadRes.data.url;
-    }
-    throw new Error('Server did not return a valid photo URL');
-  }
-  throw new Error(
-    uploadRes.data?.error || `Upload failed with HTTP ${uploadRes.status}: ${uploadRes.statusText}`
-  );
+  const result = await uploadVehicleImageWithRecovery({
+    file,
+    vehicleId,
+    slotIndex: index,
+    onProgress: (pct, transferred, total, note) => {
+      onProgress?.(pct, transferred, total, note);
+    },
+  });
+  return result.secureUrl;
 }
 
 export type VehiclePhotoUploadStage =
@@ -2119,14 +2011,16 @@ export type VehiclePhotoUploadStage =
   | 'done';
 
 export type VehiclePhotoUploadProvider =
-  | 'firebase'
   | 'cloudinary'
+  | 'imgbb'
+  | 'firebase'
   | 'local-server';
 
 export interface UnifiedPhotoUploadResult {
   secureUrl: string;
   publicId: string;
   provider: VehiclePhotoUploadProvider;
+  deleteUrl?: string;
   storageBucket?: string;
   storagePath?: string;
   folder?: string;
@@ -2351,7 +2245,10 @@ export async function uploadVehicleImageToCloudinary(params: {
 
   const signRes = await fetchWithAdminAuth('/api/cloudinary?action=sign', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'JiteAdmin',
+    },
     body: JSON.stringify({
       vehicleId: cleanId,
       slot: slotIndex + 1,
@@ -2363,15 +2260,13 @@ export async function uploadVehicleImageToCloudinary(params: {
 
   const signData = await signRes.json().catch(() => ({}));
   if (!signRes.ok) {
-    if (signData?.code === 'CLOUDINARY_NOT_CONFIGURED') {
-      throw new Error(
-        signData.error ||
-          'Cloudinary environment variables are not configured on the server yet.'
-      );
-    }
-    throw new Error(
-      signData?.error || `Failed to authorize Cloudinary upload (HTTP ${signRes.status}).`
+    const err = new Error(
+      signData?.code === 'CLOUDINARY_NOT_CONFIGURED'
+        ? signData.error || 'Cloudinary server credentials are not configured yet.'
+        : signData?.error || `Failed to authorize Cloudinary upload (HTTP ${signRes.status}).`
     );
+    (err as any).code = signData?.code || '';
+    throw err;
   }
 
   if (aborted) {
@@ -2481,6 +2376,75 @@ export async function uploadVehicleImageToCloudinary(params: {
   });
 }
 
+export interface FirebaseStorageUploadStatus {
+  configured: boolean;
+  bucketEnabled: boolean;
+  hasAuthToken: boolean;
+  tokenType: 'direct-sdk' | 'firebase-id-token' | 'service-account' | 'none';
+  bucket: string;
+  projectId: string;
+  folderTemplate: string;
+  probeStatus?: number;
+  maxFileSizeBytes: number;
+  message: string;
+  setupSteps: string[];
+}
+
+export async function getFirebaseStorageStatus(): Promise<FirebaseStorageUploadStatus> {
+  try {
+    const { auth } = await loadFirebaseCore();
+    const res = await fetchWithAdminAuth('/api/firebase-storage?action=status', {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      const hasDirectSdk = Boolean(auth.currentUser && data?.bucketEnabled);
+      return {
+        configured: Boolean(data?.configured || hasDirectSdk),
+        bucketEnabled: Boolean(data?.bucketEnabled),
+        hasAuthToken: Boolean(data?.hasAuthToken || auth.currentUser),
+        tokenType: hasDirectSdk ? 'direct-sdk' : data?.tokenType || 'none',
+        bucket: String(data?.bucket || ''),
+        projectId: String(data?.projectId || ''),
+        folderTemplate:
+          String(data?.folderTemplate || 'Jite-Auto-Deals/Vehicles/{vehicleId}/Vehicle-Images/'),
+        probeStatus: typeof data?.probeStatus === 'number' ? data.probeStatus : undefined,
+        maxFileSizeBytes: Number(data?.maxFileSizeBytes) || 15 * 1024 * 1024,
+        message: hasDirectSdk
+          ? 'Firebase Storage is ready for direct vehicle image uploads.'
+          : String(data?.message || 'Unable to verify Firebase Storage configuration.'),
+        setupSteps: hasDirectSdk ? [] : Array.isArray(data?.setupSteps) ? data.setupSteps : [],
+      };
+    }
+    return {
+      configured: false,
+      bucketEnabled: false,
+      hasAuthToken: Boolean(auth.currentUser),
+      tokenType: 'none',
+      bucket: '',
+      projectId: '',
+      folderTemplate: 'Jite-Auto-Deals/Vehicles/{vehicleId}/Vehicle-Images/',
+      maxFileSizeBytes: 15 * 1024 * 1024,
+      message: data?.error || `Failed to verify Firebase Storage status (HTTP ${res.status}).`,
+      setupSteps: [],
+    };
+  } catch (err: any) {
+    return {
+      configured: false,
+      bucketEnabled: false,
+      hasAuthToken: false,
+      tokenType: 'none',
+      bucket: '',
+      projectId: '',
+      folderTemplate: 'Jite-Auto-Deals/Vehicles/{vehicleId}/Vehicle-Images/',
+      maxFileSizeBytes: 15 * 1024 * 1024,
+      message: err?.message || 'Network error while checking Firebase Storage status.',
+      setupSteps: [],
+    };
+  }
+}
+
 async function uploadVehicleImageToFirebaseStorage(params: {
   file: File | Blob;
   vehicleId: string;
@@ -2499,7 +2463,8 @@ async function uploadVehicleImageToFirebaseStorage(params: {
   const cleanId = normalizeUploadVehicleId(vehicleId);
   const uploadBlob = preOptimized.blob;
   const format = resolveImageFormatFromMime(preOptimized.mimeType, (file as File).name);
-  const storagePath = `vehicle-images/${cleanId}/img_${slotIndex + 1}_${Date.now()}_${Math.random()
+  const folder = `Jite-Auto-Deals/Vehicles/${cleanId}/Vehicle-Images`;
+  const storagePath = `${folder}/img_${slotIndex + 1}_${Date.now()}_${Math.random()
     .toString(36)
     .substring(2, 8)}.${format}`;
 
@@ -2549,6 +2514,7 @@ async function uploadVehicleImageToFirebaseStorage(params: {
       provider: 'firebase',
       storageBucket: storage.app.options.storageBucket || undefined,
       storagePath,
+      folder,
       width: preOptimized.width || undefined,
       height: preOptimized.height || undefined,
       bytes: uploadBlob.size,
@@ -2567,11 +2533,17 @@ async function uploadVehicleImageToFirebaseStorage(params: {
     if (String(err?.code || '') === 'storage/unauthorized' && auth.currentUser) {
       return await runAttempt(true);
     }
+    if (String(err?.code || '') === 'storage/bucket-not-found' || String(err?.message || '').includes('404')) {
+      storageBucketReachable = false;
+      throw new Error(
+        `Firebase Storage bucket is not enabled yet. Enable Build → Storage in Firebase Console and publish storage.rules.`
+      );
+    }
     throw err;
   }
 }
 
-async function uploadVehicleImageToLocalServer(params: {
+async function uploadVehicleImageViaFirebaseProxy(params: {
   file: File | Blob;
   vehicleId: string;
   slotIndex: number;
@@ -2606,7 +2578,7 @@ async function uploadVehicleImageToLocalServer(params: {
     });
   }
 
-  onProgress?.(12, 0, uploadBlob.size, preOptimized.statusNote, 'signing');
+  onProgress?.(10, 0, uploadBlob.size, 'Preparing photo for Firebase Storage...', 'signing');
   const base64Data = await readBlobAsDataUrl(uploadBlob);
   if (aborted) throw new Error('Upload cancelled.');
 
@@ -2615,9 +2587,10 @@ async function uploadVehicleImageToLocalServer(params: {
     return new Promise<{ status: number; data: any }>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       activeXhr = xhr;
-      xhr.open('POST', '/api/upload-vehicle-image', true);
+      xhr.open('POST', '/api/firebase-storage?action=upload', true);
       xhr.withCredentials = true;
       xhr.setRequestHeader('Content-Type', 'application/json');
+      xhr.setRequestHeader('X-Requested-With', 'JiteAdmin');
       if (authHeaders['Authorization']) {
         xhr.setRequestHeader('Authorization', authHeaders['Authorization']);
       }
@@ -2629,7 +2602,7 @@ async function uploadVehicleImageToLocalServer(params: {
       if (xhr.upload && onProgress) {
         xhr.upload.onprogress = (evt) => {
           if (evt.lengthComputable && evt.total > 0) {
-            const pct = Math.min(98, Math.max(18, Math.round((evt.loaded / evt.total) * 100)));
+            const pct = Math.min(96, Math.max(15, Math.round((evt.loaded / evt.total) * 100)));
             onProgress(pct, evt.loaded, evt.total, preOptimized.statusNote, 'uploading');
           }
         };
@@ -2651,50 +2624,346 @@ async function uploadVehicleImageToLocalServer(params: {
 
       xhr.onerror = () => {
         activeXhr = null;
-        reject(new Error('Network error during server image upload.'));
+        reject(new Error('Network error while uploading to Firebase Storage.'));
       };
 
       xhr.ontimeout = () => {
         activeXhr = null;
-        reject(new Error('Server image upload timed out.'));
+        reject(new Error('Firebase Storage upload timed out. Please retry.'));
       };
 
       xhr.send(
         JSON.stringify({
           vehicleId: cleanId,
+          slotIndex,
+          mimeType: preOptimized.mimeType || 'image/jpeg',
           base64Data,
-          filename: `img_${slotIndex + 1}.${format}`,
         })
       );
     });
   };
 
-  onProgress?.(18, 0, uploadBlob.size, preOptimized.statusNote, 'uploading');
+  onProgress?.(15, 0, uploadBlob.size, preOptimized.statusNote, 'uploading');
   let res = await sendUpload(false);
   if (res.status === 401 && !aborted) {
     res = await sendUpload(true);
   }
-  if (res.status < 200 || res.status >= 300 || !res.data?.url) {
-    throw new Error(res.data?.error || `Server upload failed (HTTP ${res.status}).`);
+  if (res.status < 200 || res.status >= 300 || !res.data?.secureUrl) {
+    const err = new Error(res.data?.error || `Firebase Storage upload failed (HTTP ${res.status}).`);
+    (err as any).code = res.data?.code || '';
+    throw err;
   }
 
+  storageBucketReachable = true;
   onProgress?.(100, uploadBlob.size, uploadBlob.size, preOptimized.statusNote, 'done');
   return {
-    secureUrl: res.data.url,
+    secureUrl: res.data.secureUrl,
     publicId: res.data.publicId || res.data.storagePath || '',
-    provider: (res.data.provider as VehiclePhotoUploadProvider) || 'local-server',
-    storageBucket: res.data.storageBucket || 'local-uploads',
-    storagePath: res.data.storagePath || res.data.publicId || '',
+    provider: 'firebase',
+    storageBucket: res.data.storageBucket || undefined,
+    storagePath: res.data.storagePath || '',
+    folder: res.data.folder || `Jite-Auto-Deals/Vehicles/${cleanId}/Vehicle-Images`,
     width: preOptimized.width || undefined,
     height: preOptimized.height || undefined,
-    bytes: Number(res.data.size) || uploadBlob.size,
-    format: res.data.mimeType ? resolveImageFormatFromMime(res.data.mimeType) : format,
-    uploadedAt: new Date().toISOString(),
+    bytes: Number(res.data.bytes) || uploadBlob.size,
+    format: res.data.format || format,
+    uploadedAt: res.data.uploadedAt || new Date().toISOString(),
     statusNote: preOptimized.statusNote,
   };
 }
 
+export interface ImgbbUploadStatus {
+  provider: 'imgbb';
+  configured: boolean;
+  keyConfigured: boolean;
+  missing: string[];
+  maxFileSizeBytes: number;
+  allowedFormats: string[];
+  error?: string;
+}
+
+export interface AllImageProviderStatuses {
+  cloudinary: CloudinaryUploadStatus;
+  imgbb: ImgbbUploadStatus;
+  firebase: FirebaseStorageUploadStatus;
+  anyConfigured: boolean;
+  preferredProvider: ImageHostingProvider;
+  activeAutoProvider: 'cloudinary' | 'imgbb' | 'firebase' | null;
+}
+
+export async function getImgbbUploadStatus(): Promise<ImgbbUploadStatus> {
+  try {
+    const res = await fetchWithAdminAuth('/api/imgbb?action=status', {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return {
+        provider: 'imgbb',
+        configured: false,
+        keyConfigured: false,
+        missing: ['IMGBB_API_KEY'],
+        maxFileSizeBytes: 15 * 1024 * 1024,
+        allowedFormats: ['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif'],
+        error: data?.error || `Failed to check ImgBB status (HTTP ${res.status}).`,
+      };
+    }
+    return {
+      provider: 'imgbb',
+      configured: Boolean(data?.configured),
+      keyConfigured: Boolean(data?.keyConfigured),
+      missing: Array.isArray(data?.missing) ? data.missing : [],
+      maxFileSizeBytes: Number(data?.maxFileSizeBytes) || 15 * 1024 * 1024,
+      allowedFormats: Array.isArray(data?.allowedFormats)
+        ? data.allowedFormats
+        : ['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif'],
+    };
+  } catch (err: any) {
+    return {
+      provider: 'imgbb',
+      configured: false,
+      keyConfigured: false,
+      missing: ['IMGBB_API_KEY'],
+      maxFileSizeBytes: 15 * 1024 * 1024,
+      allowedFormats: ['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif'],
+      error: err?.message || 'Network error while checking ImgBB status.',
+    };
+  }
+}
+
+export async function getAllImageProviderStatuses(
+  preferredProviderOverride?: ImageHostingProvider
+): Promise<AllImageProviderStatuses> {
+  const preferredProvider: ImageHostingProvider =
+    preferredProviderOverride || getBusinessSettings().preferredImageProvider || 'auto';
+
+  const [cloudinarySettled, imgbbSettled, firebaseSettled] = await Promise.allSettled([
+    getCloudinaryUploadStatus(),
+    getImgbbUploadStatus(),
+    getFirebaseStorageStatus(),
+  ]);
+
+  const cloudinary: CloudinaryUploadStatus =
+    cloudinarySettled.status === 'fulfilled'
+      ? cloudinarySettled.value
+      : {
+          configured: false,
+          cloudNameConfigured: false,
+          apiKeyConfigured: false,
+          apiSecretConfigured: false,
+          uploadPresetConfigured: false,
+          cloudName: '',
+          missing: ['CLOUDINARY_CLOUD_NAME', 'CLOUDINARY_API_KEY', 'CLOUDINARY_API_SECRET'],
+          folderPattern: 'Jite-Auto-Deals/Vehicles/{vehicleId}/Vehicle-Images',
+          maxFileSizeBytes: 15 * 1024 * 1024,
+          allowedFormats: ['jpg', 'jpeg', 'png', 'webp', 'avif'],
+        };
+
+  const imgbb: ImgbbUploadStatus =
+    imgbbSettled.status === 'fulfilled'
+      ? imgbbSettled.value
+      : {
+          provider: 'imgbb',
+          configured: false,
+          keyConfigured: false,
+          missing: ['IMGBB_API_KEY'],
+          maxFileSizeBytes: 15 * 1024 * 1024,
+          allowedFormats: ['jpg', 'jpeg', 'png', 'webp', 'avif', 'gif'],
+        };
+
+  const firebase: FirebaseStorageUploadStatus =
+    firebaseSettled.status === 'fulfilled'
+      ? firebaseSettled.value
+      : {
+          configured: false,
+          bucketEnabled: false,
+          hasAuthToken: false,
+          tokenType: 'none',
+          bucket: '',
+          projectId: '',
+          folderTemplate: 'Jite-Auto-Deals/Vehicles/{vehicleId}/Vehicle-Images/',
+          maxFileSizeBytes: 15 * 1024 * 1024,
+          message: 'Unable to check Firebase Storage status.',
+          setupSteps: [],
+        };
+
+  const activeAutoProvider: 'cloudinary' | 'imgbb' | 'firebase' | null = cloudinary.configured
+    ? 'cloudinary'
+    : imgbb.configured
+      ? 'imgbb'
+      : firebase.configured
+        ? 'firebase'
+        : null;
+
+  return {
+    cloudinary,
+    imgbb,
+    firebase,
+    anyConfigured: Boolean(cloudinary.configured || imgbb.configured || firebase.configured),
+    preferredProvider,
+    activeAutoProvider,
+  };
+}
+
+function blobToBase64DataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Failed to encode image for upload.'));
+      }
+    };
+    reader.onerror = () => reject(new Error('Failed to read image file for upload.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function uploadVehicleImageViaImgbb(params: {
+  file: File | Blob;
+  vehicleId: string;
+  slotIndex: number;
+  preOptimized: OptimizedImageResult;
+  onProgress?: (
+    progressPercent: number,
+    bytesTransferred?: number,
+    totalBytes?: number,
+    statusNote?: string,
+    stage?: VehiclePhotoUploadStage
+  ) => void;
+  onRegisterAbort?: (abortFn: () => void) => void;
+}): Promise<UnifiedPhotoUploadResult> {
+  const { file, vehicleId, slotIndex, preOptimized, onProgress, onRegisterAbort } = params;
+  const cleanId = normalizeUploadVehicleId(vehicleId);
+  const uploadBlob = preOptimized.blob;
+
+  if (uploadBlob.size > 15 * 1024 * 1024) {
+    const err = new Error('Image exceeds the 15MB maximum upload limit even after optimization.');
+    (err as any).code = 'FILE_TOO_LARGE';
+    throw err;
+  }
+
+  let aborted = false;
+  let activeXhr: XMLHttpRequest | null = null;
+  if (onRegisterAbort) {
+    onRegisterAbort(() => {
+      aborted = true;
+      if (activeXhr) {
+        try {
+          activeXhr.abort();
+        } catch {}
+      }
+    });
+  }
+
+  onProgress?.(10, 0, uploadBlob.size, preOptimized.statusNote || 'Preparing upload...', 'signing');
+  const dataUrl = await blobToBase64DataUrl(uploadBlob);
+  if (aborted) throw new Error('Upload cancelled.');
+
+  const payloadBody = JSON.stringify({
+    vehicleId: cleanId,
+    slot: slotIndex + 1,
+    fileName: (file as File).name || `vehicle_photo_${slotIndex + 1}.jpg`,
+    mimeType: preOptimized.mimeType || (file as File).type || 'image/jpeg',
+    imageBase64: dataUrl,
+  });
+
+  const authHeaders = await getAdminAuthHeaders(false);
+
+  onProgress?.(18, 0, uploadBlob.size, preOptimized.statusNote || 'Uploading to ImgBB...', 'uploading');
+
+  return new Promise<UnifiedPhotoUploadResult>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    activeXhr = xhr;
+    xhr.open('POST', '/api/imgbb?action=upload', true);
+    xhr.withCredentials = true;
+    xhr.timeout = 90000;
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.setRequestHeader('X-Requested-With', 'JiteAdmin');
+    Object.entries(authHeaders).forEach(([k, v]) => {
+      if (k.toLowerCase() !== 'content-type' && v) {
+        try {
+          xhr.setRequestHeader(k, v);
+        } catch {}
+      }
+    });
+
+    if (xhr.upload && onProgress) {
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && evt.total > 0) {
+          const pct = Math.min(92, Math.max(18, Math.round((evt.loaded / evt.total) * 90)));
+          onProgress(pct, evt.loaded, evt.total, preOptimized.statusNote, 'uploading');
+        }
+      };
+    }
+
+    xhr.onload = () => {
+      activeXhr = null;
+      let json: any = {};
+      try {
+        json = JSON.parse(xhr.responseText || '{}');
+      } catch {}
+
+      if (xhr.status >= 200 && xhr.status < 300 && json?.success && json?.secureUrl) {
+        onProgress?.(100, uploadBlob.size, uploadBlob.size, preOptimized.statusNote, 'done');
+        resolve({
+          secureUrl: json.secureUrl,
+          publicId: json.publicId || `imgbb_${Date.now()}`,
+          provider: 'imgbb',
+          deleteUrl: json.deleteUrl || '',
+          folder: json.folder || `Jite-Auto-Deals/Vehicles/${cleanId}/Vehicle-Images`,
+          width: typeof json.width === 'number' ? json.width : preOptimized.width || undefined,
+          height: typeof json.height === 'number' ? json.height : preOptimized.height || undefined,
+          bytes: typeof json.bytes === 'number' ? json.bytes : uploadBlob.size,
+          format: json.format || resolveImageFormatFromMime(preOptimized.mimeType, (file as File).name),
+          uploadedAt: json.uploadedAt || new Date().toISOString(),
+          statusNote: preOptimized.statusNote,
+        });
+        return;
+      }
+
+      const err = new Error(json?.error || `ImgBB upload failed (HTTP ${xhr.status}).`);
+      (err as any).code = json?.code || '';
+      reject(err);
+    };
+
+    xhr.onabort = () => {
+      activeXhr = null;
+      reject(new Error('Upload cancelled.'));
+    };
+
+    xhr.onerror = () => {
+      activeXhr = null;
+      reject(new Error('Network interruption while uploading to ImgBB. Please check your connection and retry.'));
+    };
+
+    xhr.ontimeout = () => {
+      activeXhr = null;
+      reject(new Error('ImgBB upload timed out. Please retry on a stable connection.'));
+    };
+
+    xhr.send(payloadBody);
+  });
+}
+
 function isNonRetryableUploadError(err: any): boolean {
+  const code = String(err?.code || '').toUpperCase();
+  if (
+    code === 'FIREBASE_STORAGE_BUCKET_NOT_ENABLED' ||
+    code === 'FIREBASE_STORAGE_CREDENTIALS_MISSING' ||
+    code === 'FIREBASE_STORAGE_PERMISSION_DENIED' ||
+    code === 'CLOUDINARY_NOT_CONFIGURED' ||
+    code === 'IMGBB_NOT_CONFIGURED' ||
+    code === 'INVALID_MIME_TYPE' ||
+    code === 'INVALID_EXTENSION' ||
+    code === 'INVALID_IMAGE_HEADER' ||
+    code === 'FILE_TOO_LARGE' ||
+    code === 'UNAUTHORIZED_ADMIN'
+  ) {
+    return true;
+  }
   const msg = String(err?.message || '').toLowerCase();
   return (
     msg.includes('cancelled') ||
@@ -2702,21 +2971,30 @@ function isNonRetryableUploadError(err: any): boolean {
     msg.includes('exceeds the 15mb') ||
     msg.includes('unsupported image') ||
     msg.includes('corrupted image') ||
-    msg.includes('unable to read photograph')
+    msg.includes('unable to read photograph') ||
+    msg.includes('not enabled yet') ||
+    msg.includes('not linked yet') ||
+    msg.includes('not configured yet') ||
+    msg.includes('credentials are not') ||
+    msg.includes('security rules') ||
+    msg.includes('bucket was not found') ||
+    msg.includes('unauthorized')
   );
 }
 
 /**
- * Unified Multi-Tier Vehicle Image Upload Engine with Automatic Token Refresh & Exponential Retry Recovery:
- * 1. Optimizes the image once (immediately skipping optimization for <= 250KB web images).
- * 2. Uploads through the active provider chain (Firebase Storage -> Cloudinary -> Local Server Dev fallback).
- * 3. Automatically refreshes administrator session tokens on 401/expired auth.
- * 4. Retries transient network errors with exponential backoff and clean `'retrying'` progress updates.
+ * Multi-Provider Vehicle Image Upload Engine with Automatic Failover & Retry:
+ * - Supports Cloudinary (signed direct upload), ImgBB (server proxy), and Firebase Storage.
+ * - Respects the administrator's selected provider from Business Settings ('auto' | 'cloudinary' | 'imgbb' | 'firebase').
+ * - In 'auto' mode, selects configured providers in order: Cloudinary -> ImgBB -> Firebase Storage.
+ * - Never requires Firebase Storage when Cloudinary or ImgBB is configured.
+ * - Preserves client-side image optimization (1920x1920, q=0.84) and real progress reporting.
  */
 export async function uploadVehicleImageWithRecovery(params: {
   file: File | Blob;
   vehicleId: string;
   slotIndex: number;
+  preferredProvider?: ImageHostingProvider;
   preferredProviders?: VehiclePhotoUploadProvider[];
   maxRetries?: number;
   onProgress?: (
@@ -2734,8 +3012,8 @@ export async function uploadVehicleImageWithRecovery(params: {
     file,
     vehicleId,
     slotIndex,
-    preferredProviders,
-    maxRetries = 3,
+    preferredProvider: explicitPreferred,
+    maxRetries = 2,
     onProgress,
     onRegisterAbort,
   } = params;
@@ -2761,39 +3039,133 @@ export async function uploadVehicleImageWithRecovery(params: {
     throw new Error('Image exceeds the 15MB maximum upload limit even after optimization.');
   }
 
-  let providers: VehiclePhotoUploadProvider[] = preferredProviders && preferredProviders.length > 0
-    ? [...preferredProviders]
-    : [];
+  const preferredMode: ImageHostingProvider =
+    explicitPreferred || getBusinessSettings().preferredImageProvider || 'auto';
 
-  if (providers.length === 0) {
-    const [fbRes, clRes, localRes] = await Promise.allSettled([
-      (async () => {
-        const { auth } = await loadFirebaseCore();
-        if (!auth.currentUser) return false;
-        return isFirebaseStorageReachable();
-      })(),
-      getCloudinaryUploadStatus(),
-      isLocalServerUploadAvailable(),
-    ]);
-    const fbOk = fbRes.status === 'fulfilled' ? fbRes.value : false;
-    const cl = clRes.status === 'fulfilled' ? clRes.value : null;
-    const localOk = localRes.status === 'fulfilled' ? localRes.value : false;
+  const statuses = await getAllImageProviderStatuses(preferredMode);
+  if (aborted) throw new Error('Upload cancelled.');
 
-    if (fbOk) providers.push('firebase');
-    if (cl?.configured) providers.push('cloudinary');
-    if (localOk) providers.push('local-server');
+  const candidateOrder: Array<'cloudinary' | 'imgbb' | 'firebase'> = [];
+  if (preferredMode === 'cloudinary') {
+    if (!statuses.cloudinary.configured) {
+      const err = new Error(
+        'Cloudinary is selected in Image Hosting settings, but CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET are not configured yet. Add them in Settings → Secrets or switch to another configured provider.'
+      );
+      (err as any).code = 'CLOUDINARY_NOT_CONFIGURED';
+      throw err;
+    }
+    candidateOrder.push('cloudinary');
+  } else if (preferredMode === 'imgbb') {
+    if (!statuses.imgbb.configured) {
+      const err = new Error(
+        'ImgBB is selected in Image Hosting settings, but IMGBB_API_KEY is not configured yet. Add IMGBB_API_KEY in Settings → Secrets or switch to another configured provider.'
+      );
+      (err as any).code = 'IMGBB_NOT_CONFIGURED';
+      throw err;
+    }
+    candidateOrder.push('imgbb');
+  } else if (preferredMode === 'firebase') {
+    if (!statuses.firebase.configured) {
+      const err = new Error(
+        statuses.firebase.message ||
+          'Firebase Storage is selected, but it is not enabled yet. Enable Build → Storage in Firebase Console or switch Image Hosting to ImgBB / Cloudinary.'
+      );
+      (err as any).code = 'FIREBASE_STORAGE_BUCKET_NOT_ENABLED';
+      throw err;
+    }
+    candidateOrder.push('firebase');
+  } else {
+    // Auto mode: prioritize actually configured providers (Cloudinary -> ImgBB -> Firebase Storage)
+    if (statuses.cloudinary.configured) candidateOrder.push('cloudinary');
+    if (statuses.imgbb.configured) candidateOrder.push('imgbb');
+    if (statuses.firebase.configured) candidateOrder.push('firebase');
   }
 
-  if (providers.length === 0) {
-    throw new Error(
-      'No cloud image storage is configured yet. Enable Firebase Storage or Cloudinary credentials, or paste a Cloudinary/ImgBB link below.'
+  if (candidateOrder.length === 0) {
+    const err = new Error(
+      'No image hosting provider is configured yet. Add IMGBB_API_KEY (for ImgBB) or CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET (for Cloudinary) in Settings → Secrets, or enable Firebase Storage in Firebase Console.'
     );
+    (err as any).code = 'IMGBB_NOT_CONFIGURED';
+    throw err;
   }
 
   let lastProgressPct = 10;
-  let lastError: Error = new Error('Upload failed.');
+  let lastError: Error = new Error('Vehicle image upload failed.');
 
-  for (const provider of providers) {
+  const executeProvider = async (
+    provider: 'cloudinary' | 'imgbb' | 'firebase',
+    wrappedProgress: (
+      pct: number,
+      transferred?: number,
+      total?: number,
+      note?: string,
+      stage?: VehiclePhotoUploadStage
+    ) => void
+  ): Promise<UnifiedPhotoUploadResult> => {
+    if (provider === 'cloudinary') {
+      const cloudRes = await uploadVehicleImageToCloudinary({
+        file,
+        vehicleId,
+        slotIndex,
+        preOptimized: optimizedResult,
+        onProgress: wrappedProgress,
+        onRegisterAbort: (fn) => {
+          innerAbort = fn;
+        },
+      });
+      return {
+        secureUrl: cloudRes.secureUrl,
+        publicId: cloudRes.publicId,
+        provider: 'cloudinary',
+        folder: cloudRes.folder,
+        width: cloudRes.width,
+        height: cloudRes.height,
+        bytes: cloudRes.bytes,
+        format: cloudRes.format,
+        uploadedAt: cloudRes.uploadedAt,
+        statusNote: cloudRes.statusNote,
+      };
+    }
+
+    if (provider === 'imgbb') {
+      return uploadVehicleImageViaImgbb({
+        file,
+        vehicleId,
+        slotIndex,
+        preOptimized: optimizedResult,
+        onProgress: wrappedProgress,
+        onRegisterAbort: (fn) => {
+          innerAbort = fn;
+        },
+      });
+    }
+
+    const { auth } = await loadFirebaseCore();
+    const canTryDirectSdk = Boolean(auth.currentUser) && (await isFirebaseStorageReachable());
+    return canTryDirectSdk
+      ? uploadVehicleImageToFirebaseStorage({
+          file,
+          vehicleId,
+          slotIndex,
+          preOptimized: optimizedResult,
+          onProgress: wrappedProgress,
+          onRegisterAbort: (fn) => {
+            innerAbort = fn;
+          },
+        })
+      : uploadVehicleImageViaFirebaseProxy({
+          file,
+          vehicleId,
+          slotIndex,
+          preOptimized: optimizedResult,
+          onProgress: wrappedProgress,
+          onRegisterAbort: (fn) => {
+            innerAbort = fn;
+          },
+        });
+  };
+
+  for (const provider of candidateOrder) {
     for (let attempt = 1; attempt <= maxRetries; attempt++) {
       if (aborted) throw new Error('Upload cancelled.');
 
@@ -2810,58 +3182,23 @@ export async function uploadVehicleImageWithRecovery(params: {
           onProgress?.(pct, transferred, total, note, stage, attempt, maxRetries);
         };
 
-        if (provider === 'cloudinary') {
-          const r = await uploadVehicleImageToCloudinary({
-            file,
-            vehicleId,
-            slotIndex,
-            preOptimized: optimizedResult,
-            onProgress: wrappedProgress,
-            onRegisterAbort: (fn) => {
-              innerAbort = fn;
-            },
-          });
-          await notifyAdminActivityPulse();
-          return { ...r, provider: 'cloudinary' };
-        }
-
-        if (provider === 'firebase') {
-          const r = await uploadVehicleImageToFirebaseStorage({
-            file,
-            vehicleId,
-            slotIndex,
-            preOptimized: optimizedResult,
-            onProgress: wrappedProgress,
-            onRegisterAbort: (fn) => {
-              innerAbort = fn;
-            },
-          });
-          await notifyAdminActivityPulse();
-          return r;
-        }
-
-        const r = await uploadVehicleImageToLocalServer({
-          file,
-          vehicleId,
-          slotIndex,
-          preOptimized: optimizedResult,
-          onProgress: wrappedProgress,
-          onRegisterAbort: (fn) => {
-            innerAbort = fn;
-          },
-        });
+        const result = await executeProvider(provider, wrappedProgress);
         await notifyAdminActivityPulse();
-        return r;
+        return result;
       } catch (err: any) {
         if (aborted || String(err?.message || '').toLowerCase().includes('cancelled')) {
           throw new Error('Upload cancelled.');
         }
         lastError = err instanceof Error ? err : new Error(String(err || 'Upload failed'));
         if (isNonRetryableUploadError(lastError)) {
+          // If in auto mode and another configured provider remains, fall through to it
+          if (preferredMode === 'auto' && provider !== candidateOrder[candidateOrder.length - 1]) {
+            break;
+          }
           throw lastError;
         }
         if (attempt < maxRetries) {
-          const delayMs = 500 * Math.pow(2, attempt - 1);
+          const delayMs = 450 * Math.pow(2, attempt - 1);
           onProgress?.(
             Math.max(10, lastProgressPct),
             0,
@@ -2887,6 +3224,31 @@ export async function uploadVehicleImageWithRecovery(params: {
   throw lastError;
 }
 
+export async function deleteVehicleFirebaseStorageAssets(params: {
+  vehicleId: string;
+  storagePaths?: string[];
+  imageUrls?: string[];
+}): Promise<{
+  success: boolean;
+  deleted: string[];
+  skippedShared: string[];
+  notConfigured?: boolean;
+}> {
+  const res = await fetchWithAdminAuth('/api/firebase-storage?action=delete', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'JiteAdmin',
+    },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Firebase Storage cleanup failed (HTTP ${res.status}).`);
+  }
+  return data;
+}
+
 export async function deleteVehicleCloudinaryAssets(params: {
   vehicleId: string;
   publicIds?: string[];
@@ -2901,6 +3263,7 @@ export async function deleteVehicleCloudinaryAssets(params: {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      'X-Requested-With': 'JiteAdmin',
     },
     body: JSON.stringify(params),
   });
@@ -2912,7 +3275,7 @@ export async function deleteVehicleCloudinaryAssets(params: {
 }
 
 /**
- * Uploads a base64 Data URL string to Firebase Storage or direct CDN with progress tracking.
+ * Uploads a base64 Data URL string exclusively to Firebase Storage with progress tracking.
  */
 export async function uploadVehicleImageDataUrl(
   dataUrl: string,
@@ -2920,9 +3283,9 @@ export async function uploadVehicleImageDataUrl(
   index: number,
   onProgress?: (progressPercent: number) => void
 ): Promise<string> {
-  const cleanId = (vehicleId || 'car').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const cleanId = normalizeUploadVehicleId(vehicleId);
   const uniqueId = `${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-  const filename = `vehicle-images/${cleanId}/img_${index + 1}_${uniqueId}.jpg`;
+  const storagePath = `Jite-Auto-Deals/Vehicles/${cleanId}/Vehicle-Images/img_${index + 1}_${uniqueId}.jpg`;
 
   const { auth, storage, waitForFirebaseAuthReady } = await loadFirebaseCore();
   const readyUser = await waitForFirebaseAuthReady();
@@ -2931,7 +3294,7 @@ export async function uploadVehicleImageDataUrl(
   if (isStorageReady) {
     try {
       const { ref, uploadString, getDownloadURL } = await loadStorage();
-      const storageRef = ref(storage, filename);
+      const storageRef = ref(storage, storagePath);
       const snapshot = await uploadString(storageRef, dataUrl, 'data_url', {
         contentType: 'image/jpeg',
         cacheControl: 'public, max-age=31536000',
@@ -2945,15 +3308,17 @@ export async function uploadVehicleImageDataUrl(
     }
   }
 
-  const response = await fetchWithAdminAuth('/api/upload-vehicle-image', {
+  const response = await fetchWithAdminAuth('/api/firebase-storage?action=upload', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      'X-Requested-With': 'JiteAdmin',
     },
     body: JSON.stringify({
       vehicleId: cleanId,
+      slotIndex: index,
+      mimeType: 'image/jpeg',
       base64Data: dataUrl,
-      filename: `img_${index + 1}.jpg`,
     }),
   });
 
@@ -2963,8 +3328,12 @@ export async function uploadVehicleImageDataUrl(
   }
 
   const data = await response.json();
+  const uploadedUrl = data?.secureUrl || data?.url;
+  if (!uploadedUrl) {
+    throw new Error(`Firebase Storage did not return a download URL for photo ${index + 1}.`);
+  }
   if (onProgress) onProgress(100);
-  return data.url;
+  return uploadedUrl;
 }
 
 /**
@@ -3795,6 +4164,7 @@ export const DEFAULT_BUSINESS_SETTINGS: BusinessSettings = {
   googlePlaceId: '',
   homepageCtaText: 'Talk to a Vehicle Consultant',
   footerText: '© 2026 Jite Auto Deals. All rights reserved. Vehicle Consultancy in Nigeria.',
+  preferredImageProvider: 'auto',
   updatedAt: new Date().toISOString(),
 };
 

@@ -11,7 +11,10 @@ service firebase.storage {
         request.auth.token.email_verified == true &&
         (
           request.auth.token.admin == true ||
-          firestore.exists(/databases/ai-studio-jiteautodeals-74aa2960-b1e2-41ac-9714-42ee44c5712a/documents/admins/$(request.auth.uid))
+          (
+            firestore.exists(/databases/ai-studio-jiteautodeals-74aa2960-b1e2-41ac-9714-42ee44c5712a/documents/admins/$(request.auth.uid)) &&
+            firestore.get(/databases/ai-studio-jiteautodeals-74aa2960-b1e2-41ac-9714-42ee44c5712a/documents/admins/$(request.auth.uid)).data.get('active', true) == true
+          )
         );
     }
 
@@ -22,7 +25,16 @@ service firebase.storage {
         request.resource.contentType.matches('image/.*');
     }
 
-    // Direct Vehicle Photographs Storage Path
+    // Primary Vehicle Photographs Storage Path
+    match /Jite-Auto-Deals/Vehicles/{vehicleId}/Vehicle-Images/{allPaths=**} {
+      // Public visitors can view vehicle photographs
+      allow read: if true;
+      // Only verified active administrators can upload, replace, or delete photographs
+      allow create, update: if isAuthorizedStorageAdmin() && isValidImageUpload();
+      allow delete: if isAuthorizedStorageAdmin();
+    }
+
+    // Legacy Vehicle Photographs Storage Path (kept for existing assets)
     match /vehicle-images/{vehicleId}/{allPaths=**} {
       // Public visitors can view vehicle photographs
       allow read: if true;

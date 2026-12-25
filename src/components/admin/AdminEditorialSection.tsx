@@ -11,6 +11,8 @@ import {
   ArrowDown,
   Eye,
   EyeOff,
+  Upload,
+  Loader2,
 } from 'lucide-react';
 import { EditorialCategory, EditorialPost } from '../../types';
 import { recordAdminAuditLog } from '../../services/adminAudit';
@@ -19,6 +21,7 @@ import {
   fetchEditorialPosts,
   saveEditorialPostsToFirestore,
   DEFAULT_EDITORIAL_POSTS,
+  uploadVehicleImageWithRecovery,
 } from '../../utils';
 
 const CATEGORIES: EditorialCategory[] = [
@@ -33,6 +36,8 @@ export default function AdminEditorialSection() {
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [uploadingPostId, setUploadingPostId] = useState<string | null>(null);
 
   useEffect(() => {
     fetchEditorialPosts().then((loaded) => {
@@ -107,8 +112,32 @@ export default function AdminEditorialSection() {
   };
 
   const handleResetDefaults = () => {
+    if (!confirmReset) {
+      setConfirmReset(true);
+      setTimeout(() => setConfirmReset(false), 5000);
+      return;
+    }
     setPosts(DEFAULT_EDITORIAL_POSTS);
+    setConfirmReset(false);
     setSaveSuccess(false);
+  };
+
+  const handleUploadImage = async (postId: string, file: File | null) => {
+    if (!file) return;
+    setUploadingPostId(postId);
+    setSaveError(null);
+    try {
+      const result = await uploadVehicleImageWithRecovery({
+        file,
+        vehicleId: `editorial-${postId}`,
+        slotIndex: 0,
+      });
+      handleFieldChange(postId, 'imageUrl', result.secureUrl);
+    } catch (err: any) {
+      setSaveError(err?.message || 'Failed to upload editorial cover image.');
+    } finally {
+      setUploadingPostId(null);
+    }
   };
 
   return (
@@ -128,9 +157,13 @@ export default function AdminEditorialSection() {
           <button
             type="button"
             onClick={handleResetDefaults}
-            className="text-xs text-slate-600 hover:text-slate-900 font-semibold px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 transition-colors cursor-pointer"
+            className={`text-xs font-semibold px-3 py-2 rounded-lg border transition-colors cursor-pointer ${
+              confirmReset
+                ? 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                : 'text-slate-600 hover:text-slate-900 border-slate-200 bg-slate-50 hover:bg-slate-100'
+            }`}
           >
-            Reset Defaults
+            {confirmReset ? 'Click Again to Reset' : 'Reset Defaults'}
           </button>
           <button
             type="button"
@@ -261,13 +294,34 @@ export default function AdminEditorialSection() {
                 <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
                   Cover Image URL (Optional)
                 </label>
-                <input
-                  type="url"
-                  value={post.imageUrl || ''}
-                  onChange={(e) => handleFieldChange(post.id, 'imageUrl', e.target.value)}
-                  placeholder="https://res.cloudinary.com/..."
-                  className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs font-mono text-slate-800"
-                />
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="url"
+                    value={post.imageUrl || ''}
+                    onChange={(e) => handleFieldChange(post.id, 'imageUrl', e.target.value)}
+                    placeholder="https://..."
+                    className="min-w-0 flex-1 bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs font-mono text-slate-800"
+                  />
+                  <label className="shrink-0 inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-[11px] font-bold cursor-pointer">
+                    {uploadingPostId === post.id ? (
+                      <Loader2 size={13} className="animate-spin" />
+                    ) : (
+                      <Upload size={13} />
+                    )}
+                    <span>Upload</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      disabled={uploadingPostId === post.id}
+                      onChange={(e) => {
+                        const file = e.target.files?.[0] || null;
+                        handleUploadImage(post.id, file);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                </div>
               </div>
 
               <div className="space-y-1">

@@ -27,6 +27,7 @@ import {
   UserCheck,
   Globe,
   Bell,
+  Cloud,
 } from 'lucide-react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { auth } from '../firebase';
@@ -53,6 +54,7 @@ import AdminWebsiteContentTab from './admin/AdminWebsiteContentTab';
 import AdminEditorialSection from './admin/AdminEditorialSection';
 import AdminSecuritySection from './admin/AdminSecuritySection';
 import AdminAuditLogSection from './admin/AdminAuditLogSection';
+import { AdminMediaSettingsTab } from './admin/AdminMediaSettingsTab';
 import {
   getLeads,
   fetchLeads,
@@ -81,6 +83,7 @@ export type AdminSectionTab =
   | 'inquiries'
   | 'website-content'
   | 'business'
+  | 'media'
   | 'editorial'
   | 'security'
   | 'audit';
@@ -646,6 +649,7 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
       icon: <PlusCircle size={17} />,
     },
     { id: 'slideshow', label: 'Hero Slideshow', icon: <Film size={17} /> },
+    { id: 'media', label: 'Image Hosting', icon: <Cloud size={17} /> },
     { id: 'leads', label: 'Customer Enquiries', icon: <Users size={17} />, badge: leads.length },
     { id: 'inquiries', label: 'Inspection Enquiries', icon: <Phone size={17} />, badge: inquiries.length },
     { id: 'website-content', label: 'Website CMS & Backup', icon: <Globe size={17} /> },
@@ -765,30 +769,51 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
       </div>
 
       {mobileNavOpen && (
-        <div className="lg:hidden bg-[#0b1221] text-white border-b border-slate-800 p-3 space-y-1 z-30">
-          {navItems.map((item) => {
-            const isActive = activeTab === item.id;
-            return (
+        <div
+          className="lg:hidden fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-[1px]"
+          onClick={() => setMobileNavOpen(false)}
+        >
+          <div
+            className="bg-[#0b1221] text-white border-b border-slate-800 p-3 space-y-1 max-h-[82vh] overflow-y-auto shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-2 pb-2 mb-1 border-b border-slate-800">
+              <span className="text-[11px] font-mono font-bold uppercase tracking-widest text-amber-400">
+                Navigation
+              </span>
               <button
-                key={item.id}
                 type="button"
-                onClick={() => handleSelectNav(item.id)}
-                className={`w-full flex items-center justify-between px-3.5 py-2.5 min-h-[44px] rounded-xl text-xs font-semibold cursor-pointer ${
-                  isActive ? 'bg-amber-500 text-slate-950 font-extrabold' : 'text-slate-300 hover:bg-slate-900'
-                }`}
+                onClick={() => setMobileNavOpen(false)}
+                className="p-1.5 rounded-lg text-slate-300 hover:bg-slate-800 cursor-pointer"
+                aria-label="Close navigation menu"
               >
-                <span className="flex items-center gap-2.5">
-                  {item.icon}
-                  <span>{item.label}</span>
-                </span>
-                {typeof item.badge === 'number' && (
-                  <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-black/20">
-                    {item.badge}
-                  </span>
-                )}
+                <X size={16} />
               </button>
-            );
-          })}
+            </div>
+            {navItems.map((item) => {
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleSelectNav(item.id)}
+                  className={`w-full flex items-center justify-between px-3.5 py-2.5 min-h-[44px] rounded-xl text-xs font-semibold cursor-pointer ${
+                    isActive ? 'bg-amber-500 text-slate-950 font-extrabold' : 'text-slate-300 hover:bg-slate-900'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    {item.icon}
+                    <span>{item.label}</span>
+                  </span>
+                  {typeof item.badge === 'number' && (
+                    <span className="text-[11px] font-mono tabular-nums px-2 py-0.5 rounded bg-black/20">
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -932,11 +957,16 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                   </button>
                 </div>
 
-                {/* Live KPI Cards */}
+                {/* Live Clickable KPI Cards */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-                  <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-1.5">
-                    <span className="text-[11px] font-mono uppercase tracking-wider text-slate-500 font-bold">
-                      Total Inventory
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('inventory')}
+                    className="text-left bg-white hover:border-amber-400 hover:shadow-md p-5 rounded-2xl border border-slate-200 space-y-1.5 transition-all cursor-pointer group"
+                  >
+                    <span className="text-[11px] font-mono uppercase tracking-wider text-slate-500 font-bold flex items-center justify-between">
+                      <span>Total Inventory</span>
+                      <ArrowRight size={13} className="text-slate-300 group-hover:text-amber-500 transition-colors" />
                     </span>
                     <p className="text-3xl font-black font-display text-slate-900 tabular-nums">
                       {vehicles.length}
@@ -944,21 +974,31 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                     <p className="text-xs text-emerald-700 font-semibold tabular-nums">
                       {activeVehiclesCount} Active on marketplace
                     </p>
-                  </div>
+                  </button>
 
-                  <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-1.5">
-                    <span className="text-[11px] font-mono uppercase tracking-wider text-slate-500 font-bold">
-                      Featured Vehicles
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('slideshow')}
+                    className="text-left bg-white hover:border-amber-400 hover:shadow-md p-5 rounded-2xl border border-slate-200 space-y-1.5 transition-all cursor-pointer group"
+                  >
+                    <span className="text-[11px] font-mono uppercase tracking-wider text-slate-500 font-bold flex items-center justify-between">
+                      <span>Featured Vehicles</span>
+                      <ArrowRight size={13} className="text-slate-300 group-hover:text-amber-500 transition-colors" />
                     </span>
                     <p className="text-3xl font-black font-display text-slate-900 tabular-nums">
                       {featuredCount}
                     </p>
                     <p className="text-xs text-slate-500">Highlighted on homepage</p>
-                  </div>
+                  </button>
 
-                  <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-1.5">
-                    <span className="text-[11px] font-mono uppercase tracking-wider text-slate-500 font-bold">
-                      Customer Enquiries
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('leads')}
+                    className="text-left bg-white hover:border-amber-400 hover:shadow-md p-5 rounded-2xl border border-slate-200 space-y-1.5 transition-all cursor-pointer group"
+                  >
+                    <span className="text-[11px] font-mono uppercase tracking-wider text-slate-500 font-bold flex items-center justify-between">
+                      <span>Customer Enquiries</span>
+                      <ArrowRight size={13} className="text-slate-300 group-hover:text-amber-500 transition-colors" />
                     </span>
                     <p className="text-3xl font-black font-display text-slate-900 tabular-nums">
                       {leads.length}
@@ -966,11 +1006,16 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                     <p className="text-xs text-amber-700 font-semibold tabular-nums">
                       {newLeadsCount} awaiting review
                     </p>
-                  </div>
+                  </button>
 
-                  <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-1.5">
-                    <span className="text-[11px] font-mono uppercase tracking-wider text-slate-500 font-bold">
-                      Inspection Enquiries
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('inquiries')}
+                    className="text-left bg-white hover:border-amber-400 hover:shadow-md p-5 rounded-2xl border border-slate-200 space-y-1.5 transition-all cursor-pointer group"
+                  >
+                    <span className="text-[11px] font-mono uppercase tracking-wider text-slate-500 font-bold flex items-center justify-between">
+                      <span>Inspection Enquiries</span>
+                      <ArrowRight size={13} className="text-slate-300 group-hover:text-amber-500 transition-colors" />
                     </span>
                     <p className="text-3xl font-black font-display text-slate-900 tabular-nums">
                       {inquiries.length}
@@ -978,8 +1023,36 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                     <p className="text-xs text-blue-700 font-semibold tabular-nums">
                       {newInquiriesCount} new vehicle requests
                     </p>
-                  </div>
+                  </button>
                 </div>
+
+                {/* Quick Image Hosting Shortcut */}
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('media')}
+                  className="w-full text-left bg-slate-950 hover:bg-slate-900 text-white px-5 py-4 rounded-2xl border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="h-9 w-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
+                      <Cloud size={18} />
+                    </div>
+                    <div>
+                      <p className="text-xs sm:text-sm font-bold">
+                        Image Hosting Provider:{' '}
+                        <span className="text-amber-400 uppercase font-mono">
+                          {businessSettings.preferredImageProvider || 'auto'}
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        Manage Cloudinary, ImgBB, and Firebase Storage readiness and active upload preference.
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-400 shrink-0">
+                    <span>Configure Providers</span>
+                    <ArrowRight size={14} />
+                  </span>
+                </button>
 
                 {/* Quick Access + Recent Activity */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -1075,6 +1148,8 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                 {activeTab === 'add-car' && (
                   <AdminAddCarTab
                     editingCar={editingVehicle}
+                    preferredImageProvider={businessSettings.preferredImageProvider || 'auto'}
+                    onOpenMediaSettings={() => setActiveTab('media')}
                     onSuccess={(savedCar) => {
                       setVehicles((prev) => {
                         const filtered = prev.filter((v) => v.id !== savedCar.id);
@@ -1086,6 +1161,13 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                       setEditingVehicle(null);
                       setActiveTab('inventory');
                     }}
+                  />
+                )}
+
+                {activeTab === 'media' && (
+                  <AdminMediaSettingsTab
+                    businessSettings={businessSettings}
+                    onSettingsUpdated={setBusinessSettings}
                   />
                 )}
 

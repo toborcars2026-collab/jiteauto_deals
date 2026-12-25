@@ -23,21 +23,22 @@ import {
   Sparkles,
   FileCheck2,
   RotateCcw,
+  Copy,
+  Check,
+  ExternalLink,
   Image as ImageIcon,
 } from 'lucide-react';
 import { auth } from '../../firebase';
 import { ensureAdminSessionReady } from '../../services/adminAuth';
-import { Vehicle, VehicleImageRecord } from '../../types';
+import { Vehicle, VehicleImageRecord, ImageHostingProvider } from '../../types';
 import { recordAdminAuditLog } from '../../services/adminAudit';
 import {
   saveVehicleToFirestore,
-  getCloudinaryUploadStatus,
-  CloudinaryUploadStatus,
+  getAllImageProviderStatuses,
+  AllImageProviderStatuses,
   uploadVehicleImageWithRecovery,
   VehiclePhotoUploadProvider,
-  isFirebaseStorageReachable,
   normalizeVehicleData,
-  resolveImageLink,
   getImageUrl,
   getOptimizedImageUrl,
   formatCurrency,
@@ -48,6 +49,8 @@ interface AdminAddCarTabProps {
   editingCar: Partial<Vehicle> | null;
   onSuccess: (savedCar: Vehicle) => void;
   onCancel: () => void;
+  preferredImageProvider?: ImageHostingProvider;
+  onOpenMediaSettings?: () => void;
 }
 
 export interface PhotoCardItem {
@@ -59,6 +62,7 @@ export interface PhotoCardItem {
   uploadedUrl?: string;
   publicId?: string;
   provider?: VehiclePhotoUploadProvider | string;
+  deleteUrl?: string;
   storageBucket?: string;
   storagePath?: string;
   width?: number;
@@ -119,6 +123,68 @@ const DUTY_STATUS_OPTIONS = [
   'Not Applicable',
 ];
 
+const FIREBASE_STORAGE_RULES_TEXT = `rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null &&
+        request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function isAuthorizedStorageAdmin() {
+      return isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        (
+          request.auth.token.admin == true ||
+          (
+            firestore.exists(/databases/ai-studio-jiteautodeals-74aa2960-b1e2-41ac-9714-42ee44c5712a/documents/admins/$(request.auth.uid)) &&
+            firestore.get(/databases/ai-studio-jiteautodeals-74aa2960-b1e2-41ac-9714-42ee44c5712a/documents/admins/$(request.auth.uid)).data.get('active', true) == true
+          )
+        );
+    }
+
+    function isValidImageUpload() {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size < 15 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/.*');
+    }
+
+    // Primary Vehicle Photographs Storage Path
+    match /Jite-Auto-Deals/Vehicles/{vehicleId}/Vehicle-Images/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isAuthorizedStorageAdmin() && isValidImageUpload();
+      allow delete: if isAuthorizedStorageAdmin();
+    }
+
+    // Legacy Vehicle Photographs Storage Path (kept for existing assets)
+    match /vehicle-images/{vehicleId}/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isAuthorizedStorageAdmin() && isValidImageUpload();
+      allow delete: if isAuthorizedStorageAdmin();
+    }
+
+    // Legacy vehicle photographs path
+    match /vehicles/{vehicleId}/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isAuthorizedStorageAdmin() && isValidImageUpload();
+      allow delete: if isAuthorizedStorageAdmin();
+    }
+
+    // Website & editorial uploaded media
+    match /media/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isAuthorizedStorageAdmin() && isValidImageUpload();
+      allow delete: if isAuthorizedStorageAdmin();
+    }
+
+    // Default deny for everything else
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}`;
+
 function createDraftVehicleId(make?: string, model?: string, year?: number): string {
   const cleanMake = (make || 'car').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'car';
   const cleanModel = (model || 'unit').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'unit';
@@ -166,6 +232,10 @@ function buildInitialPhotoCards(editingCar: Partial<Vehicle> | null): PhotoCardI
       previewUrl: url,
       uploadedUrl: url,
       publicId: meta?.publicId,
+      provider:
+        url.includes('firebasestorage.googleapis.com') || meta?.storagePath
+          ? 'firebase'
+          : undefined,
       storageBucket: meta?.storageBucket,
       storagePath: meta?.storagePath,
       width: meta?.width,
@@ -182,8 +252,14 @@ function buildInitialPhotoCards(editingCar: Partial<Vehicle> | null): PhotoCardI
   });
 }
 
-export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: AdminAddCarTabProps) {
-  // Stable Vehicle ID for this listing (also used for Cloudinary folder path)
+export default function AdminAddCarTab({
+  editingCar,
+  onSuccess,
+  onCancel,
+  preferredImageProvider = 'auto',
+  onOpenMediaSettings,
+}: AdminAddCarTabProps) {
+  // Stable Vehicle ID for this listing (also used for cloud folder path)
   const [draftVehicleId, setDraftVehicleId] = useState<string>(() => {
     if (editingCar?.id) return editingCar.id;
     try {
@@ -264,41 +340,65 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
     }
   }, [editingCar?.id]);
 
-  // Storage setup status (Firebase Storage primary, Cloudinary / Local Server fallback)
-  const [cloudinaryStatus, setCloudinaryStatus] = useState<CloudinaryUploadStatus | null>(null);
-  const [availableProviders, setAvailableProviders] = useState<VehiclePhotoUploadProvider[]>([]);
+  // Multi-provider image hosting readiness (Cloudinary / ImgBB / Firebase Storage)
+  const [providerStatuses, setProviderStatuses] =
+    useState<AllImageProviderStatuses | null>(null);
   const [isCheckingStorage, setIsCheckingStorage] = useState(true);
-  const availableProvidersRef = useRef<VehiclePhotoUploadProvider[]>([]);
+  const [copiedStorageRules, setCopiedStorageRules] = useState(false);
 
-  const checkStorageConnections = useCallback(async (_forceRefresh = false) => {
-    setIsCheckingStorage(true);
+  const handleCopyStorageRules = async () => {
     try {
-      const [clResult, fbResult] = await Promise.allSettled([
-        getCloudinaryUploadStatus(),
-        auth.currentUser ? isFirebaseStorageReachable() : Promise.resolve(false),
-      ]);
-      const clStatus = clResult.status === 'fulfilled' ? clResult.value : null;
-      const fbReady = fbResult.status === 'fulfilled' ? Boolean(fbResult.value) : false;
-
-      const providers: VehiclePhotoUploadProvider[] = [];
-      if (fbReady) providers.push('firebase');
-      if (clStatus?.configured) providers.push('cloudinary');
-
-      setCloudinaryStatus(clStatus);
-      setAvailableProviders(providers);
-      availableProvidersRef.current = providers;
+      await navigator.clipboard.writeText(FIREBASE_STORAGE_RULES_TEXT);
+      setCopiedStorageRules(true);
+      setTimeout(() => setCopiedStorageRules(false), 2500);
     } catch {
-      setCloudinaryStatus(null);
-      setAvailableProviders([]);
-      availableProvidersRef.current = [];
-    } finally {
-      setIsCheckingStorage(false);
+      setNoticeMsg('Could not copy automatically. Copy the contents of storage.rules from the project files.');
     }
-  }, []);
+  };
+
+  const checkStorageConnections = useCallback(
+    async (_forceRefresh = false) => {
+      setIsCheckingStorage(true);
+      try {
+        const status = await getAllImageProviderStatuses(preferredImageProvider);
+        setProviderStatuses(status);
+      } catch {
+        setProviderStatuses(null);
+      } finally {
+        setIsCheckingStorage(false);
+      }
+    },
+    [preferredImageProvider]
+  );
 
   useEffect(() => {
     checkStorageConnections();
   }, [checkStorageConnections]);
+
+  const activeProviderReady = (() => {
+    if (!providerStatuses) return false;
+    if (preferredImageProvider === 'cloudinary') return providerStatuses.cloudinary.configured;
+    if (preferredImageProvider === 'imgbb') return providerStatuses.imgbb.configured;
+    if (preferredImageProvider === 'firebase') return providerStatuses.firebase.configured;
+    return providerStatuses.anyConfigured;
+  })();
+
+  const activeProviderBadgeText = (() => {
+    if (!providerStatuses) return 'Checking...';
+    if (preferredImageProvider === 'cloudinary') {
+      return providerStatuses.cloudinary.configured ? 'Cloudinary Ready' : 'Cloudinary Setup Needed';
+    }
+    if (preferredImageProvider === 'imgbb') {
+      return providerStatuses.imgbb.configured ? 'ImgBB Ready' : 'ImgBB Setup Needed';
+    }
+    if (preferredImageProvider === 'firebase') {
+      return providerStatuses.firebase.configured ? 'Firebase Storage Ready' : 'Firebase Setup Needed';
+    }
+    if (providerStatuses.activeAutoProvider === 'cloudinary') return 'Cloudinary Ready';
+    if (providerStatuses.activeAutoProvider === 'imgbb') return 'ImgBB Ready';
+    if (providerStatuses.activeAutoProvider === 'firebase') return 'Firebase Storage Ready';
+    return 'Setup Required';
+  })();
 
   // Inputs & Drag-and-Drop Refs
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -329,25 +429,37 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
   // Key Features Tag input
   const [featureInput, setFeatureInput] = useState('');
 
-  // Manual URL fallback accordion
-  const [showUrlPasteBox, setShowUrlPasteBox] = useState(false);
-  const [manualUrlInput, setManualUrlInput] = useState('');
-
   // Form & Publishing states
   const [isPublishing, setIsPublishing] = useState(false);
+  const isPublishingRef = useRef(false);
   const [publishStatusText, setPublishStatusText] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
   const [publishedVehicle, setPublishedVehicle] = useState<Vehicle | null>(null);
+  const [isListingPreviewOpen, setIsListingPreviewOpen] = useState(false);
+  const [previewPhotoIndex, setPreviewPhotoIndex] = useState(0);
 
-  // Synchronize when editingCar changes
+  // Synchronize cleanly when switching between Edit Vehicle and Add New Vehicle
+  const prevEditingIdRef = useRef<string | null>(editingCar?.id || null);
   useEffect(() => {
+    const nextId = editingCar?.id || null;
     if (editingCar) {
       setDraftVehicleId(editingCar.id || createDraftVehicleId(editingCar.make, editingCar.model, editingCar.year));
       setCarData(buildInitialCarData(editingCar));
       setPhotoCards(buildInitialPhotoCards(editingCar));
       setRestoredFromDraft(false);
+      setPublishedVehicle(null);
+      setErrorMsg(null);
+    } else if (prevEditingIdRef.current !== null && nextId === null) {
+      // Transitioned from editing an existing car to Add New — clear stale fields
+      setDraftVehicleId(createDraftVehicleId());
+      setCarData(buildInitialCarData(null));
+      setPhotoCards([]);
+      setRestoredFromDraft(false);
+      setPublishedVehicle(null);
+      setErrorMsg(null);
     }
+    prevEditingIdRef.current = nextId;
   }, [editingCar]);
 
   // Auto-save Draft for New Vehicle listings (never wipes uploaded Cloudinary photos on refresh/disconnect)
@@ -439,8 +551,8 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
         file: card.file,
         vehicleId: draftVehicleIdRef.current,
         slotIndex,
-        preferredProviders: availableProvidersRef.current,
-        maxRetries: 3,
+        preferredProvider: preferredImageProvider,
+        maxRetries: 2,
         onRegisterAbort: (abortFn) => {
           abortControllersRef.current.set(nextId, abortFn);
         },
@@ -477,6 +589,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                     uploadedUrl: result.secureUrl,
                     publicId: result.publicId,
                     provider: result.provider,
+                    deleteUrl: result.deleteUrl,
                     storageBucket: result.storageBucket,
                     storagePath: result.storagePath,
                     width: result.width,
@@ -846,37 +959,6 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
     }
   };
 
-  // Manual URL compatibility helper
-  const handleAddManualUrl = async () => {
-    const raw = manualUrlInput.trim();
-    if (!raw) return;
-
-    if (photoCards.length >= MAX_PHOTOS_PER_VEHICLE) {
-      setErrorMsg(`Maximum ${MAX_PHOTOS_PER_VEHICLE} photos per vehicle reached.`);
-      return;
-    }
-
-    try {
-      const resolved = await resolveImageLink(raw);
-      setPhotoCards((prev) => [
-        ...prev,
-        {
-          id: `url_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-          previewUrl: resolved,
-          uploadedUrl: resolved,
-          isExistingUrl: true,
-          status: 'done',
-          progress: 100,
-          fileName: 'Linked Image URL',
-        },
-      ]);
-      setManualUrlInput('');
-      setShowUrlPasteBox(false);
-    } catch {
-      setErrorMsg('Failed to resolve external image URL.');
-    }
-  };
-
   // Key Features Helpers
   const currentFeatures = Array.isArray(carData.keyFeatures) ? carData.keyFeatures : [];
 
@@ -947,7 +1029,8 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
   // Publish Workflow
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isPublishing) return;
+    if (isPublishing || isPublishingRef.current) return;
+    isPublishingRef.current = true;
     setErrorMsg(null);
 
     const make = (carData.make || '').trim();
@@ -956,21 +1039,25 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
     const price = Number(carData.price) || 0;
 
     if (!make || !model) {
+      isPublishingRef.current = false;
       setErrorMsg('Please specify both the Vehicle Brand/Make and Model Name in Step 2.');
       return;
     }
 
     if (price <= 0) {
+      isPublishingRef.current = false;
       setErrorMsg('Please enter a valid asking price in Nigerian Naira (₦).');
       return;
     }
 
     if (photoCards.length === 0) {
+      isPublishingRef.current = false;
       setErrorMsg('Please upload at least one vehicle photograph in Step 1 before publishing.');
       return;
     }
 
     if (failedCount > 0) {
+      isPublishingRef.current = false;
       setErrorMsg(
         `${failedCount} photograph${failedCount > 1 ? 's' : ''} failed to upload. Please click "Retry Photo" or remove failed items before publishing.`
       );
@@ -988,6 +1075,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
         const liveCards = photoCardsRef.current;
         const currentFailed = liveCards.filter((p) => p.status === 'error').length;
         if (currentFailed > 0) {
+          isPublishingRef.current = false;
           setIsPublishing(false);
           setPublishStatusText('');
           setErrorMsg(
@@ -1009,6 +1097,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
     const liveCards = photoCardsRef.current;
     const postUploadFailed = liveCards.filter((p) => p.status === 'error').length;
     if (postUploadFailed > 0) {
+      isPublishingRef.current = false;
       setIsPublishing(false);
       setPublishStatusText('');
       setErrorMsg(
@@ -1028,6 +1117,8 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
       finalImageMetadata.push({
         vehicleId: targetId,
         publicId: card.publicId || `external_${idx + 1}`,
+        ...(card.provider ? { provider: String(card.provider) } : {}),
+        ...(card.deleteUrl ? { deleteUrl: card.deleteUrl } : {}),
         ...(card.storageBucket ? { storageBucket: card.storageBucket } : {}),
         ...(card.storagePath ? { storagePath: card.storagePath } : {}),
         secureUrl: url,
@@ -1043,6 +1134,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
     });
 
     if (finalImageUrls.length === 0) {
+      isPublishingRef.current = false;
       setIsPublishing(false);
       setPublishStatusText('');
       setErrorMsg('No completed image URLs available to publish. Please upload at least one photograph.');
@@ -1115,6 +1207,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
           : err?.message || 'Failed to publish vehicle. Your uploaded photos are safely preserved; please retry.'
       );
     } finally {
+      isPublishingRef.current = false;
       setIsPublishing(false);
       setPublishStatusText('');
     }
@@ -1207,7 +1300,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
               </span>
             </h2>
             <p className="text-slate-500 text-xs mt-1">
-              Upload photos directly from your phone or computer to cloud storage, enter vehicle specifications, and publish live.
+              Upload photos directly from your phone or computer to Firebase Storage, enter vehicle specifications, and publish live.
             </p>
           </div>
 
@@ -1294,35 +1387,80 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
         </div>
       )}
 
-      {/* Cloud Storage Configuration Status Banner */}
-      {!isCheckingStorage &&
-        availableProviders.length === 0 &&
-        cloudinaryStatus &&
-        !cloudinaryStatus.configured && (
-          <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-start gap-2.5">
-                <ShieldAlert size={18} className="text-amber-700 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <p className="font-bold text-slate-950">
-                    Direct Image Upload Needs Environment Configuration
-                  </p>
-                  <p className="text-amber-900 leading-relaxed">
-                    Sign in with a verified administrator account to upload directly to Firebase Storage, or configure Cloudinary (<code className="font-mono bg-amber-100 px-1.5 py-0.5 rounded">{cloudinaryStatus.missing.join(', ')}</code>) in your server environment variables.
-                  </p>
-                </div>
+      {/* Multi-Provider Image Hosting Status Banner (only shown when active provider isn't ready) */}
+      {!isCheckingStorage && providerStatuses && !activeProviderReady && (
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert size={18} className="text-amber-700 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-bold text-slate-950">
+                  {providerStatuses.anyConfigured
+                    ? `Selected Provider (${preferredImageProvider.toUpperCase()}) Is Not Configured`
+                    : 'Image Hosting Provider Setup Required'}
+                </p>
+                <p className="text-amber-900 leading-relaxed">
+                  {providerStatuses.anyConfigured
+                    ? `Another provider is already ready on your server. Switch to Auto or a configured provider inside Image Hosting settings to upload immediately.`
+                    : 'Add IMGBB_API_KEY (ImgBB) or CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET (Cloudinary) in Settings → Secrets. Firebase Storage is optional.'}
+                </p>
               </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onOpenMediaSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenMediaSettings}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                >
+                  <span>Image Hosting Settings</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => checkStorageConnections(true)}
-                className="px-3 py-1.5 rounded-lg bg-slate-900 text-amber-400 font-bold text-[11px] shrink-0 flex items-center gap-1 cursor-pointer"
+                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-slate-900 text-amber-400 font-bold text-[11px] flex items-center gap-1 cursor-pointer"
               >
                 <RefreshCw size={12} />
                 <span>Re-check</span>
               </button>
             </div>
           </div>
-        )}
+
+          {!providerStatuses.anyConfigured && (
+            <div className="flex flex-wrap items-center gap-2 pt-1 pl-0 sm:pl-7">
+              <button
+                type="button"
+                onClick={handleCopyStorageRules}
+                className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-300 text-slate-900 font-bold text-[11px] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+              >
+                {copiedStorageRules ? (
+                  <>
+                    <Check size={12} className="text-emerald-600" />
+                    <span>Rules Copied</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy size={12} />
+                    <span>Copy storage.rules</span>
+                  </>
+                )}
+              </button>
+              <a
+                href={`https://console.firebase.google.com/project/${encodeURIComponent(
+                  providerStatuses.firebase.projectId || 'gen-lang-client-0327661147'
+                )}/storage`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 font-bold text-[11px] inline-flex items-center gap-1.5 transition-colors"
+              >
+                <ExternalLink size={12} />
+                <span>Firebase Storage (Optional)</span>
+              </a>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Alerts */}
       {errorMsg && (
@@ -1357,7 +1495,7 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
 
       <form onSubmit={handleSubmit} className="space-y-8">
         {/* =================================================================== */}
-        {/* STEP 1: PROFESSIONAL CLOUDINARY VEHICLE PHOTO UPLOAD MANAGER        */}
+        {/* STEP 1: FIREBASE STORAGE VEHICLE PHOTO UPLOAD MANAGER               */}
         {/* =================================================================== */}
         <section className="rounded-3xl border border-slate-200 bg-white shadow-xs overflow-hidden">
           {/* Navy Header Strip */}
@@ -1370,17 +1508,13 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                 <h3 className="text-sm sm:text-base font-bold font-display">
                   Upload Vehicle Photographs
                 </h3>
-                {availableProviders.includes('firebase') ? (
+                {activeProviderReady ? (
                   <span className="text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/90 border border-emerald-500/30 px-2 py-0.5 rounded-md">
-                    Firebase Storage Ready
+                    {activeProviderBadgeText}
                   </span>
-                ) : cloudinaryStatus?.configured ? (
-                  <span className="text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/90 border border-emerald-500/30 px-2 py-0.5 rounded-md">
-                    Cloudinary Ready
-                  </span>
-                ) : availableProviders.includes('local-server') ? (
-                  <span className="text-[10px] font-mono font-bold text-emerald-300 bg-emerald-950/90 border border-emerald-500/30 px-2 py-0.5 rounded-md">
-                    Direct Upload Ready
+                ) : !isCheckingStorage ? (
+                  <span className="text-[10px] font-mono font-bold text-amber-300 bg-amber-950/80 border border-amber-500/30 px-2 py-0.5 rounded-md">
+                    {activeProviderBadgeText}
                   </span>
                 ) : null}
               </div>
@@ -1502,8 +1636,8 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                       <>
                         <Loader2 size={15} className="animate-spin text-amber-400 shrink-0" />
                         <span className="text-amber-300">
-                          Uploading {Math.max(1, activeCount - waitingCount)} in parallel ·{' '}
-                          {completedCount} of {photoCards.length} ready
+                          Uploading {Math.max(0, activeCount - waitingCount - retryingCount)} ·{' '}
+                          {completedCount} of {photoCards.length} uploaded
                           {waitingCount > 0 ? ` · ${waitingCount} queued` : ''}
                           {retryingCount > 0 ? ` · ${retryingCount} retrying` : ''}
                           {failedCount > 0 ? ` · ${failedCount} failed` : ''}
@@ -1513,14 +1647,14 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                       <>
                         <AlertCircle size={15} className="text-rose-400 shrink-0" />
                         <span className="text-rose-300">
-                          {failedCount} upload{failedCount > 1 ? 's' : ''} need attention · {completedCount} uploaded
+                          {failedCount} upload{failedCount > 1 ? 's' : ''} failed · {completedCount} uploaded
                         </span>
                       </>
                     ) : (
                       <>
                         <CheckCircle2 size={15} className="text-emerald-400 shrink-0" />
                         <span className="text-emerald-300">
-                          All {completedCount} photograph{completedCount === 1 ? '' : 's'} ready for publishing
+                          All {completedCount} photograph{completedCount === 1 ? '' : 's'} uploaded to Firebase Storage
                         </span>
                       </>
                     )}
@@ -1571,17 +1705,18 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                     : getImageUrl(item.previewUrl);
 
                   const providerBadgeLabel =
-                    item.provider === 'firebase'
-                      ? 'Firebase'
-                      : item.provider === 'cloudinary' || (item.publicId && !item.storagePath)
+                    item.provider === 'cloudinary' ||
+                    String(item.uploadedUrl || '').includes('res.cloudinary.com')
                       ? 'Cloudinary'
-                      : item.provider === 'local-server'
-                      ? 'Saved'
-                      : item.storagePath || item.storageBucket
-                      ? 'Firebase'
-                      : item.publicId
-                      ? 'Cloudinary'
-                      : 'Ready';
+                      : item.provider === 'imgbb' ||
+                          String(item.uploadedUrl || '').includes('ibb.co')
+                        ? 'ImgBB'
+                        : item.provider === 'firebase' ||
+                            item.storagePath ||
+                            item.storageBucket ||
+                            String(item.uploadedUrl || '').includes('firebasestorage.googleapis.com')
+                          ? 'Firebase'
+                          : 'Saved';
 
                   return (
                     <div
@@ -1829,44 +1964,6 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
               </div>
             )}
 
-            {/* Backward Compatibility Accordion */}
-            <div className="pt-1">
-              <button
-                type="button"
-                onClick={() => setShowUrlPasteBox(!showUrlPasteBox)}
-                className="text-xs text-slate-500 hover:text-slate-900 font-mono font-semibold flex items-center gap-1.5 cursor-pointer"
-              >
-                <span>
-                  {showUrlPasteBox
-                    ? '▼ Hide Manual Image Link Input'
-                    : '▶ Advanced: Paste External Image URL (Cloudinary, ImgBB, etc.)'}
-                </span>
-              </button>
-
-              {showUrlPasteBox && (
-                <div className="mt-2 p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
-                  <label className="text-xs font-bold font-mono text-slate-700 uppercase tracking-wider block">
-                    Paste Direct Image URL
-                  </label>
-                  <div className="flex flex-col sm:flex-row gap-2">
-                    <input
-                      type="url"
-                      placeholder="https://res.cloudinary.com/... or https://i.ibb.co/..."
-                      value={manualUrlInput}
-                      onChange={(e) => setManualUrlInput(e.target.value)}
-                      className="flex-1 bg-white border border-slate-300 rounded-xl px-3.5 py-2 text-xs font-mono text-slate-800 focus:outline-none focus:border-amber-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={handleAddManualUrl}
-                      className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold font-mono cursor-pointer shrink-0"
-                    >
-                      Add Link
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
           </div>
         </section>
 
@@ -2365,32 +2462,210 @@ export default function AdminAddCarTab({ editingCar, onSuccess, onCancel }: Admi
                 </span>
               )}
 
-              <button
-                type="submit"
-                disabled={isPublishing || activeCount > 0 || failedCount > 0 || photoCards.length === 0}
-                className={`flex items-center justify-center gap-2 px-8 py-4 rounded-xl font-black text-sm tracking-wide shadow-xl transition-all cursor-pointer w-full sm:w-auto uppercase ${
-                  isPublishing || activeCount > 0 || failedCount > 0 || photoCards.length === 0
-                    ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
-                    : 'bg-amber-500 hover:bg-amber-400 text-slate-950 active:scale-98 shadow-amber-500/20'
-                }`}
-              >
-                {isPublishing ? (
-                  <Loader2 size={18} className="animate-spin text-amber-400" />
-                ) : (
-                  <Save size={18} className="text-slate-950" />
-                )}
-                <span>
-                  {isPublishing
-                    ? 'PUBLISHING VEHICLE...'
-                    : editingCar?.id
-                    ? 'UPDATE VEHICLE LISTING'
-                    : 'PUBLISH VEHICLE'}
-                </span>
-              </button>
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewPhotoIndex(0);
+                    setIsListingPreviewOpen(true);
+                  }}
+                  className="min-h-[48px] flex items-center justify-center gap-2 px-5 py-3 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-100 font-bold text-xs uppercase tracking-wide transition-colors cursor-pointer"
+                >
+                  <Eye size={16} className="text-amber-400" />
+                  <span>Preview Listing</span>
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={isPublishing || activeCount > 0 || failedCount > 0 || photoCards.length === 0}
+                  className={`min-h-[48px] flex items-center justify-center gap-2 px-8 py-3.5 rounded-xl font-black text-sm tracking-wide shadow-xl transition-all cursor-pointer uppercase ${
+                    isPublishing || activeCount > 0 || failedCount > 0 || photoCards.length === 0
+                      ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                      : 'bg-amber-500 hover:bg-amber-400 text-slate-950 active:scale-98 shadow-amber-500/20'
+                  }`}
+                >
+                  {isPublishing ? (
+                    <Loader2 size={18} className="animate-spin text-amber-400" />
+                  ) : (
+                    <Save size={18} className="text-slate-950" />
+                  )}
+                  <span>
+                    {isPublishing
+                      ? 'PUBLISHING VEHICLE...'
+                      : editingCar?.id
+                      ? 'UPDATE VEHICLE LISTING'
+                      : 'PUBLISH VEHICLE'}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         </section>
       </form>
+
+      {/* ===================================================================== */}
+      {/* PRE-PUBLISH LISTING PREVIEW MODAL                                     */}
+      {/* ===================================================================== */}
+      {isListingPreviewOpen && (() => {
+        const previewPrice = Number(carData.price) || 0;
+        const depositInfo = calculateDepositBreakdown(previewPrice);
+        const previewImages = photoCards
+          .map((c) => c.uploadedUrl || c.previewUrl)
+          .filter(Boolean) as string[];
+        const activePreviewImg = previewImages[previewPhotoIndex] || previewImages[0] || '';
+        const previewFeatures = Array.isArray(carData.keyFeatures)
+          ? carData.keyFeatures.filter(Boolean)
+          : [];
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6 overflow-y-auto"
+            onClick={() => setIsListingPreviewOpen(false)}
+          >
+            <div
+              className="bg-white rounded-3xl max-w-3xl w-full max-h-[92vh] overflow-y-auto shadow-2xl border border-slate-200"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="sticky top-0 z-10 bg-slate-950 text-white px-5 py-4 flex items-center justify-between gap-3">
+                <div>
+                  <span className="text-[10px] font-mono uppercase tracking-widest text-amber-400 font-bold block">
+                    Live Customer Preview
+                  </span>
+                  <h4 className="font-bold text-sm sm:text-base truncate">
+                    {carData.year || 'Year'} {carData.make || 'Make'} {carData.model || 'Model'}
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsListingPreviewOpen(false)}
+                  className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-white cursor-pointer shrink-0"
+                  aria-label="Close listing preview"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="p-5 sm:p-6 space-y-5">
+                {activePreviewImg ? (
+                  <div className="space-y-2.5">
+                    <div className="aspect-[16/10] w-full rounded-2xl overflow-hidden bg-slate-100 border border-slate-200">
+                      <img
+                        src={getImageUrl(activePreviewImg)}
+                        alt="Vehicle listing preview"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    {previewImages.length > 1 && (
+                      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                        {previewImages.map((src, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => setPreviewPhotoIndex(idx)}
+                            className={`h-14 w-20 rounded-xl overflow-hidden border-2 shrink-0 cursor-pointer ${
+                              idx === previewPhotoIndex ? 'border-amber-500' : 'border-transparent opacity-75 hover:opacity-100'
+                            }`}
+                          >
+                            <img src={getImageUrl(src)} alt={`Thumb ${idx + 1}`} className="w-full h-full object-cover" />
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <div className="aspect-[16/9] rounded-2xl bg-slate-100 border border-dashed border-slate-300 flex flex-col items-center justify-center text-slate-400 gap-2">
+                    <ImageIcon size={28} />
+                    <span className="text-xs font-semibold">No photos uploaded yet</span>
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-100 pb-4">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-950 text-amber-400">
+                        {carData.status || 'Available'}
+                      </span>
+                      <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                        {carData.condition || 'Foreign Used'}
+                      </span>
+                      {carData.dutyStatus && (
+                        <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                          {carData.dutyStatus}
+                        </span>
+                      )}
+                    </div>
+                    <h3 className="text-xl sm:text-2xl font-black text-slate-950">
+                      {carData.year || '—'} {carData.make || 'Brand'} {carData.model || 'Model'}
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      {carData.location || 'Lagos'} · {carData.transmission || 'Automatic'} · {carData.fuelType || 'Petrol'} · {carData.bodyType || 'SUV'}
+                    </p>
+                  </div>
+                  <div className="sm:text-right shrink-0">
+                    <p className="text-2xl font-black text-slate-950">
+                      {previewPrice > 0 ? formatCurrency(previewPrice) : '₦0'}
+                    </p>
+                    {previewPrice > 0 && (
+                      <div className="mt-1 rounded-xl bg-amber-50 border border-amber-200 px-3 py-1.5 text-[11px] text-amber-950">
+                        <p className="font-bold">40% Deposit: {formatCurrency(depositInfo.initialDeposit)}</p>
+                        <p className="text-amber-800">60% Balance: {formatCurrency(depositInfo.remainingBalance)}</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                  {[
+                    { label: 'Engine', value: carData.engine || 'Not specified' },
+                    { label: 'Color', value: carData.color || 'Not specified' },
+                    { label: 'Mileage', value: carData.mileage ? `${Number(carData.mileage).toLocaleString()} km` : 'Not specified' },
+                    { label: 'Photos', value: `${previewImages.length} photo${previewImages.length === 1 ? '' : 's'}` },
+                  ].map((spec) => (
+                    <div key={spec.label} className="rounded-xl bg-slate-50 border border-slate-100 p-3">
+                      <span className="text-[10px] font-bold uppercase text-slate-400 block">{spec.label}</span>
+                      <span className="font-bold text-slate-900 mt-0.5 block truncate">{spec.value}</span>
+                    </div>
+                  ))}
+                </div>
+
+                {previewFeatures.length > 0 && (
+                  <div>
+                    <h5 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                      Key Features
+                    </h5>
+                    <div className="flex flex-wrap gap-1.5">
+                      {previewFeatures.map((feat, i) => (
+                        <span key={i} className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 text-xs font-medium">
+                          {feat}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <h5 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                    Description
+                  </h5>
+                  <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
+                    {(carData.description || '').trim() || 'No description entered yet.'}
+                  </p>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-3 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => setIsListingPreviewOpen(false)}
+                    className="min-h-[44px] px-5 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-amber-400 font-bold text-xs cursor-pointer"
+                  >
+                    Back to Editor
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* ===================================================================== */}
       {/* FULL-SIZE IMAGE PREVIEW LIGHTBOX MODAL                                */}

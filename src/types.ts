@@ -12,9 +12,13 @@ export type NavigationTab =
 
 export type VehicleStatus = 'Available' | 'Reserved' | 'Sold' | 'Hidden' | 'Active' | 'Inactive';
 
+export type ImageHostingProvider = 'auto' | 'cloudinary' | 'imgbb' | 'firebase';
+
 export interface VehicleImageRecord {
   vehicleId: string;
   publicId: string;
+  provider?: string;
+  deleteUrl?: string;
   storageBucket?: string;
   storagePath?: string;
   secureUrl: string;
@@ -153,6 +157,7 @@ export interface BusinessSettings {
   googlePlaceId?: string;
   homepageCtaText: string;
   footerText: string;
+  preferredImageProvider?: ImageHostingProvider;
   updatedAt?: string;
 }
 

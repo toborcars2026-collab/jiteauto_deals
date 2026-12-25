@@ -87,6 +87,10 @@
       "destination": "/api/resolve-image"
     },
     {
+      "source": "/api/firebase-storage",
+      "destination": "/api/firebase-storage"
+    },
+    {
       "source": "/api/admin/auth/:action",
       "destination": "/api/admin-auth?action=:action"
     },
@@ -153,6 +157,10 @@
     {
       "source": "/api/cloudinary-delete",
       "destination": "/api/cloudinary?action=delete"
+    },
+    {
+      "source": "/api/imgbb",
+      "destination": "/api/imgbb"
     },
     {
       "source": "/vehicles/:slug",

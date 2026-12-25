@@ -1081,7 +1081,17 @@ export default async function handler(req, res) {
           return;
         }
         const nowIso = new Date().toISOString();
-        const settings = { ...rawSettings, updatedAt: nowIso };
+        const allowedProviders = new Set(['auto', 'cloudinary', 'imgbb', 'firebase']);
+        const normalizedProvider =
+          typeof rawSettings.preferredImageProvider === 'string' &&
+          allowedProviders.has(rawSettings.preferredImageProvider.trim().toLowerCase())
+            ? rawSettings.preferredImageProvider.trim().toLowerCase()
+            : undefined;
+        const settings = {
+          ...rawSettings,
+          ...(normalizedProvider ? { preferredImageProvider: normalizedProvider } : {}),
+          updatedAt: nowIso,
+        };
         delete settings._docId;
 
         if (!adminCheck.firebaseIdToken) {

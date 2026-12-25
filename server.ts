@@ -9,7 +9,9 @@ import { resolveServerRouteMetadata, injectMetadataIntoHtml } from "./src/metaHe
 import compression from "compression";
 import adminAuthHandler, { verifyRequestAdmin } from "./api/admin-auth.js";
 import cloudinaryHandler from "./api/cloudinary.js";
+import imgbbHandler from "./api/imgbb.js";
 import dataHandler from "./api/data.js";
+import firebaseStorageHandler from "./api/firebase-storage.js";
 import uploadVehicleImageHandler from "./api/upload-vehicle-image.js";
 import { firestoreQueryCollection } from "./api/firestore-rest.js";
 import renderPageHandler from "./api/render.js";
@@ -195,7 +197,12 @@ app.get("/api/download-android-project", (_req, res) => {
   return res.status(404).json({ error: "Android package not found" });
 });
 
-// Direct vehicle image upload fallback endpoint (primary uploads use Firebase Storage)
+// Primary Firebase Storage upload, status, and safe cleanup proxy route
+app.all("/api/firebase-storage", async (req, res) => {
+  return firebaseStorageHandler(req, res);
+});
+
+// Direct vehicle image upload fallback endpoint (legacy compatibility)
 app.all("/api/upload-vehicle-image", async (req, res) => {
   return uploadVehicleImageHandler(req, res);
 });
@@ -318,6 +325,10 @@ app.all("/api/admin/auth/:action", async (req, res) => {
 
 app.all("/api/cloudinary", async (req, res) => {
   return cloudinaryHandler(req, res);
+});
+
+app.all("/api/imgbb", async (req, res) => {
+  return imgbbHandler(req, res);
 });
 
 app.all("/api/cloudinary-sign", async (req, res) => {

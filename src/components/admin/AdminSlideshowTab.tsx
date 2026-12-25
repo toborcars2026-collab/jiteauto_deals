@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Film, CheckCircle2, ArrowUp, ArrowDown, Star, ExternalLink, Loader2 } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Film, CheckCircle2, ArrowUp, ArrowDown, Loader2 } from 'lucide-react';
 import { Vehicle } from '../../types';
 import { recordAdminAuditLog } from '../../services/adminAudit';
 import {
@@ -18,6 +18,17 @@ export default function AdminSlideshowTab({ vehicles, setVehicles }: AdminSlides
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [errorFeedback, setErrorFeedback] = useState<string | null>(null);
+  const [orderDrafts, setOrderDrafts] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const next: Record<string, string> = {};
+    vehicles.forEach((v) => {
+      if (v.inSlideshow) {
+        next[v.id] = String(v.slideshowOrder || 1);
+      }
+    });
+    setOrderDrafts(next);
+  }, [vehicles]);
 
   const showFeedback = (msg: string) => {
     setErrorFeedback(null);
@@ -60,6 +71,7 @@ export default function AdminSlideshowTab({ vehicles, setVehicles }: AdminSlides
   // Update slide order
   const handleOrderChange = async (car: Vehicle, newOrder: number) => {
     if (isNaN(newOrder) || newOrder < 1) return;
+    if (newOrder === (car.slideshowOrder || 1)) return;
     setUpdatingId(car.id);
     try {
       await saveVehicleSlideshow(car.id, true, newOrder);
@@ -73,6 +85,40 @@ export default function AdminSlideshowTab({ vehicles, setVehicles }: AdminSlides
       showFeedback(`Updated slide position to #${newOrder} for ${car.make} ${car.model}.`);
     } catch (err: any) {
       setErrorFeedback(`Failed to update order: ${err?.message || err}`);
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  // Swap order between adjacent active slideshow vehicles
+  const handleMoveSlide = async (car: Vehicle, direction: -1 | 1) => {
+    const idx = activeSlides.findIndex((s) => s.id === car.id);
+    const targetIdx = idx + direction;
+    if (idx === -1 || targetIdx < 0 || targetIdx >= activeSlides.length) return;
+    const target = activeSlides[targetIdx];
+    const carNewOrder = targetIdx + 1;
+    const targetNewOrder = idx + 1;
+    setUpdatingId(car.id);
+    try {
+      await Promise.all([
+        saveVehicleSlideshow(car.id, true, carNewOrder),
+        saveVehicleSlideshow(target.id, true, targetNewOrder),
+      ]);
+      const nowIso = new Date().toISOString();
+      setVehicles((prev) =>
+        prev.map((v) => {
+          if (v.id === car.id) {
+            return { ...v, inSlideshow: true, slideshowOrder: carNewOrder, updatedAt: nowIso };
+          }
+          if (v.id === target.id) {
+            return { ...v, inSlideshow: true, slideshowOrder: targetNewOrder, updatedAt: nowIso };
+          }
+          return v;
+        })
+      );
+      showFeedback(`Moved ${car.make} ${car.model} to slide #${carNewOrder}.`);
+    } catch (err: any) {
+      setErrorFeedback(`Failed to reorder slides: ${err?.message || err}`);
     } finally {
       setUpdatingId(null);
     }
@@ -221,28 +267,57 @@ export default function AdminSlideshowTab({ vehicles, setVehicles }: AdminSlides
                 </div>
 
                 {/* Slideshow Order Settings */}
-                <div className="flex items-center gap-3 shrink-0 self-end sm:self-center">
-                  {isSelected && (
-                    <div className="flex items-center gap-1.5 bg-white border border-purple-200 rounded-lg p-1">
-                      <span className="text-[10px] font-bold uppercase text-purple-900 font-mono px-1.5">
-                        Slide Order #:
-                      </span>
-                      <input
-                        type="number"
-                        min="1"
-                        max="20"
-                        defaultValue={currentOrder}
-                        onBlur={(e) => handleOrderChange(car, Number(e.target.value))}
-                        className="w-12 bg-purple-50/70 border border-purple-300 rounded px-1.5 py-1 text-xs font-mono font-bold text-purple-950 text-center focus:outline-none focus:ring-1 focus:ring-purple-500"
-                      />
-                    </div>
-                  )}
+                <div className="flex flex-wrap items-center gap-2 shrink-0 self-end sm:self-center">
+                  {isSelected && (() => {
+                    const slideIdx = activeSlides.findIndex((s) => s.id === car.id);
+                    return (
+                      <div className="flex items-center gap-1 bg-white border border-purple-200 rounded-lg p-1">
+                        <span className="text-[10px] font-bold uppercase text-purple-900 font-mono px-1">
+                          #
+                        </span>
+                        <input
+                          type="number"
+                          min="1"
+                          max="20"
+                          value={orderDrafts[car.id] ?? String(currentOrder)}
+                          onChange={(e) =>
+                            setOrderDrafts((prev) => ({ ...prev, [car.id]: e.target.value }))
+                          }
+                          onBlur={(e) => handleOrderChange(car, Number(e.target.value))}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.currentTarget.blur();
+                            }
+                          }}
+                          className="w-12 bg-purple-50/70 border border-purple-300 rounded px-1.5 py-1 text-xs font-mono font-bold text-purple-950 text-center focus:outline-none focus:ring-1 focus:ring-purple-500"
+                        />
+                        <button
+                          type="button"
+                          disabled={isLoading || slideIdx <= 0}
+                          onClick={() => handleMoveSlide(car, -1)}
+                          aria-label={`Move ${car.make} ${car.model} earlier`}
+                          className="p-1 rounded hover:bg-purple-100 text-purple-700 disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowUp size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isLoading || slideIdx === -1 || slideIdx >= activeSlides.length - 1}
+                          onClick={() => handleMoveSlide(car, 1)}
+                          aria-label={`Move ${car.make} ${car.model} later`}
+                          className="p-1 rounded hover:bg-purple-100 text-purple-700 disabled:opacity-30 cursor-pointer"
+                        >
+                          <ArrowDown size={13} />
+                        </button>
+                      </div>
+                    );
+                  })()}
 
                   <button
                     type="button"
                     disabled={isLoading}
                     onClick={() => handleToggleSlide(car)}
-                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
+                    className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
                       isSelected
                         ? 'bg-purple-600 hover:bg-purple-700 text-white'
                         : 'bg-slate-100 hover:bg-slate-200 text-slate-700'

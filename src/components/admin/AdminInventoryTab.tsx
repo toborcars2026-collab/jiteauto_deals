@@ -30,6 +30,7 @@ import {
   saveVehicleFeatured,
   saveVehicleSlideshow,
   deleteVehicleFromFirestore,
+  deleteVehicleFirebaseStorageAssets,
   deleteVehicleCloudinaryAssets,
   getVehicleShareUrl,
   getOptimizedImageUrl,
@@ -210,19 +211,42 @@ export default function AdminInventoryTab({
       let cleanupSummary = '';
       if (cleanupCloudinaryOnDelete && (car.images?.length || car.imageMetadata?.length)) {
         try {
-          const publicIds = (car.imageMetadata || [])
+          const storagePaths = (car.imageMetadata || [])
+            .map((m) => m.storagePath || m.publicId)
+            .filter(
+              (p): p is string =>
+                Boolean(
+                  p &&
+                    (p.startsWith('Jite-Auto-Deals/Vehicles/') ||
+                      p.startsWith('vehicle-images/') ||
+                      p.startsWith('vehicles/'))
+                )
+            );
+
+          const cloudinaryPublicIds = (car.imageMetadata || [])
             .map((m) => m.publicId)
-            .filter((pid): pid is string => Boolean(pid && !pid.startsWith('external_')));
+            .filter(
+              (p): p is string =>
+                Boolean(p && !p.startsWith('imgbb_') && p.startsWith('Jite-Auto-Deals/Vehicles/'))
+            );
 
-          const cldCleanup = await deleteVehicleCloudinaryAssets({
-            vehicleId: car.id,
-            publicIds,
-            imageUrls: car.images || [],
-          }).catch(() => null);
+          const [fbCleanup, cldCleanup] = await Promise.all([
+            deleteVehicleFirebaseStorageAssets({
+              vehicleId: car.id,
+              storagePaths,
+              imageUrls: car.images || [],
+            }).catch(() => null),
+            deleteVehicleCloudinaryAssets({
+              vehicleId: car.id,
+              publicIds: cloudinaryPublicIds,
+              imageUrls: car.images || [],
+            }).catch(() => null),
+          ]);
 
-          const totalDeleted = cldCleanup?.deleted?.length || 0;
+          const totalDeleted =
+            (fbCleanup?.deleted?.length || 0) + (cldCleanup?.deleted?.length || 0);
           if (totalDeleted > 0) {
-            cleanupSummary = ` Cleaned up ${totalDeleted} unshared cloud image(s).`;
+            cleanupSummary = ` Cleaned up ${totalDeleted} unshared cloud photo(s).`;
           }
         } catch {
           // Vehicle record was deleted cleanly; non-blocking if asset cleanup skipped

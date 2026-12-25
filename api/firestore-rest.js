@@ -20,12 +20,18 @@ export function loadFirebaseRuntimeConfig() {
     // Fallback to environment/defaults
   }
 
+  const projectId = process.env.FIREBASE_PROJECT_ID || fileCfg.projectId || DEFAULT_PROJECT_ID;
   cachedRuntimeConfig = {
-    projectId: process.env.FIREBASE_PROJECT_ID || fileCfg.projectId || DEFAULT_PROJECT_ID,
+    projectId,
     databaseId:
       process.env.FIRESTORE_DATABASE_ID || fileCfg.firestoreDatabaseId || DEFAULT_DATABASE_ID,
     apiKey: process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || fileCfg.apiKey || '',
-    authDomain: fileCfg.authDomain || `${DEFAULT_PROJECT_ID}.firebaseapp.com`,
+    authDomain: fileCfg.authDomain || `${projectId}.firebaseapp.com`,
+    storageBucket:
+      process.env.FIREBASE_STORAGE_BUCKET ||
+      process.env.VITE_FIREBASE_STORAGE_BUCKET ||
+      fileCfg.storageBucket ||
+      `${projectId}.firebasestorage.app`,
   };
   return cachedRuntimeConfig;
 }
