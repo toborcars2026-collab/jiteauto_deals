@@ -28,28 +28,17 @@ import {
   Globe,
   Bell,
 } from 'lucide-react';
-import { onAuthStateChanged, signOut, User } from 'firebase/auth';
-import { auth, waitForFirebaseAuthReady } from '../firebase';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { auth } from '../firebase';
 import {
-  getAdminAuthStatus,
+  getSimpleAdminStatus,
+  checkSimpleAdminSession,
+  loginWithAdminPassword,
+  claimInitialAdminPassword,
   ensureAdminSessionReady,
-  verifyCurrentAdminSession,
-  syncAdminProfileInFirestore,
-  signInAdminWithEmailPassword,
-  signInAdminWithGoogle,
-  checkPendingGoogleRedirect,
-  startFirstTimeEmailSetup,
-  resendVerificationEmailForCurrentUser,
-  completeVerifiedEmailBootstrap,
-  cancelPendingEmailSetup,
-  completeGoogleBootstrap,
-  sendAdminPasswordReset,
-  evaluatePasswordStrength,
   touchAdminActivity,
   isAdminSessionTimedOut,
-  AUTH_MESSAGES,
   logoutAdminSession,
-  AdminBootstrapStatus,
 } from '../services/adminAuth';
 import { AdminAuditLogEntry, AdminProfile, BusinessSettings, Inquiry, Lead, Vehicle, WebsiteContent } from '../types';
 import { fetchAdminAuditLogs } from '../services/adminAudit';
@@ -108,38 +97,13 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
   const [currentAdminUser, setCurrentAdminUser] = useState<User | null>(() => auth.currentUser);
   const [adminProfile, setAdminProfile] = useState<AdminProfile | null>(null);
   const [isVerifyingSession, setIsVerifyingSession] = useState(true);
-  const [bootstrapStatus, setBootstrapStatus] = useState<AdminBootstrapStatus>({
-    bootstrapped: true,
-    passwordInitialized: false,
-    setupConsumed: true,
-    requiresInitialSetup: false,
-    hasGoogleOwner: false,
-    setupSecretRequired: false,
-    backend: 'firebase',
-    firebaseAuthConfigured: true,
-    passwordLoginAvailable: true,
-  });
+  const [requiresInitialClaim, setRequiresInitialClaim] = useState(false);
 
-  // Pre-auth Views: 'login' | 'forgot' | 'setup' | 'verify-email'
-  const [authView, setAuthView] = useState<'login' | 'forgot' | 'setup' | 'verify-email'>('login');
-
-  // Sign-In & Password Reset Forms
-  const [emailInput, setEmailInput] = useState('');
+  // Single Password Login State
   const [passwordInput, setPasswordInput] = useState('');
-  const [forgotEmail, setForgotEmail] = useState('');
+  const [confirmClaimPassword, setConfirmClaimPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-
-  // First-Time Setup Form (always blank by default)
-  const [setupFullName, setSetupFullName] = useState('');
-  const [setupEmail, setSetupEmail] = useState('');
-  const [setupPassword, setSetupPassword] = useState('');
-  const [setupConfirmPassword, setSetupConfirmPassword] = useState('');
-  const [showSetupPassword, setShowSetupPassword] = useState(false);
-  const [showSetupConfirmPassword, setShowSetupConfirmPassword] = useState(false);
-
-  // Email Verification Step State
-  const [pendingVerifyEmail, setPendingVerifyEmail] = useState('');
-  const [resendCooldown, setResendCooldown] = useState(0);
+  const [showClaimConfirm, setShowClaimConfirm] = useState(false);
 
   // Submission / Feedback State
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -170,138 +134,57 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
   const [showTimeoutWarning, setShowTimeoutWarning] = useState(false);
   const [secondsRemaining, setSecondsRemaining] = useState(120);
   const lastActivityRef = useRef<number>(Date.now());
-  const activeSignInInProgress = useRef<boolean>(false);
 
-  const setupStrength = evaluatePasswordStrength(setupPassword);
-
-  // Resend verification email cooldown ticker
-  useEffect(() => {
-    if (resendCooldown <= 0) return;
-    const t = window.setTimeout(() => setResendCooldown((c) => Math.max(0, c - 1)), 1000);
-    return () => window.clearTimeout(t);
-  }, [resendCooldown]);
-
-  // 1. Check bootstrap status, process any mobile Google redirect result, and verify persisted Firebase session
+  // 1. Check server auth configuration and restore persisted HttpOnly cookie session
   useEffect(() => {
     let mounted = true;
 
-    const bootstrapPromise = getAdminAuthStatus().then((status) => {
-      if (!mounted) return status;
-      setBootstrapStatus(status);
-      const needsSetup = Boolean(
-        (status.requiresInitialSetup ?? !status.bootstrapped) && !status.setupConsumed
-      );
-      setAuthView((prev) => {
-        if (prev === 'verify-email') return prev;
-        if (needsSetup) return 'setup';
-        return prev === 'setup' ? 'login' : prev;
-      });
-      return status;
-    });
-
-    checkPendingGoogleRedirect().then((redirectRes) => {
-      if (!mounted || !redirectRes.handled) return;
-      if (redirectRes.success && redirectRes.user) {
-        setCurrentAdminUser(redirectRes.user);
-        setAdminProfile(redirectRes.profile || null);
-        if (redirectRes.profile?.inactivityTimeoutMinutes) {
-          setTimeoutMinutes(redirectRes.profile.inactivityTimeoutMinutes);
-        }
-        setDashboardBanner(AUTH_MESSAGES.LOGIN_WELCOME);
-        setIsAuthenticated(true);
-        setIsVerifyingSession(false);
-      } else if (redirectRes.error) {
-        setAuthError(redirectRes.error);
-        setIsVerifyingSession(false);
-      }
-    });
-
-    const unsubscribe = onAuthStateChanged(auth, async (observedUser) => {
+    const hydrate = async () => {
+      const [status, session] = await Promise.all([
+        getSimpleAdminStatus(),
+        checkSimpleAdminSession(),
+      ]);
       if (!mounted) return;
 
-      let user = observedUser;
-      if (!user) {
-        const hydratedUser = await waitForFirebaseAuthReady();
-        if (!mounted) return;
-        if (hydratedUser) {
-          user = hydratedUser;
+      setRequiresInitialClaim(Boolean(status.requiresInitialClaim && !status.passwordConfigured));
+
+      if (session.authenticated) {
+        if (isAdminSessionTimedOut(session.inactivityTimeoutMinutes || 30)) {
+          await logoutAdminSession('timeout');
+          if (!mounted) return;
+          setIsAuthenticated(false);
+          setAdminProfile(null);
+          setAuthError('Your administrator session timed out due to inactivity. Please log in again.');
+          setIsVerifyingSession(false);
+          return;
         }
-      }
-
-      if (!user) {
-        await bootstrapPromise;
-        if (!mounted) return;
-        setCurrentAdminUser(null);
-        setAdminProfile(null);
-        setIsAuthenticated(false);
-        setIsVerifyingSession(false);
-        return;
-      }
-
-      if (activeSignInInProgress.current) {
-        return;
-      }
-
-      // Hold unverified email users at the email verification step instead of granting dashboard access
-      if (!user.emailVerified) {
-        await bootstrapPromise;
-        if (!mounted) return;
-        setCurrentAdminUser(user);
-        setAdminProfile(null);
-        setPendingVerifyEmail(user.email || '');
-        setAuthView('verify-email');
-        setIsAuthenticated(false);
-        setIsVerifyingSession(false);
-        return;
-      }
-
-      // Enforce inactivity timeout even across browser closes/reopenings
-      if (isAdminSessionTimedOut(30)) {
-        await Promise.all([bootstrapPromise, logoutAdminSession('timeout')]);
-        if (!mounted) return;
-        setCurrentAdminUser(null);
-        setAdminProfile(null);
-        setIsAuthenticated(false);
-        setIsVerifyingSession(false);
-        setAuthError('Your administrator session timed out due to inactivity. Please sign in again.');
-        return;
-      }
-
-      const verification = await verifyCurrentAdminSession(user);
-      if (!mounted) return;
-
-      if (verification.authorized) {
-        const syncedProfile = await syncAdminProfileInFirestore(user, {
-          role: verification.role,
-        }).catch(() => null);
-        if (!mounted) return;
-        const resolvedProfile: AdminProfile = syncedProfile || {
-          uid: verification.uid || user.uid,
-          email: verification.email || user.email || '',
-          displayName: user.displayName || 'Administrator',
-          role: verification.role || 'admin',
-          authMethods: user.providerData?.map((p) => p.providerId).filter(Boolean) || ['google.com'],
+        const activeTimeout = session.inactivityTimeoutMinutes || 30;
+        setAdminProfile({
+          uid: session.uid || 'admin-owner',
+          email: '',
+          displayName: 'Administrator',
+          role: session.role || 'owner',
+          authMethods: ['password'],
           active: true,
-          inactivityTimeoutMinutes: 30,
-          authMode: verification.authMode || 'firebase-auth',
-        };
-        const activeTimeout = resolvedProfile.inactivityTimeoutMinutes || 30;
-        setCurrentAdminUser(user);
-        setAdminProfile(resolvedProfile);
+          inactivityTimeoutMinutes: activeTimeout,
+          authMode: session.authMode || 'server-credentials',
+        });
         setTimeoutMinutes(activeTimeout);
         touchAdminActivity(activeTimeout);
         lastActivityRef.current = Date.now();
         setIsAuthenticated(true);
-        setIsVerifyingSession(false);
       } else {
-        await bootstrapPromise;
-        await signOut(auth).catch(() => {});
-        if (!mounted) return;
-        setCurrentAdminUser(null);
-        setAdminProfile(null);
         setIsAuthenticated(false);
-        setIsVerifyingSession(false);
+        setAdminProfile(null);
       }
+      setIsVerifyingSession(false);
+    };
+
+    hydrate();
+
+    const unsubscribe = onAuthStateChanged(auth, (observedUser) => {
+      if (!mounted) return;
+      setCurrentAdminUser(observedUser);
     });
 
     return () => {
@@ -454,267 +337,88 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
   }, [isAuthenticated, timeoutMinutes]);
 
   // Handlers
-  const handleEmailPasswordSignIn = async (e: React.FormEvent) => {
+  const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
     setAuthError(null);
     setAuthNotice(null);
     setIsSubmitting(true);
-    activeSignInInProgress.current = true;
 
     try {
-      const res = await signInAdminWithEmailPassword(emailInput, passwordInput);
-      if (!res.success || !res.user) {
-        if (res.code === 'SETUP_REQUIRED') {
-          setBootstrapStatus((prev) => ({
-            ...prev,
-            bootstrapped: false,
-            configured: false,
-            passwordInitialized: false,
-            setupConsumed: false,
-            requiresInitialSetup: true,
-            passwordLoginAvailable: false,
-          }));
-          setAuthNotice(
-            res.error ||
-              'No administrator account has been initialized yet. Complete your First-Time Setup below.'
-          );
-          setAuthView('setup');
+      const res = await loginWithAdminPassword(passwordInput);
+      if (!res.success || !res.session) {
+        if (res.code === 'PASSWORD_NOT_CONFIGURED') {
+          setRequiresInitialClaim(true);
+          setAuthNotice('Set your administrator password once to lock and activate the panel.');
           return;
         }
-        if (res.requiresEmailVerification) {
-          setPendingVerifyEmail(res.user?.email || emailInput);
-          setCurrentAdminUser(res.user || null);
-          setAuthNotice(res.error || AUTH_MESSAGES.EMAIL_NOT_VERIFIED);
-          setAuthView('verify-email');
-          return;
-        }
-        setAuthError(res.error || AUTH_MESSAGES.INVALID_PASSWORD);
+        setAuthError(res.error || 'Incorrect administrator password. Please try again.');
         return;
       }
-      setCurrentAdminUser(res.user);
-      setAdminProfile(res.profile || null);
-      const mins = res.profile?.inactivityTimeoutMinutes || 30;
+
+      const mins = res.session.inactivityTimeoutMinutes || 30;
+      setAdminProfile({
+        uid: res.session.uid || 'admin-owner',
+        email: '',
+        displayName: 'Administrator',
+        role: res.session.role || 'owner',
+        authMethods: ['password'],
+        active: true,
+        inactivityTimeoutMinutes: mins,
+        authMode: 'server-credentials',
+      });
       setTimeoutMinutes(mins);
       touchAdminActivity(mins);
       setPasswordInput('');
-      setDashboardBanner(AUTH_MESSAGES.LOGIN_WELCOME);
-      setIsAuthenticated(true);
-      lastActivityRef.current = Date.now();
-    } finally {
-      activeSignInInProgress.current = false;
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSubmitting) return;
-    setAuthError(null);
-    setAuthNotice(null);
-    setIsSubmitting(true);
-    try {
-      const res = await sendAdminPasswordReset(forgotEmail || emailInput);
-      if (res.success) {
-        setAuthNotice(res.message);
-      } else {
-        setAuthError(res.message);
-      }
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    if (isSubmitting) return;
-    setAuthError(null);
-    setAuthNotice(null);
-    setIsSubmitting(true);
-    activeSignInInProgress.current = true;
-
-    try {
-      const res = await signInAdminWithGoogle();
-      if (res.redirecting) return;
-      if (!res.success || !res.user) {
-        setAuthError(res.error || AUTH_MESSAGES.UNAUTHORIZED_ACCOUNT);
-        return;
-      }
-      setCurrentAdminUser(res.user);
-      setAdminProfile(res.profile || null);
-      const mins = res.profile?.inactivityTimeoutMinutes || 30;
-      setTimeoutMinutes(mins);
-      touchAdminActivity(mins);
-      setDashboardBanner(AUTH_MESSAGES.LOGIN_WELCOME);
-      setIsAuthenticated(true);
-      lastActivityRef.current = Date.now();
-    } finally {
-      activeSignInInProgress.current = false;
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleFirstTimeSetup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isSubmitting) return;
-    setAuthError(null);
-    setAuthNotice(null);
-
-    if (setupPassword !== setupConfirmPassword) {
-      setAuthError('Password and confirmation password do not match.');
-      return;
-    }
-
-    setIsSubmitting(true);
-    activeSignInInProgress.current = true;
-
-    try {
-      const res = await startFirstTimeEmailSetup({
-        fullName: setupFullName,
-        email: setupEmail,
-        password: setupPassword,
-        confirmPassword: setupConfirmPassword,
-      });
-
-      if (!res.success) {
-        if (res.code === 'SETUP_ALREADY_COMPLETED') {
-          setBootstrapStatus((prev) => ({
-            ...prev,
-            bootstrapped: true,
-            configured: true,
-            setupConsumed: true,
-            requiresInitialSetup: false,
-          }));
-          setAuthView('login');
-        }
-        setAuthError(res.error || 'Setup could not be started.');
-        return;
-      }
-
-      setPendingVerifyEmail(res.email || setupEmail);
-      setCurrentAdminUser(res.user || auth.currentUser || null);
-      setResendCooldown(45);
-      setSetupPassword('');
-      setSetupConfirmPassword('');
-      setAuthNotice(
-        `A verification link has been sent to ${res.email || setupEmail}. Open your inbox, click the link, then click "I've Verified My Email" below.`
-      );
-      setAuthView('verify-email');
-    } finally {
-      activeSignInInProgress.current = false;
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleCheckVerificationAndComplete = async () => {
-    if (isSubmitting) return;
-    setAuthError(null);
-    setAuthNotice(null);
-    setIsSubmitting(true);
-    activeSignInInProgress.current = true;
-
-    try {
-      const res = await completeVerifiedEmailBootstrap(setupFullName || undefined);
-      if (!res.success || !res.user) {
-        if (res.code === 'SETUP_ALREADY_COMPLETED') {
-          setBootstrapStatus((prev) => ({
-            ...prev,
-            bootstrapped: true,
-            configured: true,
-            setupConsumed: true,
-            requiresInitialSetup: false,
-          }));
-          setAuthView('login');
-        }
-        setAuthError(res.error || 'Could not complete email verification yet.');
-        return;
-      }
-
-      setBootstrapStatus((prev) => ({
-        ...prev,
-        bootstrapped: true,
-        configured: true,
-        passwordInitialized: true,
-        setupConsumed: true,
-        requiresInitialSetup: false,
-        passwordLoginAvailable: true,
-      }));
-      setCurrentAdminUser(res.user);
-      setAdminProfile(res.profile || null);
-      const mins = res.profile?.inactivityTimeoutMinutes || 30;
-      setTimeoutMinutes(mins);
-      touchAdminActivity(mins);
-      setDashboardBanner(AUTH_MESSAGES.SETUP_READY_BANNER);
-      setIsAuthenticated(true);
-      lastActivityRef.current = Date.now();
-    } finally {
-      activeSignInInProgress.current = false;
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleResendVerification = async () => {
-    if (isSubmitting || resendCooldown > 0) return;
-    setAuthError(null);
-    setAuthNotice(null);
-    setIsSubmitting(true);
-    try {
-      const res = await resendVerificationEmailForCurrentUser();
-      if (res.success) {
-        setAuthNotice(res.message);
-        setResendCooldown(45);
-      } else {
-        setAuthError(res.message);
-      }
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  const handleCancelPendingSetup = async () => {
-    setAuthError(null);
-    setAuthNotice(null);
-    await cancelPendingEmailSetup();
-    setCurrentAdminUser(null);
-    setPendingVerifyEmail('');
-    setAuthView(bootstrapStatus.requiresInitialSetup ? 'setup' : 'login');
-  };
-
-  const handleGoogleBootstrap = async () => {
-    if (isSubmitting) return;
-    setAuthError(null);
-    setAuthNotice(null);
-    setIsSubmitting(true);
-    activeSignInInProgress.current = true;
-
-    try {
-      const res = await completeGoogleBootstrap({
-        fullName: setupFullName,
-      });
-      if (!res.success || !res.user) {
-        setAuthError(res.error || 'Google setup failed.');
-        return;
-      }
-      setBootstrapStatus((prev) => ({
-        ...prev,
-        bootstrapped: true,
-        configured: true,
-        setupConsumed: true,
-        requiresInitialSetup: false,
-        hasGoogleOwner: true,
-        cloudBootstrapped: true,
-      }));
-      setCurrentAdminUser(res.user);
-      setAdminProfile(res.profile || null);
-      const mins = res.profile?.inactivityTimeoutMinutes || 30;
-      setTimeoutMinutes(mins);
-      touchAdminActivity(mins);
       setDashboardBanner(
-        'Signed in with Google. Open Security & Account -> Set Password anytime to also enable Email & Password login.'
+        res.session.hasCloudDbToken
+          ? 'Welcome back! Your Jite Auto Deals dashboard is ready.'
+          : 'Signed in. To save live changes directly to Cloud Firestore, add FIREBASE_ADMIN_EMAIL (or FIREBASE_SERVICE_ACCOUNT) in Settings → Secrets.'
       );
       setIsAuthenticated(true);
       lastActivityRef.current = Date.now();
     } finally {
-      activeSignInInProgress.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleInitialPasswordClaim = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isSubmitting) return;
+    setAuthError(null);
+    setAuthNotice(null);
+    setIsSubmitting(true);
+
+    try {
+      const res = await claimInitialAdminPassword(passwordInput, confirmClaimPassword);
+      if (!res.success || !res.session) {
+        if (res.code === 'ALREADY_CONFIGURED') {
+          setRequiresInitialClaim(false);
+        }
+        setAuthError(res.error || 'Could not set administrator password.');
+        return;
+      }
+
+      const mins = res.session.inactivityTimeoutMinutes || 30;
+      setRequiresInitialClaim(false);
+      setAdminProfile({
+        uid: 'admin-owner',
+        email: '',
+        displayName: 'Administrator',
+        role: 'owner',
+        authMethods: ['password'],
+        active: true,
+        inactivityTimeoutMinutes: mins,
+        authMode: 'server-credentials',
+      });
+      setTimeoutMinutes(mins);
+      touchAdminActivity(mins);
+      setPasswordInput('');
+      setConfirmClaimPassword('');
+      setDashboardBanner('Administrator password configured and locked. Welcome to your dashboard.');
+      setIsAuthenticated(true);
+      lastActivityRef.current = Date.now();
+    } finally {
       setIsSubmitting(false);
     }
   };
@@ -763,8 +467,8 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
   }
 
   // ============================================================================
-  // PRE-AUTHENTICATION EXPERIENCE (#admin-login-screen > #admin-login-card)
-  // Zero hardcoded emails · Blank initial inputs · Blue, Gold, White & Navy brand
+  // SIMPLIFIED SINGLE-PASSWORD LOGIN (#admin-login-screen > #admin-login-card)
+  // Zero hardcoded credentials · Navy, Blue, Gold & White brand identity
   // ============================================================================
   if (!isAuthenticated) {
     return (
@@ -779,566 +483,141 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
           <div className="absolute -top-24 -right-24 w-52 h-52 bg-blue-600/15 rounded-full blur-3xl pointer-events-none" />
           <div className="absolute -bottom-24 -left-24 w-48 h-48 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
 
-          {/* View: Administrator Sign-In */}
-          {authView === 'login' && (
-            <>
-              <div className="text-center space-y-2.5">
-                <div className="mx-auto w-14 h-14 rounded-2xl bg-blue-950/80 border border-amber-500/35 flex items-center justify-center text-amber-400">
-                  <Lock size={24} />
-                </div>
-                <div>
-                  <p className="text-[11px] uppercase tracking-[0.22em] text-amber-400 font-mono font-bold">
-                    JITE AUTO DEALS
-                  </p>
-                  <h1 className="text-2xl font-bold font-display tracking-tight text-white mt-1">
-                    Administrator Sign In
-                  </h1>
-                  <p className="text-xs text-slate-300 mt-1 leading-relaxed">
-                    Authorized access to the Jite Auto Deals Command Centre.
-                  </p>
-                </div>
-              </div>
+          <div className="text-center space-y-2.5 relative">
+            <div className="mx-auto w-14 h-14 rounded-2xl bg-blue-950/80 border border-amber-500/35 flex items-center justify-center text-amber-400">
+              <Lock size={24} />
+            </div>
+            <div>
+              <p className="text-[11px] uppercase tracking-[0.22em] text-amber-400 font-mono font-bold">
+                JITE AUTO DEALS
+              </p>
+              <h1 className="text-2xl font-bold font-display tracking-tight text-white mt-1">
+                {requiresInitialClaim ? 'Set Administrator Password' : 'Administrator Login'}
+              </h1>
+              <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                {requiresInitialClaim
+                  ? 'No administrator password is set yet. Create one once to lock and open the dashboard.'
+                  : 'Authorized access to the Jite Auto Deals Command Centre.'}
+              </p>
+            </div>
+          </div>
 
-              {bootstrapStatus.hasGoogleOwner &&
-                !bootstrapStatus.passwordInitialized &&
-                !bootstrapStatus.requiresInitialSetup &&
-                !authError && (
-                  <div className="p-3.5 rounded-2xl bg-blue-500/10 border border-blue-400/35 text-blue-100 text-xs flex items-start gap-2.5">
-                    <ShieldCheck size={16} className="shrink-0 text-amber-400 mt-0.5" />
-                    <span className="leading-relaxed">
-                      Your primary administrator account is linked to Google Sign-In. Click{' '}
-                      <strong>Continue with Google</strong> below, then you can optionally set an Email &amp; Password under{' '}
-                      <strong>Security &amp; Account</strong>.
-                    </span>
-                  </div>
-                )}
+          {authError && (
+            <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/35 text-rose-200 text-xs flex items-start gap-2.5 relative">
+              <ShieldAlert size={16} className="shrink-0 text-rose-400 mt-0.5" />
+              <span className="leading-relaxed">{authError}</span>
+            </div>
+          )}
 
-              {(bootstrapStatus.requiresInitialSetup || !bootstrapStatus.bootstrapped) &&
-                !bootstrapStatus.setupConsumed &&
-                !authError && (
-                  <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 text-amber-100 text-xs space-y-2.5">
-                    <div className="flex items-start gap-2.5">
-                      <ShieldAlert size={16} className="shrink-0 text-amber-400 mt-0.5" />
-                      <span className="leading-relaxed">
-                        No administrator account has been configured yet. Complete First-Time Setup to create your verified administrator account.
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAuthError(null);
-                        setAuthNotice(null);
-                        setAuthView('setup');
-                      }}
-                      className="w-full py-2 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 font-bold text-[11px] uppercase tracking-wider cursor-pointer"
-                    >
-                      Go to First-Time Administrator Setup
-                    </button>
-                  </div>
-                )}
+          {authNotice && (
+            <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 text-emerald-200 text-xs flex items-start gap-2.5 relative">
+              <CheckCircle2 size={16} className="shrink-0 text-emerald-400 mt-0.5" />
+              <span className="leading-relaxed">{authNotice}</span>
+            </div>
+          )}
 
-              {authError && (
-                <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/35 text-rose-200 text-xs flex items-start gap-2.5">
-                  <ShieldAlert size={16} className="shrink-0 text-rose-400 mt-0.5" />
-                  <span className="leading-relaxed">{authError}</span>
-                </div>
-              )}
-
-              {authNotice && (
-                <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 text-emerald-200 text-xs flex items-start gap-2.5">
-                  <CheckCircle2 size={16} className="shrink-0 text-emerald-400 mt-0.5" />
-                  <span className="leading-relaxed">{authNotice}</span>
-                </div>
-              )}
-
-              <form onSubmit={handleEmailPasswordSignIn} className="space-y-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-mono uppercase tracking-wider text-slate-300 block font-bold">
-                    Email Address
-                  </label>
-                  <div className="relative">
-                    <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
-                    <input
-                      type="email"
-                      required
-                      autoComplete="email"
-                      placeholder="Enter administrator email"
-                      value={emailInput}
-                      onChange={(e) => {
-                        setEmailInput(e.target.value);
-                        if (authError) setAuthError(null);
-                      }}
-                      className="w-full bg-slate-900/95 border border-slate-800 rounded-xl pl-10 pr-4 py-3 min-h-[46px] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-mono uppercase tracking-wider text-slate-300 block font-bold">
-                      Password
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setForgotEmail(emailInput);
-                        setAuthError(null);
-                        setAuthNotice(null);
-                        setAuthView('forgot');
-                      }}
-                      className="text-[11px] font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
-                    >
-                      Forgot Password?
-                    </button>
-                  </div>
-                  <div className="relative">
-                    <KeyRound size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
-                    <input
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      autoComplete="current-password"
-                      placeholder="Enter your password"
-                      value={passwordInput}
-                      onChange={(e) => {
-                        setPasswordInput(e.target.value);
-                        if (authError) setAuthError(null);
-                      }}
-                      className="w-full bg-slate-900/95 border border-slate-800 rounded-xl pl-10 pr-11 py-3 min-h-[46px] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(!showPassword)}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-white cursor-pointer"
-                    >
-                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                    </button>
-                  </div>
-                </div>
-
+          <form
+            onSubmit={requiresInitialClaim ? handleInitialPasswordClaim : handlePasswordLogin}
+            className="space-y-4 relative"
+          >
+            <div className="space-y-1.5">
+              <label
+                htmlFor="admin-password-input"
+                className="text-xs font-mono uppercase tracking-wider text-slate-300 block font-bold"
+              >
+                Enter Administrator Password
+              </label>
+              <div className="relative">
+                <KeyRound size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
+                <input
+                  id="admin-password-input"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  autoFocus
+                  autoComplete={requiresInitialClaim ? 'new-password' : 'current-password'}
+                  placeholder="Enter Administrator Password"
+                  value={passwordInput}
+                  onChange={(e) => {
+                    setPasswordInput(e.target.value);
+                    if (authError) setAuthError(null);
+                  }}
+                  className="w-full bg-slate-900/95 border border-slate-800 rounded-xl pl-10 pr-11 py-3 min-h-[46px] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
+                />
                 <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-black tracking-wider py-3.5 min-h-[48px] rounded-xl shadow-lg transition-all active:scale-[0.99] text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 uppercase"
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-white cursor-pointer"
                 >
-                  {isSubmitting ? (
-                    <>
-                      <RefreshCw size={16} className="animate-spin" />
-                      <span>Signing In...</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>SIGN IN</span>
-                      <ArrowRight size={16} />
-                    </>
-                  )}
+                  {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
-              </form>
-
-              <div className="relative flex py-1 items-center">
-                <div className="flex-grow border-t border-slate-800" />
-                <span className="flex-shrink mx-3 text-slate-500 text-[10px] font-mono uppercase tracking-widest">
-                  OR
-                </span>
-                <div className="flex-grow border-t border-slate-800" />
               </div>
+            </div>
 
+            {requiresInitialClaim && (
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="admin-password-confirm-input"
+                  className="text-xs font-mono uppercase tracking-wider text-slate-300 block font-bold"
+                >
+                  Confirm Administrator Password
+                </label>
+                <div className="relative">
+                  <KeyRound size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
+                  <input
+                    id="admin-password-confirm-input"
+                    type={showClaimConfirm ? 'text' : 'password'}
+                    required
+                    autoComplete="new-password"
+                    placeholder="Confirm Administrator Password"
+                    value={confirmClaimPassword}
+                    onChange={(e) => {
+                      setConfirmClaimPassword(e.target.value);
+                      if (authError) setAuthError(null);
+                    }}
+                    className="w-full bg-slate-900/95 border border-slate-800 rounded-xl pl-10 pr-11 py-3 min-h-[46px] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowClaimConfirm(!showClaimConfirm)}
+                    aria-label={showClaimConfirm ? 'Hide confirm password' : 'Show confirm password'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    {showClaimConfirm ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-black tracking-wider py-3.5 min-h-[48px] rounded-xl shadow-lg transition-all active:scale-[0.99] text-xs sm:text-sm flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 uppercase"
+            >
+              {isSubmitting ? (
+                <>
+                  <RefreshCw size={16} className="animate-spin" />
+                  <span>{requiresInitialClaim ? 'Setting Password...' : 'Logging In...'}</span>
+                </>
+              ) : (
+                <>
+                  <span>{requiresInitialClaim ? 'Set Password & Login' : 'Login'}</span>
+                  <ArrowRight size={16} />
+                </>
+              )}
+            </button>
+          </form>
+
+          {onCancel && (
+            <div className="pt-2 border-t border-slate-800/80 flex items-center justify-center text-xs relative">
               <button
                 type="button"
-                onClick={handleGoogleSignIn}
-                disabled={isSubmitting}
-                className="w-full bg-white hover:bg-slate-100 text-slate-900 font-bold py-3.5 px-4 min-h-[48px] rounded-xl shadow transition-all active:scale-[0.99] text-xs sm:text-sm flex items-center justify-center gap-2.5 cursor-pointer disabled:opacity-50"
+                onClick={onCancel}
+                className="text-slate-400 hover:text-white font-medium cursor-pointer py-1"
               >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                  <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                  <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                  <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                  <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                </svg>
-                <span>Continue with Google</span>
+                Return to Website
               </button>
-
-              {onCancel && (
-                <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2 text-xs">
-                  <button
-                    type="button"
-                    onClick={onCancel}
-                    className="text-slate-400 hover:text-white font-medium cursor-pointer py-1"
-                  >
-                    Return to Website
-                  </button>
-                </div>
-              )}
-            </>
-          )}
-
-          {/* View: Forgot Password */}
-          {authView === 'forgot' && (
-            <>
-              <div className="text-center space-y-2">
-                <div className="mx-auto w-12 h-12 rounded-2xl bg-blue-950/80 border border-amber-500/35 flex items-center justify-center text-amber-400">
-                  <KeyRound size={22} />
-                </div>
-                <p className="text-[11px] uppercase tracking-[0.2em] text-amber-400 font-mono font-bold">
-                  JITE AUTO DEALS
-                </p>
-                <h1 className="text-xl font-bold font-display text-white">Reset Administrator Password</h1>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  Enter your administrator email address and we will send a secure password reset link via Firebase Authentication.
-                </p>
-              </div>
-
-              {authError && (
-                <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/35 text-rose-200 text-xs flex items-start gap-2">
-                  <ShieldAlert size={16} className="shrink-0 text-rose-400 mt-0.5" />
-                  <span className="leading-relaxed">{authError}</span>
-                </div>
-              )}
-
-              {authNotice && (
-                <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 text-emerald-200 text-xs flex items-start gap-2">
-                  <CheckCircle2 size={16} className="shrink-0 text-emerald-400 mt-0.5" />
-                  <span className="leading-relaxed">{authNotice}</span>
-                </div>
-              )}
-
-              <form onSubmit={handleForgotPasswordSubmit} className="space-y-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-mono uppercase tracking-wider text-slate-300 block font-bold">
-                    Administrator Email
-                  </label>
-                  <div className="relative">
-                    <Mail size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" />
-                    <input
-                      type="email"
-                      required
-                      autoComplete="email"
-                      placeholder="Enter your administrator email"
-                      value={forgotEmail}
-                      onChange={(e) => setForgotEmail(e.target.value)}
-                      className="w-full bg-slate-900/95 border border-slate-800 rounded-xl pl-10 pr-4 py-3 min-h-[46px] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-black py-3.5 min-h-[48px] rounded-xl text-xs uppercase tracking-wider cursor-pointer disabled:opacity-50"
-                >
-                  {isSubmitting ? 'Sending Reset Link...' : 'Send Password Reset Link'}
-                </button>
-              </form>
-
-              <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthError(null);
-                    setAuthNotice(null);
-                    setAuthView('login');
-                  }}
-                  className="text-amber-400 hover:text-amber-300 font-semibold cursor-pointer py-1"
-                >
-                  ← Back to Sign In
-                </button>
-                {onCancel && (
-                  <button
-                    type="button"
-                    onClick={onCancel}
-                    className="text-slate-400 hover:text-white font-medium cursor-pointer py-1"
-                  >
-                    Return to Website
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-
-          {/* View: Email Verification Required Step */}
-          {authView === 'verify-email' && (
-            <>
-              <div className="text-center space-y-2.5">
-                <div className="mx-auto w-14 h-14 rounded-2xl bg-blue-950/80 border border-amber-500/35 flex items-center justify-center text-amber-400">
-                  <Mail size={24} />
-                </div>
-                <p className="text-[11px] uppercase tracking-[0.2em] text-amber-400 font-mono font-bold">
-                  EMAIL VERIFICATION
-                </p>
-                <h1 className="text-xl font-bold font-display text-white">
-                  Verify Your Email Address
-                </h1>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  Click the verification link sent to{' '}
-                  <strong className="text-white">{pendingVerifyEmail || currentAdminUser?.email || 'your inbox'}</strong>{' '}
-                  before accessing the Command Centre.
-                </p>
-              </div>
-
-              {authError && (
-                <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/35 text-rose-200 text-xs flex items-start gap-2">
-                  <ShieldAlert size={16} className="shrink-0 text-rose-400 mt-0.5" />
-                  <span className="leading-relaxed">{authError}</span>
-                </div>
-              )}
-
-              {authNotice && (
-                <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 text-emerald-200 text-xs flex items-start gap-2">
-                  <CheckCircle2 size={16} className="shrink-0 text-emerald-400 mt-0.5" />
-                  <span className="leading-relaxed">{authNotice}</span>
-                </div>
-              )}
-
-              <div className="space-y-3">
-                <button
-                  type="button"
-                  disabled={isSubmitting}
-                  onClick={handleCheckVerificationAndComplete}
-                  className="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-black py-3.5 min-h-[48px] rounded-xl text-xs uppercase tracking-wider cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
-                >
-                  {isSubmitting ? (
-                    <>
-                      <RefreshCw size={16} className="animate-spin" />
-                      <span>Checking Verification...</span>
-                    </>
-                  ) : (
-                    <>
-                      <CheckCircle2 size={16} />
-                      <span>I&apos;ve Verified My Email — Continue</span>
-                    </>
-                  )}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isSubmitting || resendCooldown > 0}
-                  onClick={handleResendVerification}
-                  className="w-full bg-slate-800 hover:bg-slate-700 text-white font-bold py-3 min-h-[44px] rounded-xl text-xs border border-slate-700 cursor-pointer disabled:opacity-50"
-                >
-                  {resendCooldown > 0
-                    ? `Resend Verification Email (${resendCooldown}s)`
-                    : 'Resend Verification Email'}
-                </button>
-              </div>
-
-              <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2 text-xs">
-                <button
-                  type="button"
-                  onClick={handleCancelPendingSetup}
-                  className="text-slate-400 hover:text-white font-medium cursor-pointer py-1"
-                >
-                  Cancel &amp; Use Different Email
-                </button>
-                {onCancel && (
-                  <button
-                    type="button"
-                    onClick={onCancel}
-                    className="text-amber-400 hover:text-amber-300 font-semibold cursor-pointer py-1"
-                  >
-                    Return to Website
-                  </button>
-                )}
-              </div>
-            </>
-          )}
-
-          {/* View: Controlled First-Time Administrator Setup (Disabled permanently once consumed) */}
-          {authView === 'setup' && !bootstrapStatus.setupConsumed && (
-            <>
-              <div className="text-center space-y-2">
-                <div className="mx-auto w-12 h-12 rounded-2xl bg-blue-950/80 border border-amber-500/35 flex items-center justify-center text-amber-400">
-                  <ShieldCheck size={24} />
-                </div>
-                <p className="text-[11px] uppercase tracking-[0.2em] text-amber-400 font-mono font-bold">
-                  JITE AUTO DEALS
-                </p>
-                <h1 className="text-xl font-bold font-display text-white">
-                  First-Time Administrator Setup
-                </h1>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  Create your one-time administrator account using Firebase Authentication. Once your email is verified, setup is permanently locked.
-                </p>
-              </div>
-
-              {authError && (
-                <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/35 text-rose-200 text-xs flex items-start gap-2">
-                  <ShieldAlert size={16} className="shrink-0 text-rose-400 mt-0.5" />
-                  <span className="leading-relaxed">{authError}</span>
-                </div>
-              )}
-
-              {authNotice && (
-                <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/35 text-emerald-200 text-xs flex items-start gap-2">
-                  <CheckCircle2 size={16} className="shrink-0 text-emerald-400 mt-0.5" />
-                  <span className="leading-relaxed">{authNotice}</span>
-                </div>
-              )}
-
-              <form onSubmit={handleFirstTimeSetup} className="space-y-3.5">
-                <div className="space-y-1">
-                  <label className="text-[11px] font-mono uppercase tracking-wider text-slate-300 block font-bold">
-                    Full Name *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="Enter your full name"
-                    value={setupFullName}
-                    onChange={(e) => setSetupFullName(e.target.value)}
-                    className="w-full bg-slate-900/95 border border-slate-800 rounded-xl px-3.5 py-2.5 min-h-[44px] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[11px] font-mono uppercase tracking-wider text-slate-300 block font-bold">
-                    Email Address *
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    autoComplete="email"
-                    placeholder="Choose your administrator email"
-                    value={setupEmail}
-                    onChange={(e) => setSetupEmail(e.target.value)}
-                    className="w-full bg-slate-900/95 border border-slate-800 rounded-xl px-3.5 py-2.5 min-h-[44px] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[11px] font-mono uppercase tracking-wider text-slate-300 block font-bold">
-                    Create Password *
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showSetupPassword ? 'text' : 'password'}
-                      required
-                      autoComplete="new-password"
-                      placeholder="Min 10 chars (letters, numbers & symbol)"
-                      value={setupPassword}
-                      onChange={(e) => setSetupPassword(e.target.value)}
-                      className="w-full bg-slate-900/95 border border-slate-800 rounded-xl px-3.5 py-2.5 pr-10 min-h-[44px] text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-amber-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowSetupPassword(!showSetupPassword)}
-                      aria-label={showSetupPassword ? 'Hide password' : 'Show password'}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
-                    >
-                      {showSetupPassword ? <EyeOff size={15} /> : <Eye size={15} />}
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="text-[11px] font-mono uppercase tracking-wider text-slate-300 block font-bold">
-                    Confirm Password *
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showSetupConfirmPassword ? 'text' : 'password'}
-                      required
-                      autoComplete="new-password"
-                      placeholder="Re-enter your password"
-                      value={setupConfirmPassword}
-                      onChange={(e) => setSetupConfirmPassword(e.target.value)}
-                      className={`w-full bg-slate-900/95 border rounded-xl px-3.5 py-2.5 pr-10 min-h-[44px] text-sm text-white placeholder:text-slate-500 focus:outline-none ${
-                        setupConfirmPassword.length > 0 && setupPassword !== setupConfirmPassword
-                          ? 'border-rose-500 focus:border-rose-400'
-                          : 'border-slate-800 focus:border-amber-500'
-                      }`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowSetupConfirmPassword(!showSetupConfirmPassword)}
-                      aria-label={showSetupConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
-                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
-                    >
-                      {showSetupConfirmPassword ? <EyeOff size={15} /> : <Eye size={15} />}
-                    </button>
-                  </div>
-                  {setupConfirmPassword.length > 0 && setupPassword !== setupConfirmPassword && (
-                    <p className="text-[11px] text-rose-400 font-medium">
-                      Passwords do not match yet.
-                    </p>
-                  )}
-                </div>
-
-                {/* Strength Indicator */}
-                <div className="p-3 rounded-xl bg-slate-900/95 border border-slate-800 space-y-1.5 text-[11px]">
-                  <div className="flex justify-between font-mono">
-                    <span className="text-slate-400">Password Strength:</span>
-                    <span
-                      className={
-                        setupStrength.score >= 3 ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'
-                      }
-                    >
-                      {setupStrength.label}
-                    </span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 font-mono text-[10px]">
-                    <span className={setupStrength.checks.length ? 'text-emerald-400' : 'text-slate-500'}>
-                      ✓ 10+ chars
-                    </span>
-                    <span className={setupStrength.checks.upper || setupStrength.checks.lower ? 'text-emerald-400' : 'text-slate-500'}>
-                      ✓ Letters
-                    </span>
-                    <span className={setupStrength.checks.number ? 'text-emerald-400' : 'text-slate-500'}>
-                      ✓ Number
-                    </span>
-                    <span className={setupStrength.checks.symbol ? 'text-emerald-400' : 'text-slate-500'}>
-                      ✓ Symbol
-                    </span>
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={isSubmitting}
-                  className="w-full bg-amber-500 hover:bg-amber-400 text-slate-950 font-black py-3.5 min-h-[48px] rounded-xl text-xs uppercase tracking-wider cursor-pointer disabled:opacity-50"
-                >
-                  {isSubmitting ? 'Creating Account & Sending Email...' : 'Create Account & Verify Email'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleGoogleBootstrap}
-                  disabled={isSubmitting}
-                  className="w-full bg-white hover:bg-slate-100 text-slate-900 font-bold py-3 min-h-[44px] rounded-xl text-xs cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
-                >
-                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                    <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                    <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                    <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                    <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                  </svg>
-                  <span>Or Configure with Verified Google Account</span>
-                </button>
-              </form>
-
-              <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2 text-xs">
-                {onCancel && (
-                  <button
-                    type="button"
-                    onClick={onCancel}
-                    className="text-slate-400 hover:text-white font-medium cursor-pointer py-1"
-                  >
-                    Return to Website
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthError(null);
-                    setAuthNotice(null);
-                    setAuthView('login');
-                  }}
-                  className="text-amber-400 hover:text-amber-300 font-semibold cursor-pointer py-1 ml-auto"
-                >
-                  Existing administrator? Sign in
-                </button>
-              </div>
-            </>
+            </div>
           )}
         </div>
       </div>
@@ -1439,7 +718,7 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
               {adminProfile?.displayName || currentAdminUser?.displayName || 'Administrator'}
             </p>
             <p className="text-slate-400 font-mono truncate text-[10px]">
-              {currentAdminUser?.email || adminProfile?.email}
+              {currentAdminUser?.email || adminProfile?.email || 'Password Protected'}
             </p>
           </div>
 
@@ -1853,7 +1132,7 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
 
                 {activeTab === 'security' && (
                   <AdminSecuritySection
-                    authMode={adminProfile?.authMode || 'google-firebase'}
+                    authMode={adminProfile?.authMode || 'server-credentials'}
                     currentUser={
                       currentAdminUser
                         ? {

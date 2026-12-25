@@ -464,10 +464,11 @@ function setHeaders(req, res, isPrivate = false) {
 }
 
 function sendMissingCloudDbToken(res) {
-  res.statusCode = 401;
+  res.statusCode = 503;
   res.end(
     JSON.stringify({
-      error: 'Cloud database session token missing. Please sign in again.',
+      error:
+        'Cloud Firestore write access is not linked yet. Add FIREBASE_ADMIN_EMAIL (or FIREBASE_SERVICE_ACCOUNT) in Settings → Secrets to save changes directly to the live database.',
       code: 'CLOUD_DB_TOKEN_MISSING',
     })
   );

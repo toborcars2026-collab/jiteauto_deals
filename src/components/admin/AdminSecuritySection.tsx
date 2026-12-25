@@ -26,6 +26,7 @@ import { AdminInvite, AdminProfile, SecurityDiagnosticStatus } from '../../types
 import {
   evaluatePasswordStrength,
   changeAdminPassword,
+  changeSimpleAdminPassword,
   changeAdminEmail,
   sendAdminPasswordReset,
   linkGoogleToCurrentAdmin,
@@ -56,6 +57,7 @@ interface AdminSecuritySectionProps {
 }
 
 export default function AdminSecuritySection({
+  authMode,
   currentUser,
   adminProfile,
   inactivityTimeoutMinutes = 30,
@@ -64,6 +66,7 @@ export default function AdminSecuritySection({
   onSignOut,
 }: AdminSecuritySectionProps) {
   const user = auth.currentUser;
+  const isSimplePasswordMode = authMode === 'server-credentials' || !user;
   const providerIds = Array.from(
     new Set([
       ...(user?.providerData?.map((p) => p.providerId).filter(Boolean) || []),
@@ -192,6 +195,16 @@ export default function AdminSecuritySection({
     e.preventDefault();
     setSavingProfile(true);
     try {
+      if (isSimplePasswordMode) {
+        if (onTimeoutChange) onTimeoutChange(timeoutInput);
+        try {
+          window.localStorage.setItem('jite_admin_timeout_min', String(timeoutInput));
+        } catch {
+          // Ignore storage failures
+        }
+        showSuccess(`Session auto-sign-out timeout updated to ${timeoutInput} minutes.`);
+        return;
+      }
       const res = await updateAdminProfileSettings({
         displayName: displayNameInput,
         inactivityTimeoutMinutes: timeoutInput,
@@ -238,6 +251,41 @@ export default function AdminSecuritySection({
       showSuccess('Verification email dispatched. Check your inbox and reload once confirmed.');
     } catch (err: any) {
       showError(err?.message || 'Unable to send verification email right now.');
+    }
+  };
+
+  const handleSimplePasswordChangeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentPassword) {
+      showError('Please enter your current administrator password.');
+      return;
+    }
+    if (newPassword.length < 8) {
+      showError('New password must be at least 8 characters long.');
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      showError('New password and confirmation do not match.');
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      const res = await changeSimpleAdminPassword({
+        currentPassword,
+        newPassword,
+        confirmPassword,
+      });
+      if (!res.success) {
+        showError(res.error || 'Failed to update administrator password.');
+        return;
+      }
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmPassword('');
+      showSuccess(res.message || 'Administrator password updated successfully.');
+    } finally {
+      setSavingPassword(false);
     }
   };
 
@@ -433,8 +481,114 @@ export default function AdminSecuritySection({
       )}
 
       {/* ===================================================================== */}
+      {/* SIMPLIFIED PASSWORD-ONLY MODE: CHANGE ADMINISTRATOR PASSWORD           */}
+      {/* ===================================================================== */}
+      {isSimplePasswordMode && (
+        <section className="bg-slate-50 p-5 sm:p-6 rounded-2xl border border-slate-200 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+            <div className="flex items-center gap-2">
+              <KeyRound size={17} className="text-blue-700" />
+              <h3 className="text-sm font-bold text-slate-900">Change Administrator Password</h3>
+            </div>
+            <span className="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 font-bold">
+              Server-Verified
+            </span>
+          </div>
+
+          <p className="text-xs text-slate-600 leading-relaxed">
+            Update the password used to access the Jite Auto Deals Administrator Dashboard. Updating your password invalidates older sessions automatically.
+          </p>
+
+          <form onSubmit={handleSimplePasswordChangeSubmit} className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 block">Current Password *</label>
+                <div className="relative">
+                  <input
+                    type={showCurrentPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    placeholder="Enter current password"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 pr-10 min-h-[44px] text-sm text-slate-900 focus:outline-none focus:border-blue-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCurrentPassword(!showCurrentPassword)}
+                    aria-label={showCurrentPassword ? 'Hide current password' : 'Show current password'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    {showCurrentPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 block">New Password *</label>
+                <div className="relative">
+                  <input
+                    type={showNewPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="new-password"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Minimum 8 characters"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 pr-10 min-h-[44px] text-sm text-slate-900 focus:outline-none focus:border-blue-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword(!showNewPassword)}
+                    aria-label={showNewPassword ? 'Hide new password' : 'Show new password'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    {showNewPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 block">Confirm New Password *</label>
+                <div className="relative">
+                  <input
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    required
+                    autoComplete="new-password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter new password"
+                    className="w-full bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 pr-10 min-h-[44px] text-sm text-slate-900 focus:outline-none focus:border-blue-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    {showConfirmPassword ? <EyeOff size={15} /> : <Eye size={15} />}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={savingPassword}
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+              >
+                {savingPassword && <RefreshCw size={14} className="animate-spin" />}
+                <span>{savingPassword ? 'Updating Password...' : 'Update Administrator Password'}</span>
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {/* ===================================================================== */}
       {/* A. ADMINISTRATOR PROFILE                                               */}
       {/* ===================================================================== */}
+      {!isSimplePasswordMode && (
       <section className="bg-slate-50 p-5 sm:p-6 rounded-2xl border border-slate-200 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
           <div className="flex items-center gap-2">
@@ -573,10 +727,12 @@ export default function AdminSecuritySection({
           )}
         </div>
       </section>
+      )}
 
       {/* ===================================================================== */}
       {/* B. LOGIN & AUTHENTICATION                                              */}
       {/* ===================================================================== */}
+      {!isSimplePasswordMode && (
       <section className="bg-slate-50 p-5 sm:p-6 rounded-2xl border border-slate-200 space-y-5">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
           <div className="flex items-center gap-2">
@@ -851,10 +1007,12 @@ export default function AdminSecuritySection({
           )}
         </div>
       </section>
+      )}
 
       {/* ===================================================================== */}
       {/* C. ADMINISTRATOR ACCESS                                                */}
       {/* ===================================================================== */}
+      {!isSimplePasswordMode && (
       <section className="bg-slate-50 p-5 sm:p-6 rounded-2xl border border-slate-200 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200 pb-3">
           <div>
@@ -1054,6 +1212,7 @@ export default function AdminSecuritySection({
           </div>
         )}
       </section>
+      )}
 
       {/* ===================================================================== */}
       {/* D. SESSION & PRIVACY                                                   */}
@@ -1119,6 +1278,7 @@ export default function AdminSecuritySection({
       {/* ===================================================================== */}
       {/* E. SECURITY STATUS (LIVE VERIFICATION — NO FAKE GREEN INDICATORS)      */}
       {/* ===================================================================== */}
+      {!isSimplePasswordMode && (
       <section className="bg-slate-50 p-5 sm:p-6 rounded-2xl border border-slate-200 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
           <div className="flex items-center gap-2">
@@ -1207,6 +1367,7 @@ export default function AdminSecuritySection({
           </div>
         )}
       </section>
+      )}
     </div>
   );
 }

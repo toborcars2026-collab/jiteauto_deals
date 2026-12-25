@@ -45,7 +45,6 @@ export async function recordAdminAuditLog(input: RecordAuditInput): Promise<void
 
   try {
     const authHeaders = await getAdminAuthHeaders();
-    if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) return;
     await fetch('/api/admin-auth?action=record-audit', {
       method: 'POST',
       credentials: 'same-origin',
@@ -137,6 +136,65 @@ export async function fetchAdminAuditLogs(maxEntries = 50): Promise<AdminAuditLo
       // Non-blocking fallback
     }
 
+    return results.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+  }
+
+  if (!readyUser) {
+    try {
+      const authHeaders = await getAdminAuthHeaders();
+      const [auditRes, secRes] = await Promise.all([
+        fetch('/api/admin-auth?action=audit-logs', {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: authHeaders,
+          cache: 'no-store',
+        }),
+        fetch('/api/admin-auth?action=security-events', {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: authHeaders,
+          cache: 'no-store',
+        }),
+      ]);
+      if (auditRes.ok) {
+        const data = await auditRes.json();
+        if (Array.isArray(data.logs)) {
+          data.logs.forEach((ev: any) => {
+            results.push({
+              id: String(ev.id || `log_${Math.random().toString(36).slice(2)}`),
+              action: String(ev.action || 'ADMIN_EVENT'),
+              actorUid: String(ev.actorUid || 'admin'),
+              actorEmail: typeof ev.actorEmail === 'string' ? ev.actorEmail : undefined,
+              status: (ev.status as AdminAuditLogEntry['status']) || 'success',
+              details: String(ev.details || ''),
+              authMethod: typeof ev.authMethod === 'string' ? ev.authMethod : 'password',
+              timestamp: String(ev.timestamp || new Date().toISOString()),
+              source: 'firestore',
+            });
+          });
+        }
+      }
+      if (secRes.ok) {
+        const data = await secRes.json();
+        if (Array.isArray(data.events)) {
+          data.events.forEach((ev: any) => {
+            results.push({
+              id: String(ev.id || `sec_${Math.random().toString(36).slice(2)}`),
+              action: String(ev.action || 'SECURITY_EVENT'),
+              actorUid: String(ev.ipHash || 'network'),
+              actorEmail: typeof ev.actorEmail === 'string' ? ev.actorEmail : undefined,
+              status: (ev.status as AdminAuditLogEntry['status']) || 'warning',
+              details: String(ev.details || ''),
+              authMethod: 'server-security',
+              timestamp: String(ev.timestamp || new Date().toISOString()),
+              source: 'security-server',
+            });
+          });
+        }
+      }
+    } catch {
+      // Non-blocking fallback
+    }
     return results.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
   }
 

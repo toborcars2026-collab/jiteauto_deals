@@ -59,8 +59,29 @@ export interface AdminBootstrapStatus {
 
 export interface AdminSessionReadiness {
   ready: boolean;
-  mode: 'firebase' | 'none';
+  mode: 'firebase' | 'server-credentials' | 'none';
   hasCloudDbToken: boolean;
+  error?: string;
+}
+
+export interface SimpleAdminStatus {
+  passwordConfigured: boolean;
+  requiresInitialClaim: boolean;
+  envManaged: boolean;
+  firebaseBacked: boolean;
+  cloudBootstrapped: boolean;
+  inactivityTimeoutMinutes: number;
+}
+
+export interface SimpleAdminSession {
+  authenticated: boolean;
+  uid?: string;
+  role?: 'owner' | 'admin';
+  authMode?: 'server-credentials' | 'firebase-password' | 'google-firebase';
+  envManaged?: boolean;
+  firebaseBacked?: boolean;
+  hasCloudDbToken?: boolean;
+  inactivityTimeoutMinutes?: number;
   error?: string;
 }
 
@@ -220,51 +241,260 @@ export async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<
   return headers;
 }
 
+export async function getSimpleAdminStatus(): Promise<SimpleAdminStatus> {
+  try {
+    const res = await fetch('/api/admin-auth?action=status', {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    if (res.ok) {
+      const data = await res.json();
+      return {
+        passwordConfigured: Boolean(data.passwordConfigured),
+        requiresInitialClaim: Boolean(data.requiresInitialClaim),
+        envManaged: Boolean(data.envManaged),
+        firebaseBacked: Boolean(data.firebaseBacked),
+        cloudBootstrapped: Boolean(data.cloudBootstrapped),
+        inactivityTimeoutMinutes:
+          typeof data.inactivityTimeoutMinutes === 'number' ? data.inactivityTimeoutMinutes : 30,
+      };
+    }
+  } catch {
+    // Fail closed to login prompt
+  }
+  return {
+    passwordConfigured: true,
+    requiresInitialClaim: false,
+    envManaged: false,
+    firebaseBacked: false,
+    cloudBootstrapped: false,
+    inactivityTimeoutMinutes: 30,
+  };
+}
+
+export async function checkSimpleAdminSession(): Promise<SimpleAdminSession> {
+  try {
+    const res = await fetch('/api/admin-auth?action=session', {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'X-Requested-With': 'JiteAdmin' },
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.authenticated) {
+        return {
+          authenticated: true,
+          uid: data.uid || 'admin-owner',
+          role: data.role === 'admin' ? 'admin' : 'owner',
+          authMode: data.authMode || 'server-credentials',
+          envManaged: Boolean(data.envManaged),
+          firebaseBacked: Boolean(data.firebaseBacked),
+          hasCloudDbToken: Boolean(data.hasCloudDbToken),
+          inactivityTimeoutMinutes:
+            typeof data.inactivityTimeoutMinutes === 'number' ? data.inactivityTimeoutMinutes : 30,
+        };
+      }
+    }
+  } catch {
+    // Ignore transient network errors
+  }
+  return { authenticated: false };
+}
+
+export async function loginWithAdminPassword(password: string): Promise<{
+  success: boolean;
+  session?: SimpleAdminSession;
+  code?: string;
+  error?: string;
+}> {
+  if (!password) {
+    return { success: false, error: 'Please enter the administrator password.' };
+  }
+  try {
+    const res = await fetch('/api/admin-auth?action=login', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'JiteAdmin',
+      },
+      body: JSON.stringify({ password }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success) {
+      const mins =
+        typeof data.inactivityTimeoutMinutes === 'number' ? data.inactivityTimeoutMinutes : 30;
+      touchAdminActivity(mins);
+      return {
+        success: true,
+        session: {
+          authenticated: true,
+          uid: data.uid || 'admin-owner',
+          role: 'owner',
+          authMode: 'server-credentials',
+          envManaged: Boolean(data.envManaged),
+          firebaseBacked: Boolean(data.firebaseBacked),
+          hasCloudDbToken: Boolean(data.hasCloudDbToken),
+          inactivityTimeoutMinutes: mins,
+        },
+      };
+    }
+    return {
+      success: false,
+      code: data.code,
+      error: data.error || 'Incorrect administrator password. Please try again.',
+    };
+  } catch {
+    return { success: false, error: AUTH_MESSAGES.NETWORK_ISSUE };
+  }
+}
+
+export async function claimInitialAdminPassword(
+  password: string,
+  confirmPassword: string
+): Promise<{
+  success: boolean;
+  session?: SimpleAdminSession;
+  code?: string;
+  error?: string;
+}> {
+  if (!password || password.length < 8) {
+    return { success: false, error: 'Password must be at least 8 characters long.' };
+  }
+  if (password !== confirmPassword) {
+    return { success: false, error: 'Password and confirmation do not match.' };
+  }
+  try {
+    const res = await fetch('/api/admin-auth?action=claim', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'JiteAdmin',
+      },
+      body: JSON.stringify({ password, confirmPassword }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success) {
+      const mins =
+        typeof data.inactivityTimeoutMinutes === 'number' ? data.inactivityTimeoutMinutes : 30;
+      touchAdminActivity(mins);
+      return {
+        success: true,
+        session: {
+          authenticated: true,
+          uid: 'admin-owner',
+          role: 'owner',
+          authMode: 'server-credentials',
+          envManaged: false,
+          firebaseBacked: Boolean(data.firebaseBacked),
+          hasCloudDbToken: Boolean(data.hasCloudDbToken),
+          inactivityTimeoutMinutes: mins,
+        },
+      };
+    }
+    return {
+      success: false,
+      code: data.code,
+      error: data.error || 'Could not configure administrator password.',
+    };
+  } catch {
+    return { success: false, error: AUTH_MESSAGES.NETWORK_ISSUE };
+  }
+}
+
+export async function changeSimpleAdminPassword(params: {
+  currentPassword: string;
+  newPassword: string;
+  confirmPassword: string;
+}): Promise<{
+  success: boolean;
+  message?: string;
+  code?: string;
+  error?: string;
+}> {
+  if (!params.currentPassword) {
+    return { success: false, error: 'Please enter your current password.' };
+  }
+  if (!params.newPassword || params.newPassword.length < 8) {
+    return { success: false, error: 'New password must be at least 8 characters long.' };
+  }
+  if (params.newPassword !== params.confirmPassword) {
+    return { success: false, error: 'New password and confirmation do not match.' };
+  }
+  try {
+    const headers = await getAdminAuthHeaders().catch(() => ({} as Record<string, string>));
+    const res = await fetch('/api/admin-auth?action=change-password', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'JiteAdmin',
+        ...headers,
+      },
+      body: JSON.stringify(params),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success) {
+      return {
+        success: true,
+        message: data.message || 'Administrator password updated successfully.',
+      };
+    }
+    return {
+      success: false,
+      code: data.code,
+      error: data.error || 'Could not update administrator password.',
+    };
+  } catch {
+    return { success: false, error: AUTH_MESSAGES.NETWORK_ISSUE };
+  }
+}
+
 export async function ensureAdminSessionReady(options?: {
   requireCloudDbToken?: boolean;
   forceRefresh?: boolean;
   silent?: boolean;
 }): Promise<AdminSessionReadiness> {
   const user = await waitForFirebaseAuthReady();
-  if (!user) {
-    return {
-      ready: false,
-      mode: 'none',
-      hasCloudDbToken: false,
-      error: 'Administrator session expired. Please sign in again.',
-    };
-  }
-
-  try {
-    const idToken = await user.getIdToken(Boolean(options?.forceRefresh));
-    if (idToken) {
-      return {
-        ready: true,
-        mode: 'firebase',
-        hasCloudDbToken: true,
-      };
-    }
-  } catch (err: any) {
+  if (user) {
     try {
-      const retry = await user.getIdToken(true);
-      if (retry) {
-        return { ready: true, mode: 'firebase', hasCloudDbToken: true };
+      const idToken = await user.getIdToken(Boolean(options?.forceRefresh));
+      if (idToken) {
+        return {
+          ready: true,
+          mode: 'firebase',
+          hasCloudDbToken: true,
+        };
       }
     } catch {
-      return {
-        ready: false,
-        mode: 'none',
-        hasCloudDbToken: false,
-        error: err?.message || 'Your Firebase session expired. Please sign in again.',
-      };
+      try {
+        const retry = await user.getIdToken(true);
+        if (retry) {
+          return { ready: true, mode: 'firebase', hasCloudDbToken: true };
+        }
+      } catch {
+        // Fall through to cookie session check
+      }
     }
+  }
+
+  const cookieSession = await checkSimpleAdminSession();
+  if (cookieSession.authenticated) {
+    return {
+      ready: true,
+      mode: 'server-credentials',
+      hasCloudDbToken: Boolean(cookieSession.hasCloudDbToken),
+    };
   }
 
   return {
     ready: false,
     mode: 'none',
     hasCloudDbToken: false,
-    error: 'Administrator session expired. Please sign in again.',
+    error: 'Administrator session expired. Please enter your password again.',
   };
 }
 
