@@ -458,7 +458,7 @@ function setHeaders(req, res, isPrivate = false) {
   applyCorsHeaders(req, res, {
     isPrivate,
     methods: 'GET, POST, DELETE, PATCH, OPTIONS',
-    allowHeaders: 'Content-Type, Authorization, X-Requested-With, x-firebase-id-token, x-firebase-refresh-token',
+    allowHeaders: 'Content-Type, Authorization, X-Requested-With, X-Admin-Session, x-firebase-id-token, x-firebase-refresh-token',
     extraNoSniff: true,
   });
 }
@@ -750,8 +750,13 @@ export default async function handler(req, res) {
         setHeaders(req, res, true);
         const adminCheck = await verifyRequestAdmin(req);
         if (!adminCheck.authorized) {
-          res.statusCode = 401;
-          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.', code: 'UNAUTHORIZED_ADMIN' }));
+          res.statusCode = adminCheck.code === 'CSRF_REJECTED' ? 403 : 401;
+          res.end(
+            JSON.stringify({
+              error: adminCheck.error || 'Unauthorized administrator access required.',
+              code: adminCheck.code || 'UNAUTHORIZED_ADMIN',
+            })
+          );
           return;
         }
         syncRefreshedCookies(req, res, adminCheck);
@@ -781,8 +786,13 @@ export default async function handler(req, res) {
         setHeaders(req, res, true);
         const adminCheck = await verifyRequestAdmin(req);
         if (!adminCheck.authorized) {
-          res.statusCode = 401;
-          res.end(JSON.stringify({ error: 'Unauthorized administrator access required.', code: 'UNAUTHORIZED_ADMIN' }));
+          res.statusCode = adminCheck.code === 'CSRF_REJECTED' ? 403 : 401;
+          res.end(
+            JSON.stringify({
+              error: adminCheck.error || 'Unauthorized administrator access required.',
+              code: adminCheck.code || 'UNAUTHORIZED_ADMIN',
+            })
+          );
           return;
         }
         syncRefreshedCookies(req, res, adminCheck);

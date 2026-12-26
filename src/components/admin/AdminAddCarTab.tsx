@@ -18,7 +18,6 @@ import {
   Image as ImageIcon,
   RotateCcw,
 } from 'lucide-react';
-import { ensureAdminSessionReady } from '../../services/adminAuth';
 import { Vehicle, VehicleImageRecord, ImageHostingProvider } from '../../types';
 import { recordAdminAuditLog } from '../../services/adminAudit';
 import {
@@ -34,7 +33,6 @@ interface AdminAddCarTabProps {
   onSuccess: (savedCar: Vehicle) => void;
   onCancel: () => void;
   onBusyChange?: (busy: boolean) => void;
-  onSessionExpired?: (message?: string) => void;
   preferredImageProvider?: ImageHostingProvider;
   onOpenMediaSettings?: () => void;
 }
@@ -254,7 +252,6 @@ export default function AdminAddCarTab({
   onSuccess,
   onCancel,
   onBusyChange,
-  onSessionExpired,
 }: AdminAddCarTabProps) {
   const activeDraftKey = editingCar?.id ? getEditDraftStorageKey(editingCar.id) : DRAFT_STORAGE_KEY;
 
@@ -660,23 +657,9 @@ export default function AdminAddCarTab({
     setIsPublishing(true);
     onBusyChange?.(true);
     window.dispatchEvent(new CustomEvent('jite-admin-activity'));
-    setPublishStatusText('Verifying session & saving listing...');
+    setPublishStatusText('Publishing vehicle to live website...');
 
     try {
-      const readiness = await ensureAdminSessionReady({
-        requireCloudDbToken: true,
-      });
-      if (!readiness.ready) {
-        const msg =
-          readiness.error ||
-          'Your administrator session expired. Please re-enter your password — your entered details are preserved.';
-        setErrorMsg(msg);
-        if (!readiness.networkError && readiness.code === 'SESSION_EXPIRED') {
-          onSessionExpired?.(msg);
-        }
-        return;
-      }
-
       // Preserve any previously saved fields (e.g. legacy transmission/fuelType/bodyType/engine/mileage/keyFeatures)
       // when editing an existing record, while keeping newly created listings clean & simplified.
       const baseRecord: Partial<Vehicle> = editingCar?.id ? { ...editingCar } : {};
@@ -702,7 +685,6 @@ export default function AdminAddCarTab({
         updatedAt: new Date().toISOString(),
       } as Vehicle);
 
-      setPublishStatusText('Publishing vehicle to live website...');
       const confirmed = await saveVehicleToFirestore(payload);
 
       await recordAdminAuditLog({
@@ -721,22 +703,29 @@ export default function AdminAddCarTab({
     } catch (err: any) {
       console.error('[Publish Error]:', err);
       const rawMsg = String(err?.message || '');
-      const isAuthExpired =
-        err?.code === 'SESSION_EXPIRED' ||
-        rawMsg.toLowerCase().includes('session expired') ||
-        rawMsg.toLowerCase().includes('please enter your password');
+      const code = String(err?.code || '');
 
-      if (isAuthExpired && !err?.networkError) {
-        const msg =
+      if (code === 'CLOUD_DB_TOKEN_MISSING' || err?.status === 503) {
+        setErrorMsg(
           rawMsg ||
-          'Your administrator session expired. Re-enter your password below to continue — your vehicle details are preserved.';
-        setErrorMsg(msg);
-        onSessionExpired?.(msg);
+            'Cloud Firestore write access is not linked yet. Add FIREBASE_ADMIN_EMAIL (or FIREBASE_SERVICE_ACCOUNT) in Settings → Secrets to save live vehicles. Your entered details are safely preserved.'
+        );
+      } else if (err?.networkError || rawMsg.toLowerCase().includes('failed to fetch')) {
+        setErrorMsg(
+          'Connection interrupted while publishing. Your vehicle details are safely preserved — please try again.'
+        );
+      } else if (code === 'CSRF_REJECTED' || err?.status === 403) {
+        setErrorMsg(
+          rawMsg ||
+            'Request origin could not be verified. Please refresh the dashboard and try publishing again.'
+        );
+      } else if (rawMsg.includes('permission') || rawMsg.includes('PERMISSION_DENIED')) {
+        setErrorMsg(
+          'Database permission error. Please ensure the administrator database access rules are active.'
+        );
       } else {
         setErrorMsg(
-          rawMsg.includes('permission') || rawMsg.includes('PERMISSION_DENIED')
-            ? 'Database permission error. Please ensure you are signed in as the administrator.'
-            : rawMsg || 'Failed to save vehicle listing. Your entered details are safely preserved.'
+          rawMsg || 'Failed to save vehicle listing. Your entered details are safely preserved.'
         );
       }
     } finally {

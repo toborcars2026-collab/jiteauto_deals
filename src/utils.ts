@@ -2143,17 +2143,30 @@ function isFirebaseTokenExpiredError(error: unknown): boolean {
   );
 }
 
-async function ensureSessionBeforeWrite(requireCloudDbToken: boolean): Promise<void> {
-  const { ensureAdminSessionReady } = await loadAdminAuth();
-  const readiness = await ensureAdminSessionReady({ requireCloudDbToken });
-  if (!readiness.ready) {
-    const err = new Error(
-      readiness.error || 'Your administrator session expired. Please enter your password again.'
-    ) as Error & { code?: string; networkError?: boolean };
-    err.code = readiness.code || (readiness.networkError ? 'NETWORK_ERROR' : 'SESSION_EXPIRED');
-    err.networkError = Boolean(readiness.networkError);
-    throw err;
+function buildApiResponseError(
+  res: Response,
+  errData: any,
+  fallbackMessage: string
+): Error & { status?: number; code?: string; networkError?: boolean } {
+  const err = new Error(errData?.error || fallbackMessage) as Error & {
+    status?: number;
+    code?: string;
+    networkError?: boolean;
+  };
+  err.status = res.status;
+  if (typeof errData?.code === 'string' && errData.code) {
+    err.code = errData.code;
+  } else if (res.status === 503) {
+    err.code = 'CLOUD_DB_TOKEN_MISSING';
+  } else if (res.status === 403) {
+    err.code = 'CSRF_REJECTED';
+  } else if (res.status === 401) {
+    err.code = 'SESSION_EXPIRED';
   }
+  if (res.status >= 500 && res.status !== 503) {
+    err.networkError = true;
+  }
+  return err;
 }
 
 export async function fetchWithAdminAuth(
@@ -2181,14 +2194,16 @@ export async function fetchWithAdminAuth(
     return firstRes;
   }
 
-  // Transparently refresh Firebase Bearer token OR HttpOnly cookie session once on 401
-  const refreshedHeaders = await getAdminAuthHeaders(true);
-  const hasBearer = Boolean(refreshedHeaders['Authorization'] || refreshedHeaders['x-firebase-id-token']);
+  // Transparently refresh Firebase Bearer token OR cookie/in-memory session once on 401
+  const initialRefreshedHeaders = await getAdminAuthHeaders(true);
+  const hasBearer = Boolean(
+    initialRefreshedHeaders['Authorization'] || initialRefreshedHeaders['x-firebase-id-token']
+  );
   if (!hasBearer) {
     try {
       const { refreshSimpleAdminSession } = await loadAdminAuth();
-      const refreshedCookie = await refreshSimpleAdminSession();
-      if (!refreshedCookie.authenticated) {
+      const refreshedSession = await refreshSimpleAdminSession();
+      if (!refreshedSession.authenticated) {
         return firstRes;
       }
     } catch {
@@ -2196,17 +2211,23 @@ export async function fetchWithAdminAuth(
     }
   }
 
+  // Re-read auth headers AFTER refreshSimpleAdminSession() so the retry includes any rotated X-Admin-Session token
+  const finalRetryHeaders = hasBearer ? initialRefreshedHeaders : await getAdminAuthHeaders(false);
   const retryHeaders = new Headers(init.headers || {});
   retryHeaders.set('X-Requested-With', 'JiteAdmin');
-  Object.entries(refreshedHeaders).forEach(([k, v]) => {
+  Object.entries(finalRetryHeaders).forEach(([k, v]) => {
     retryHeaders.set(k, v);
   });
 
-  return fetch(input, {
+  const retryRes = await fetch(input, {
     ...init,
     credentials: 'same-origin',
     headers: retryHeaders,
   });
+  if (retryRes.ok) {
+    notifyAdminActivityPulse().catch(() => {});
+  }
+  return retryRes;
 }
 
 export async function getCloudinaryUploadStatus(): Promise<CloudinaryUploadStatus> {
@@ -3455,8 +3476,6 @@ export async function saveVehicleToFirestore(vehicle: Vehicle): Promise<Vehicle>
     }
   }
 
-  await ensureSessionBeforeWrite(true);
-
   const res = await fetchWithAdminAuth('/api/vehicles/upsert', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -3464,7 +3483,11 @@ export async function saveVehicleToFirestore(vehicle: Vehicle): Promise<Vehicle>
   });
   const resData = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(resData?.error || `Failed to save vehicle to database (HTTP ${res.status}).`);
+    throw buildApiResponseError(
+      res,
+      resData,
+      `Failed to save vehicle to database (HTTP ${res.status}).`
+    );
   }
 
   const confirmedVehicle = normalizeVehicleData(resData?.vehicle || normalized);
@@ -3530,14 +3553,16 @@ export async function deleteVehicleFromFirestore(id: string): Promise<void> {
     return;
   }
 
-  await ensureSessionBeforeWrite(true);
-
   const res = await fetchWithAdminAuth(`/api/vehicles/${encodeURIComponent(id)}`, {
     method: 'DELETE',
   });
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
-    throw new Error(errData?.error || `Failed to delete vehicle from database (HTTP ${res.status}).`);
+    throw buildApiResponseError(
+      res,
+      errData,
+      `Failed to delete vehicle from database (HTTP ${res.status}).`
+    );
   }
 
   const current = getVehicles().filter((v) => v.id !== id);
@@ -3802,7 +3827,6 @@ export async function saveLeadDetails(leadId: string, updates: Partial<Lead>): P
       }
     }
   } else {
-    await ensureSessionBeforeWrite(true);
     const res = await fetchWithAdminAuth('/api/leads/update', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3810,7 +3834,11 @@ export async function saveLeadDetails(leadId: string, updates: Partial<Lead>): P
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData?.error || `Failed to update consultation lead (HTTP ${res.status}).`);
+      throw buildApiResponseError(
+        res,
+        errData,
+        `Failed to update consultation lead (HTTP ${res.status}).`
+      );
     }
   }
 
@@ -3848,13 +3876,12 @@ export async function deleteLeadFromDatabase(leadId: string): Promise<Lead[]> {
       }
     }
   } else {
-    await ensureSessionBeforeWrite(true);
     const res = await fetchWithAdminAuth(`/api/leads/${encodeURIComponent(leadId)}`, {
       method: 'DELETE',
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData?.error || `Failed to delete lead (HTTP ${res.status}).`);
+      throw buildApiResponseError(res, errData, `Failed to delete lead (HTTP ${res.status}).`);
     }
   }
 
@@ -4083,7 +4110,6 @@ export async function saveInquiryDetails(
       }
     }
   } else {
-    await ensureSessionBeforeWrite(true);
     const res = await fetchWithAdminAuth('/api/inquiries/update', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -4091,7 +4117,11 @@ export async function saveInquiryDetails(
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData?.error || `Failed to update vehicle inquiry (HTTP ${res.status}).`);
+      throw buildApiResponseError(
+        res,
+        errData,
+        `Failed to update vehicle inquiry (HTTP ${res.status}).`
+      );
     }
   }
 
@@ -4129,13 +4159,16 @@ export async function deleteInquiryFromDatabase(inquiryId: string): Promise<Inqu
       }
     }
   } else {
-    await ensureSessionBeforeWrite(true);
     const res = await fetchWithAdminAuth(`/api/inquiries/${encodeURIComponent(inquiryId)}`, {
       method: 'DELETE',
     });
     if (!res.ok) {
       const errData = await res.json().catch(() => ({}));
-      throw new Error(errData?.error || `Failed to delete vehicle inquiry (HTTP ${res.status}).`);
+      throw buildApiResponseError(
+        res,
+        errData,
+        `Failed to delete vehicle inquiry (HTTP ${res.status}).`
+      );
     }
   }
 
@@ -4321,8 +4354,6 @@ export async function saveBusinessSettingsToFirestore(settings: Partial<Business
     return updated;
   }
 
-  await ensureSessionBeforeWrite(true);
-
   const res = await fetchWithAdminAuth('/api/business-settings', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -4330,7 +4361,11 @@ export async function saveBusinessSettingsToFirestore(settings: Partial<Business
   });
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
-    throw new Error(errData?.error || `Failed to save business settings (HTTP ${res.status}).`);
+    throw buildApiResponseError(
+      res,
+      errData,
+      `Failed to save business settings (HTTP ${res.status}).`
+    );
   }
 
   try {
@@ -4742,8 +4777,6 @@ export async function saveWebsiteContentToFirestore(
     }
   }
 
-  await ensureSessionBeforeWrite(true);
-
   const res = await fetchWithAdminAuth('/api/website-content', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -4751,7 +4784,11 @@ export async function saveWebsiteContentToFirestore(
   });
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
-    throw new Error(errData?.error || `Failed to save website content (HTTP ${res.status}).`);
+    throw buildApiResponseError(
+      res,
+      errData,
+      `Failed to save website content (HTTP ${res.status}).`
+    );
   }
 
   const resJson = await res.json().catch(() => ({}));
@@ -4767,11 +4804,14 @@ export async function saveWebsiteContentToFirestore(
 // ============================================================================
 
 export async function exportDatabaseBackup(): Promise<Record<string, any>> {
-  await ensureSessionBeforeWrite(true);
   const res = await fetchWithAdminAuth('/api/backup', { method: 'GET', cache: 'no-store' });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(json?.error || `Failed to export database backup (HTTP ${res.status}).`);
+    throw buildApiResponseError(
+      res,
+      json,
+      `Failed to export database backup (HTTP ${res.status}).`
+    );
   }
   return json;
 }
@@ -4780,7 +4820,6 @@ export async function restoreDatabaseBackup(backupData: Record<string, any>): Pr
   success: boolean;
   restored: Record<string, number>;
 }> {
-  await ensureSessionBeforeWrite(true);
   const res = await fetchWithAdminAuth('/api/backup/restore', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -4788,7 +4827,11 @@ export async function restoreDatabaseBackup(backupData: Record<string, any>): Pr
   });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(json?.error || `Failed to restore database backup (HTTP ${res.status}).`);
+    throw buildApiResponseError(
+      res,
+      json,
+      `Failed to restore database backup (HTTP ${res.status}).`
+    );
   }
   return json;
 }
@@ -4963,8 +5006,6 @@ export async function saveEditorialPostsToFirestore(posts: EditorialPost[]): Pro
     }
   }
 
-  await ensureSessionBeforeWrite(true);
-
   const res = await fetchWithAdminAuth('/api/editorial-posts', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -4972,7 +5013,11 @@ export async function saveEditorialPostsToFirestore(posts: EditorialPost[]): Pro
   });
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
-    throw new Error(errData?.error || `Failed to save editorial posts (HTTP ${res.status}).`);
+    throw buildApiResponseError(
+      res,
+      errData,
+      `Failed to save editorial posts (HTTP ${res.status}).`
+    );
   }
 
   try {
@@ -5000,11 +5045,13 @@ async function mirrorVehicleQuickPatch(
     updatedAt: new Date().toISOString(),
   });
 
-  if (requireBackendSuccess) {
-    await ensureSessionBeforeWrite(true);
-  } else {
+  if (!requireBackendSuccess) {
     const authHeaders = await getAdminAuthHeaders();
-    if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
+    if (
+      !authHeaders['Authorization'] &&
+      !authHeaders['x-firebase-id-token'] &&
+      !authHeaders['X-Admin-Session']
+    ) {
       return;
     }
   }
@@ -5017,7 +5064,11 @@ async function mirrorVehicleQuickPatch(
 
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
-    throw new Error(errData?.error || `Failed to persist vehicle change (HTTP ${res.status}).`);
+    throw buildApiResponseError(
+      res,
+      errData,
+      `Failed to persist vehicle change (HTTP ${res.status}).`
+    );
   }
 
   const next = currentVehicles.map((v) => (v.id === vehicleId ? merged : v));

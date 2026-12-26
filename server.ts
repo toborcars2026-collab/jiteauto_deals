@@ -18,6 +18,7 @@ import renderPageHandler from "./api/render.js";
 import resolveImageHandler from "./api/resolve-image.js";
 
 const app = express();
+app.set("trust proxy", 1);
 const PORT = 3000;
 
 app.use(compression());

@@ -234,10 +234,31 @@ export async function getActiveAdminBearerToken(forceRefresh = false): Promise<s
   }
 }
 
+// Verified HMAC session token companion held STRICTLY in JS memory (never localStorage/sessionStorage).
+// Prevents premature session loss when mobile browsers or preview iframes strip Partitioned cookies.
+let inMemorySessionToken: string | null = null;
+
+export function getInMemorySessionToken(): string | null {
+  return inMemorySessionToken;
+}
+
+export function setInMemorySessionToken(token: string | null | undefined): void {
+  if (typeof token === 'string' && token.trim()) {
+    inMemorySessionToken = token.trim();
+  }
+}
+
+export function clearInMemorySessionToken(): void {
+  inMemorySessionToken = null;
+}
+
 export async function getAdminAuthHeaders(forceRefresh = false): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'X-Requested-With': 'JiteAdmin',
   };
+  if (inMemorySessionToken) {
+    headers['X-Admin-Session'] = inMemorySessionToken;
+  }
   const token = await getActiveAdminBearerToken(forceRefresh);
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
@@ -280,14 +301,21 @@ export async function getSimpleAdminStatus(): Promise<SimpleAdminStatus> {
 
 export async function checkSimpleAdminSession(retries = 1): Promise<SimpleAdminSession> {
   try {
+    const reqHeaders: Record<string, string> = { 'X-Requested-With': 'JiteAdmin' };
+    if (inMemorySessionToken) {
+      reqHeaders['X-Admin-Session'] = inMemorySessionToken;
+    }
     const res = await fetch('/api/admin-auth?action=session', {
       method: 'GET',
       credentials: 'same-origin',
       cache: 'no-store',
-      headers: { 'X-Requested-With': 'JiteAdmin' },
+      headers: reqHeaders,
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.authenticated) {
+      if (typeof data.sessionToken === 'string' && data.sessionToken.trim()) {
+        setInMemorySessionToken(data.sessionToken);
+      }
       return {
         authenticated: true,
         status: res.status,
@@ -314,11 +342,14 @@ export async function checkSimpleAdminSession(retries = 1): Promise<SimpleAdminS
         error: 'The server is temporarily busy. Please retry in a moment.',
       };
     }
+    if (res.status === 401) {
+      clearInMemorySessionToken();
+    }
     return {
       authenticated: false,
       status: res.status,
       code: data?.code || 'SESSION_EXPIRED',
-      error: data?.error || 'Your administrator session expired. Please enter your password again.',
+      error: data?.error || 'Your administrator session expired. Please sign in again.',
     };
   } catch {
     if (retries > 0) {
@@ -336,18 +367,25 @@ export async function checkSimpleAdminSession(retries = 1): Promise<SimpleAdminS
 
 export async function refreshSimpleAdminSession(): Promise<SimpleAdminSession> {
   try {
+    const reqHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'JiteAdmin',
+    };
+    if (inMemorySessionToken) {
+      reqHeaders['X-Admin-Session'] = inMemorySessionToken;
+    }
     const res = await fetch('/api/admin-auth?action=refresh', {
       method: 'POST',
       credentials: 'same-origin',
       cache: 'no-store',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Requested-With': 'JiteAdmin',
-      },
+      headers: reqHeaders,
       body: JSON.stringify({}),
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.authenticated) {
+      if (typeof data.sessionToken === 'string' && data.sessionToken.trim()) {
+        setInMemorySessionToken(data.sessionToken);
+      }
       const mins =
         typeof data.inactivityTimeoutMinutes === 'number' ? data.inactivityTimeoutMinutes : 30;
       touchAdminActivity(mins);
@@ -372,11 +410,14 @@ export async function refreshSimpleAdminSession(): Promise<SimpleAdminSession> {
         error: 'The server is temporarily busy. Please retry in a moment.',
       };
     }
+    if (res.status === 401) {
+      clearInMemorySessionToken();
+    }
     return {
       authenticated: false,
       status: res.status,
       code: data?.code || 'SESSION_EXPIRED',
-      error: data?.error || 'Administrator session expired. Please enter your password again.',
+      error: data?.error || 'Administrator session is no longer valid. Please sign in again.',
     };
   } catch {
     return {
@@ -409,6 +450,9 @@ export async function loginWithAdminPassword(password: string): Promise<{
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.success) {
+      if (typeof data.sessionToken === 'string' && data.sessionToken.trim()) {
+        setInMemorySessionToken(data.sessionToken);
+      }
       const mins =
         typeof data.inactivityTimeoutMinutes === 'number' ? data.inactivityTimeoutMinutes : 30;
       touchAdminActivity(mins);
@@ -463,6 +507,9 @@ export async function claimInitialAdminPassword(
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.success) {
+      if (typeof data.sessionToken === 'string' && data.sessionToken.trim()) {
+        setInMemorySessionToken(data.sessionToken);
+      }
       const mins =
         typeof data.inactivityTimeoutMinutes === 'number' ? data.inactivityTimeoutMinutes : 30;
       touchAdminActivity(mins);
@@ -523,6 +570,9 @@ export async function changeSimpleAdminPassword(params: {
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.success) {
+      if (typeof data.sessionToken === 'string' && data.sessionToken.trim()) {
+        setInMemorySessionToken(data.sessionToken);
+      }
       return {
         success: true,
         message: data.message || 'Administrator password updated successfully.',
@@ -1937,6 +1987,7 @@ export async function logoutAdminSession(reason: 'manual' | 'timeout' = 'manual'
   } catch {
     // Non-blocking
   }
+  clearInMemorySessionToken();
   clearAdminActivityState();
   await signOut(auth).catch(() => {});
 }

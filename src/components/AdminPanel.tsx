@@ -36,7 +36,6 @@ import {
   refreshSimpleAdminSession,
   loginWithAdminPassword,
   claimInitialAdminPassword,
-  ensureAdminSessionReady,
   touchAdminActivity,
   isAdminSessionTimedOut,
   logoutAdminSession,
@@ -130,16 +129,11 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
   const [sharingVehicle, setSharingVehicle] = useState<Vehicle | null>(null);
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
 
-  // Inactivity Auto-Timeout & Inline Re-Authentication State (never drops unsaved form drafts)
+  // Inactivity Auto-Timeout State
   const [timeoutMinutes, setTimeoutMinutes] = useState<number>(30);
   const [showTimeoutWarning, setShowTimeoutWarning] = useState(false);
   const [secondsRemaining, setSecondsRemaining] = useState(120);
   const lastActivityRef = useRef<number>(Date.now());
-  const [showReauthModal, setShowReauthModal] = useState(false);
-  const [reauthMessage, setReauthMessage] = useState<string | null>(null);
-  const [reauthPassword, setReauthPassword] = useState('');
-  const [reauthError, setReauthError] = useState<string | null>(null);
-  const [isReauthenticating, setIsReauthenticating] = useState(false);
   const activeOperationRef = useRef(false);
 
   // 1. Check server auth configuration and restore persisted HttpOnly cookie session
@@ -334,12 +328,6 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
           if (renewed.authenticated) {
             lastActivityRef.current = Date.now();
             setShowTimeoutWarning(false);
-          } else if (!renewed.networkError && renewed.status === 401) {
-            setReauthMessage(
-              renewed.error ||
-                'Your administrator session expired. Re-enter your password below to keep working without losing your unsaved form.'
-            );
-            setShowReauthModal(true);
           }
         }
       } catch {
@@ -362,30 +350,6 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, [isAuthenticated, timeoutMinutes]);
-
-  const handleInlineReauth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isReauthenticating) return;
-    setReauthError(null);
-    setIsReauthenticating(true);
-    try {
-      const res = await loginWithAdminPassword(reauthPassword);
-      if (!res.success || !res.session) {
-        setReauthError(res.error || 'Incorrect administrator password. Please try again.');
-        return;
-      }
-      const mins = res.session.inactivityTimeoutMinutes || timeoutMinutes || 30;
-      setTimeoutMinutes(mins);
-      touchAdminActivity(mins);
-      lastActivityRef.current = Date.now();
-      setReauthPassword('');
-      setReauthMessage(null);
-      setShowReauthModal(false);
-      setDashboardBanner('Session restored. You can continue and publish your vehicle safely.');
-    } finally {
-      setIsReauthenticating(false);
-    }
-  };
 
   // Handlers
   const handlePasswordLogin = async (e: React.FormEvent) => {
@@ -1178,13 +1142,6 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                         touchAdminActivity(timeoutMinutes);
                       }
                     }}
-                    onSessionExpired={(msg) => {
-                      setReauthMessage(
-                        msg ||
-                          'Your administrator session expired. Re-enter your password below — all your vehicle details and photo links are safely preserved.'
-                      );
-                      setShowReauthModal(true);
-                    }}
                     onSuccess={(savedCar) => {
                       setVehicles((prev) => {
                         const filtered = prev.filter((v) => v.id !== savedCar.id);
@@ -1281,77 +1238,6 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
           </div>
         </main>
       </div>
-
-      {/* Inline Session Re-Authentication Modal — keeps unsaved vehicle forms mounted & intact */}
-      {showReauthModal && (
-        <div
-          className="fixed inset-0 z-[70] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="reauth-modal-title"
-        >
-          <div className="w-full max-w-md rounded-3xl bg-[#0b1221] border border-amber-500/40 p-6 sm:p-7 text-white shadow-2xl space-y-5">
-            <div className="flex items-start gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-amber-400 shrink-0">
-                <Lock size={20} />
-              </div>
-              <div className="space-y-1">
-                <h2 id="reauth-modal-title" className="text-lg font-bold font-display text-white">
-                  Confirm Administrator Password
-                </h2>
-                <p className="text-xs text-slate-300 leading-relaxed">
-                  {reauthMessage ||
-                    'Your session needs to be refreshed. Your unsaved vehicle details and photo links are safely preserved right behind this prompt.'}
-                </p>
-              </div>
-            </div>
-
-            {reauthError && (
-              <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs font-medium">
-                {reauthError}
-              </div>
-            )}
-
-            <form onSubmit={handleInlineReauth} className="space-y-4">
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="reauth-password-input"
-                  className="text-[11px] uppercase tracking-wider font-mono font-bold text-amber-400 block"
-                >
-                  Enter Administrator Password
-                </label>
-                <input
-                  id="reauth-password-input"
-                  type="password"
-                  autoFocus
-                  required
-                  value={reauthPassword}
-                  onChange={(e) => setReauthPassword(e.target.value)}
-                  placeholder="Enter your password"
-                  className="w-full min-h-[46px] rounded-xl bg-slate-900 border border-slate-700 focus:border-amber-400 px-4 text-sm text-white focus:outline-none"
-                />
-              </div>
-
-              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
-                <button
-                  type="submit"
-                  disabled={isReauthenticating || !reauthPassword}
-                  className="flex-1 min-h-[46px] rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-black text-xs uppercase tracking-wider cursor-pointer transition-colors"
-                >
-                  {isReauthenticating ? 'Verifying...' : 'Resume Session'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowReauthModal(false)}
-                  className="min-h-[46px] px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs cursor-pointer"
-                >
-                  Close
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
 
       {/* Share Modal */}
       {isShareModalOpen && sharingVehicle && (

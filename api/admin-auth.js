@@ -17,6 +17,7 @@ import {
 import { applyCorsHeaders, isAllowedOrigin } from '../lib/cors.js';
 
 const SESSION_COOKIE_NAME = 'jite_admin_session';
+const SESSION_HEADER_NAME = 'x-admin-session';
 const FIREBASE_RT_COOKIE_NAME = 'jite_admin_fb_rt';
 const SESSION_MAX_AGE_SEC = 7 * 24 * 60 * 60; // 7 days
 const ADMIN_AUTH_STORE_PATH = path.join(process.cwd(), 'data_store', 'admin_auth.json');
@@ -350,7 +351,8 @@ function parseCookies(req) {
 }
 
 function isSecureRequest(req) {
-  const proto = String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase();
+  const protoHeader = String(req?.headers?.['x-forwarded-proto'] || '').toLowerCase();
+  const proto = protoHeader.split(',')[0].trim();
   const origin = String(req?.headers?.origin || '').toLowerCase();
   return proto === 'https' || origin.startsWith('https://') || Boolean(req?.socket?.encrypted);
 }
@@ -434,7 +436,7 @@ function decryptSecretValue(ciphertext) {
   }
 }
 
-function setAdminSessionCookies(req, res, { passwordVersion, firebaseRefreshToken = '', uid = 'admin-owner' }) {
+function createSignedSessionToken({ passwordVersion, uid = 'admin-owner' }) {
   const now = Date.now();
   const payload = {
     sub: uid,
@@ -444,13 +446,27 @@ function setAdminSessionCookies(req, res, { passwordVersion, firebaseRefreshToke
     iat: now,
     exp: now + SESSION_MAX_AGE_SEC * 1000,
   };
-  const cookies = [formatCookie(SESSION_COOKIE_NAME, signSessionPayload(payload), req, SESSION_MAX_AGE_SEC)];
+  return signSessionPayload(payload);
+}
+
+function setAdminSessionCookies(req, res, { passwordVersion, firebaseRefreshToken = '', uid = 'admin-owner' }) {
+  const sessionToken = createSignedSessionToken({ passwordVersion, uid });
+  const cookies = [formatCookie(SESSION_COOKIE_NAME, sessionToken, req, SESSION_MAX_AGE_SEC)];
   if (firebaseRefreshToken) {
     cookies.push(
       formatCookie(FIREBASE_RT_COOKIE_NAME, encryptSecretValue(firebaseRefreshToken), req, SESSION_MAX_AGE_SEC)
     );
   }
   appendSetCookies(res, cookies);
+  return sessionToken;
+}
+
+function extractHeaderSessionToken(req) {
+  const raw = req?.headers?.[SESSION_HEADER_NAME] || req?.headers?.['X-Admin-Session'] || '';
+  if (typeof raw === 'string' && raw.trim()) {
+    return raw.trim();
+  }
+  return '';
 }
 
 function clearSessionCookies(req, res) {
@@ -519,24 +535,25 @@ async function resolveFirebaseTokenForCookieSession(req) {
 const SLIDING_RENEW_THRESHOLD_MS = 60 * 60 * 1000; // renew cookie at most once per hour or when nearing expiry
 
 export function syncRefreshedCookies(req, res, adminCheck) {
-  if (!req || !res || !adminCheck?.authorized) return;
-  if (adminCheck.authMode !== 'server-credentials') return;
+  if (!req || !res || !adminCheck?.authorized) return '';
+  if (adminCheck.authMode !== 'server-credentials') return '';
 
   const cookies = parseCookies(req);
-  const existingToken = cookies[SESSION_COOKIE_NAME];
+  const existingToken = cookies[SESSION_COOKIE_NAME] || extractHeaderSessionToken(req);
   const existingPayload = existingToken ? verifySignedSessionToken(existingToken) : null;
   const now = Date.now();
   const needsSessionRenew =
+    !cookies[SESSION_COOKIE_NAME] ||
     !existingPayload ||
     typeof existingPayload.iat !== 'number' ||
     now - existingPayload.iat >= SLIDING_RENEW_THRESHOLD_MS ||
     Boolean(adminCheck.refreshedFirebaseToken) ||
     Boolean(adminCheck.forceCookieRenew);
 
-  if (!needsSessionRenew) return;
+  if (!needsSessionRenew) return existingToken || '';
 
   const state = getCredentialState();
-  setAdminSessionCookies(req, res, {
+  return setAdminSessionCookies(req, res, {
     passwordVersion: state.passwordVersion,
     firebaseRefreshToken: adminCheck.refreshedFirebaseToken || '',
     uid: adminCheck.uid || 'admin-owner',
@@ -763,12 +780,19 @@ async function ensureAdminDocHealedIfPrimaryOwner(idToken, decoded, fsAuth) {
  */
 export async function verifyRequestAdmin(req) {
   const cookies = parseCookies(req);
-  const cookieToken = cookies[SESSION_COOKIE_NAME];
+  const cookieToken = cookies[SESSION_COOKIE_NAME] || '';
+  const headerToken = extractHeaderSessionToken(req);
 
-  if (cookieToken) {
-    const payload = verifySignedSessionToken(cookieToken);
-    if (payload) {
-      const state = getCredentialState();
+  const candidates = [];
+  if (cookieToken) candidates.push(cookieToken);
+  if (headerToken && headerToken !== cookieToken) candidates.push(headerToken);
+
+  if (candidates.length > 0) {
+    const state = getCredentialState();
+    let sawVersionMismatch = false;
+    for (const candidateToken of candidates) {
+      const payload = verifySignedSessionToken(candidateToken);
+      if (!payload) continue;
       // Reject sessions invalidated by a password change
       if (payload.pwv && payload.pwv === state.passwordVersion) {
         if (isMutatingMethod(req.method) && !passesCsrfCheck(req)) {
@@ -798,6 +822,10 @@ export async function verifyRequestAdmin(req) {
           refreshedFirebaseToken: fbTokens.rotatedRefreshToken || '',
         };
       }
+      sawVersionMismatch = true;
+    }
+
+    if (sawVersionMismatch) {
       return {
         authorized: false,
         code: 'SESSION_EXPIRED',
@@ -811,10 +839,11 @@ export async function verifyRequestAdmin(req) {
   if (!bearerToken) {
     return {
       authorized: false,
-      code: cookieToken ? 'SESSION_EXPIRED' : 'UNAUTHORIZED',
-      error: cookieToken
-        ? 'Your administrator session expired. Please enter your password again.'
-        : 'Please enter the administrator password to continue.',
+      code: candidates.length > 0 ? 'SESSION_EXPIRED' : 'UNAUTHORIZED',
+      error:
+        candidates.length > 0
+          ? 'Your administrator session expired. Please enter your password again.'
+          : 'Please enter the administrator password to continue.',
     };
   }
 
@@ -918,7 +947,7 @@ function setSecurityHeaders(req, res) {
   applyCorsHeaders(req, res, {
     isPrivate: true,
     methods: 'GET, POST, OPTIONS',
-    allowHeaders: 'Content-Type, Authorization, X-Requested-With, x-firebase-id-token',
+    allowHeaders: 'Content-Type, Authorization, X-Requested-With, X-Admin-Session, x-firebase-id-token',
     extraNoSniff: true,
   });
 }
@@ -981,7 +1010,7 @@ export default async function handler(req, res) {
         );
         return;
       }
-      syncRefreshedCookies(req, res, adminCheck);
+      const refreshedToken = syncRefreshedCookies(req, res, adminCheck);
       res.statusCode = 200;
       res.end(
         JSON.stringify({
@@ -993,6 +1022,7 @@ export default async function handler(req, res) {
           firebaseBacked: Boolean(adminCheck.firebaseBacked),
           hasCloudDbToken: Boolean(adminCheck.hasCloudDbToken),
           inactivityTimeoutMinutes: adminCheck.inactivityTimeoutMinutes || 30,
+          ...(refreshedToken ? { sessionToken: refreshedToken } : {}),
         })
       );
       return;
@@ -1025,7 +1055,7 @@ export default async function handler(req, res) {
         );
         return;
       }
-      syncRefreshedCookies(req, res, { ...adminCheck, forceCookieRenew: true });
+      const refreshedToken = syncRefreshedCookies(req, res, { ...adminCheck, forceCookieRenew: true });
       res.statusCode = 200;
       res.end(
         JSON.stringify({
@@ -1038,6 +1068,7 @@ export default async function handler(req, res) {
           firebaseBacked: Boolean(adminCheck.firebaseBacked),
           hasCloudDbToken: Boolean(adminCheck.hasCloudDbToken),
           inactivityTimeoutMinutes: adminCheck.inactivityTimeoutMinutes || 30,
+          ...(refreshedToken ? { sessionToken: refreshedToken } : {}),
         })
       );
       return;
@@ -1091,7 +1122,7 @@ export default async function handler(req, res) {
         updatedAt: nowIso,
       });
 
-      setAdminSessionCookies(req, res, { passwordVersion, uid: 'admin-owner' });
+      const sessionToken = setAdminSessionCookies(req, res, { passwordVersion, uid: 'admin-owner' });
       pushSecurityEvent({
         action: 'PASSWORD_CLAIMED',
         actorEmail: 'admin',
@@ -1111,6 +1142,7 @@ export default async function handler(req, res) {
           firebaseBacked: state.firebaseBacked,
           hasCloudDbToken: state.hasServiceAccount,
           inactivityTimeoutMinutes: 30,
+          sessionToken,
         })
       );
       return;
@@ -1196,7 +1228,7 @@ export default async function handler(req, res) {
       }
 
       const activeUid = fbSession?.uid || 'admin-owner';
-      setAdminSessionCookies(req, res, {
+      const sessionToken = setAdminSessionCookies(req, res, {
         passwordVersion: state.passwordVersion,
         firebaseRefreshToken: fbSession?.refreshToken || '',
         uid: activeUid,
@@ -1233,6 +1265,7 @@ export default async function handler(req, res) {
           firebaseBacked: state.firebaseBacked,
           hasCloudDbToken: Boolean(fbSession?.idToken || state.hasServiceAccount),
           inactivityTimeoutMinutes: state.inactivityTimeoutMinutes,
+          sessionToken,
         })
       );
       return;
@@ -1367,8 +1400,8 @@ export default async function handler(req, res) {
         };
       }
 
-      // Re-issue session cookie for current browser while invalidating old sessions
-      setAdminSessionCookies(req, res, {
+      // Re-issue session cookie & companion token for current browser while invalidating old sessions
+      const sessionToken = setAdminSessionCookies(req, res, {
         passwordVersion: newPasswordVersion,
         firebaseRefreshToken: updatedFbRefreshToken,
         uid: adminCheck.uid || 'admin-owner',
@@ -1402,6 +1435,7 @@ export default async function handler(req, res) {
           message: state.firebaseBacked
             ? 'Administrator password updated globally across all devices.'
             : 'Administrator password updated successfully.',
+          sessionToken,
         })
       );
       return;
