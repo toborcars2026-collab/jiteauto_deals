@@ -47,11 +47,36 @@ async function readJsonBody(req) {
   }
 }
 
+function parseCloudinaryUrl(rawUrl) {
+  const value = String(rawUrl || '').trim();
+  if (!value) return null;
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'cloudinary:') return null;
+    const apiKey = decodeURIComponent(parsed.username || '').trim();
+    const apiSecret = decodeURIComponent(parsed.password || '').trim();
+    const cloudName = decodeURIComponent(parsed.hostname || '').trim();
+    return { cloudName, apiKey, apiSecret };
+  } catch {
+    return null;
+  }
+}
+
+function isPlaceholderValue(val) {
+  const v = String(val || '').trim();
+  return !v || /^<.*>$/.test(v) || v.toLowerCase().includes('your_api_');
+}
+
 function getCloudinaryConfig() {
-  const cloudName = String(process.env.CLOUDINARY_CLOUD_NAME || '').trim();
-  const apiKey = String(process.env.CLOUDINARY_API_KEY || '').trim();
-  const apiSecret = String(process.env.CLOUDINARY_API_SECRET || '').trim();
+  const parsedUrl = parseCloudinaryUrl(process.env.CLOUDINARY_URL);
+  const rawCloudName = String(process.env.CLOUDINARY_CLOUD_NAME || parsedUrl?.cloudName || '').trim();
+  const rawApiKey = String(process.env.CLOUDINARY_API_KEY || parsedUrl?.apiKey || '').trim();
+  const rawApiSecret = String(process.env.CLOUDINARY_API_SECRET || parsedUrl?.apiSecret || '').trim();
   const uploadPreset = String(process.env.CLOUDINARY_UPLOAD_PRESET || '').trim();
+
+  const cloudName = isPlaceholderValue(rawCloudName) ? '' : rawCloudName;
+  const apiKey = isPlaceholderValue(rawApiKey) ? '' : rawApiKey;
+  const apiSecret = isPlaceholderValue(rawApiSecret) ? '' : rawApiSecret;
 
   const missing = [];
   if (!cloudName) missing.push('CLOUDINARY_CLOUD_NAME');

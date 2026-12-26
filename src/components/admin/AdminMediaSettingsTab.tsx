@@ -248,6 +248,9 @@ export const AdminMediaSettingsTab: React.FC<AdminMediaSettingsTabProps> = ({
                   </span>
                 </div>
               ))}
+              <p className="text-[11px] text-slate-500 leading-relaxed pt-1">
+                You can also set a single <code className="font-mono text-slate-700">CLOUDINARY_URL</code> secret instead (cloud name: <code className="font-mono text-slate-700">{statuses?.cloudinary.cloudName || 'xh0efm5e'}</code>).
+              </p>
             </div>
           </div>
 
