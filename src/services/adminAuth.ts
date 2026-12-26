@@ -61,6 +61,8 @@ export interface AdminSessionReadiness {
   ready: boolean;
   mode: 'firebase' | 'server-credentials' | 'none';
   hasCloudDbToken: boolean;
+  code?: 'SESSION_EXPIRED' | 'NETWORK_ERROR' | 'CLOUD_DB_TOKEN_MISSING' | 'CSRF_REJECTED';
+  networkError?: boolean;
   error?: string;
 }
 
@@ -82,6 +84,9 @@ export interface SimpleAdminSession {
   firebaseBacked?: boolean;
   hasCloudDbToken?: boolean;
   inactivityTimeoutMinutes?: number;
+  status?: number;
+  code?: string;
+  networkError?: boolean;
   error?: string;
 }
 
@@ -273,7 +278,7 @@ export async function getSimpleAdminStatus(): Promise<SimpleAdminStatus> {
   };
 }
 
-export async function checkSimpleAdminSession(): Promise<SimpleAdminSession> {
+export async function checkSimpleAdminSession(retries = 1): Promise<SimpleAdminSession> {
   try {
     const res = await fetch('/api/admin-auth?action=session', {
       method: 'GET',
@@ -281,26 +286,106 @@ export async function checkSimpleAdminSession(): Promise<SimpleAdminSession> {
       cache: 'no-store',
       headers: { 'X-Requested-With': 'JiteAdmin' },
     });
-    if (res.ok) {
-      const data = await res.json();
-      if (data.authenticated) {
-        return {
-          authenticated: true,
-          uid: data.uid || 'admin-owner',
-          role: data.role === 'admin' ? 'admin' : 'owner',
-          authMode: data.authMode || 'server-credentials',
-          envManaged: Boolean(data.envManaged),
-          firebaseBacked: Boolean(data.firebaseBacked),
-          hasCloudDbToken: Boolean(data.hasCloudDbToken),
-          inactivityTimeoutMinutes:
-            typeof data.inactivityTimeoutMinutes === 'number' ? data.inactivityTimeoutMinutes : 30,
-        };
-      }
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.authenticated) {
+      return {
+        authenticated: true,
+        status: res.status,
+        uid: data.uid || 'admin-owner',
+        role: data.role === 'admin' ? 'admin' : 'owner',
+        authMode: data.authMode || 'server-credentials',
+        envManaged: Boolean(data.envManaged),
+        firebaseBacked: Boolean(data.firebaseBacked),
+        hasCloudDbToken: Boolean(data.hasCloudDbToken),
+        inactivityTimeoutMinutes:
+          typeof data.inactivityTimeoutMinutes === 'number' ? data.inactivityTimeoutMinutes : 30,
+      };
     }
+    if (res.status >= 500) {
+      if (retries > 0) {
+        await new Promise((r) => setTimeout(r, 350));
+        return checkSimpleAdminSession(retries - 1);
+      }
+      return {
+        authenticated: false,
+        status: res.status,
+        networkError: true,
+        code: 'NETWORK_ERROR',
+        error: 'The server is temporarily busy. Please retry in a moment.',
+      };
+    }
+    return {
+      authenticated: false,
+      status: res.status,
+      code: data?.code || 'SESSION_EXPIRED',
+      error: data?.error || 'Your administrator session expired. Please enter your password again.',
+    };
   } catch {
-    // Ignore transient network errors
+    if (retries > 0) {
+      await new Promise((r) => setTimeout(r, 350));
+      return checkSimpleAdminSession(retries - 1);
+    }
+    return {
+      authenticated: false,
+      networkError: true,
+      code: 'NETWORK_ERROR',
+      error: AUTH_MESSAGES.NETWORK_ISSUE,
+    };
   }
-  return { authenticated: false };
+}
+
+export async function refreshSimpleAdminSession(): Promise<SimpleAdminSession> {
+  try {
+    const res = await fetch('/api/admin-auth?action=refresh', {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'JiteAdmin',
+      },
+      body: JSON.stringify({}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.authenticated) {
+      const mins =
+        typeof data.inactivityTimeoutMinutes === 'number' ? data.inactivityTimeoutMinutes : 30;
+      touchAdminActivity(mins);
+      return {
+        authenticated: true,
+        status: res.status,
+        uid: data.uid || 'admin-owner',
+        role: data.role === 'admin' ? 'admin' : 'owner',
+        authMode: data.authMode || 'server-credentials',
+        envManaged: Boolean(data.envManaged),
+        firebaseBacked: Boolean(data.firebaseBacked),
+        hasCloudDbToken: Boolean(data.hasCloudDbToken),
+        inactivityTimeoutMinutes: mins,
+      };
+    }
+    if (res.status >= 500) {
+      return {
+        authenticated: false,
+        status: res.status,
+        networkError: true,
+        code: 'NETWORK_ERROR',
+        error: 'The server is temporarily busy. Please retry in a moment.',
+      };
+    }
+    return {
+      authenticated: false,
+      status: res.status,
+      code: data?.code || 'SESSION_EXPIRED',
+      error: data?.error || 'Administrator session expired. Please enter your password again.',
+    };
+  } catch {
+    return {
+      authenticated: false,
+      networkError: true,
+      code: 'NETWORK_ERROR',
+      error: AUTH_MESSAGES.NETWORK_ISSUE,
+    };
+  }
 }
 
 export async function loginWithAdminPassword(password: string): Promise<{
@@ -481,7 +566,10 @@ export async function ensureAdminSessionReady(options?: {
     }
   }
 
-  const cookieSession = await checkSimpleAdminSession();
+  let cookieSession = options?.forceRefresh
+    ? await refreshSimpleAdminSession()
+    : await checkSimpleAdminSession();
+
   if (cookieSession.authenticated) {
     return {
       ready: true,
@@ -490,11 +578,52 @@ export async function ensureAdminSessionReady(options?: {
     };
   }
 
+  // Never falsely label a transient network outage or server restart as an expired session
+  if (cookieSession.networkError) {
+    return {
+      ready: false,
+      mode: 'none',
+      hasCloudDbToken: false,
+      networkError: true,
+      code: 'NETWORK_ERROR',
+      error:
+        cookieSession.error ||
+        'Connection interrupted while verifying your session. Your form data is safe — please retry.',
+    };
+  }
+
+  // Attempt one silent cookie refresh before asking for password re-entry
+  if (!options?.forceRefresh) {
+    cookieSession = await refreshSimpleAdminSession();
+    if (cookieSession.authenticated) {
+      return {
+        ready: true,
+        mode: 'server-credentials',
+        hasCloudDbToken: Boolean(cookieSession.hasCloudDbToken),
+      };
+    }
+    if (cookieSession.networkError) {
+      return {
+        ready: false,
+        mode: 'none',
+        hasCloudDbToken: false,
+        networkError: true,
+        code: 'NETWORK_ERROR',
+        error:
+          cookieSession.error ||
+          'Connection interrupted while verifying your session. Your form data is safe — please retry.',
+      };
+    }
+  }
+
   return {
     ready: false,
     mode: 'none',
     hasCloudDbToken: false,
-    error: 'Administrator session expired. Please enter your password again.',
+    code: cookieSession.code === 'CSRF_REJECTED' ? 'CSRF_REJECTED' : 'SESSION_EXPIRED',
+    error:
+      cookieSession.error ||
+      'Your administrator session expired. Please enter your password again to continue.',
   };
 }
 

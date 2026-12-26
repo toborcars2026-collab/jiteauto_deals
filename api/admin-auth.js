@@ -491,7 +491,12 @@ async function resolveFirebaseTokenForCookieSession(req) {
       try {
         const refreshed = await firebaseAuthRefreshToken(rt, { referer: getRequestReferer(req) });
         fbIdTokenCache.set(cacheKey, refreshed);
-        return { idToken: refreshed.idToken, refreshToken: refreshed.refreshToken || rt };
+        return {
+          idToken: refreshed.idToken,
+          refreshToken: refreshed.refreshToken || rt,
+          rotatedRefreshToken:
+            refreshed.refreshToken && refreshed.refreshToken !== rt ? refreshed.refreshToken : '',
+        };
       } catch {
         fbIdTokenCache.delete(cacheKey);
       }
@@ -507,11 +512,36 @@ async function resolveFirebaseTokenForCookieSession(req) {
     }
   }
 
-  return { idToken: '', refreshToken: '' };
+  return { idToken: '', refreshToken: '', rotatedRefreshToken: '' };
 }
 
-// Kept as safe no-op export for API route compatibility
-export function syncRefreshedCookies(_req, _res, _adminCheck) {}
+// Sliding session cookie renewal when an authenticated cookie session is active
+const SLIDING_RENEW_THRESHOLD_MS = 60 * 60 * 1000; // renew cookie at most once per hour or when nearing expiry
+
+export function syncRefreshedCookies(req, res, adminCheck) {
+  if (!req || !res || !adminCheck?.authorized) return;
+  if (adminCheck.authMode !== 'server-credentials') return;
+
+  const cookies = parseCookies(req);
+  const existingToken = cookies[SESSION_COOKIE_NAME];
+  const existingPayload = existingToken ? verifySignedSessionToken(existingToken) : null;
+  const now = Date.now();
+  const needsSessionRenew =
+    !existingPayload ||
+    typeof existingPayload.iat !== 'number' ||
+    now - existingPayload.iat >= SLIDING_RENEW_THRESHOLD_MS ||
+    Boolean(adminCheck.refreshedFirebaseToken) ||
+    Boolean(adminCheck.forceCookieRenew);
+
+  if (!needsSessionRenew) return;
+
+  const state = getCredentialState();
+  setAdminSessionCookies(req, res, {
+    passwordVersion: state.passwordVersion,
+    firebaseRefreshToken: adminCheck.refreshedFirebaseToken || '',
+    uid: adminCheck.uid || 'admin-owner',
+  });
+}
 
 export function extractBearerToken(req) {
   const authHeader = req.headers?.authorization || req.headers?.Authorization || '';
@@ -744,6 +774,7 @@ export async function verifyRequestAdmin(req) {
         if (isMutatingMethod(req.method) && !passesCsrfCheck(req)) {
           return {
             authorized: false,
+            code: 'CSRF_REJECTED',
             error: 'Cross-site request rejected. Please retry from the administrator dashboard.',
           };
         }
@@ -764,8 +795,14 @@ export async function verifyRequestAdmin(req) {
           firebaseBacked: state.firebaseBacked,
           hasCloudDbToken: Boolean(fbTokens.idToken),
           firebaseIdToken: fbTokens.idToken || '',
+          refreshedFirebaseToken: fbTokens.rotatedRefreshToken || '',
         };
       }
+      return {
+        authorized: false,
+        code: 'SESSION_EXPIRED',
+        error: 'Your administrator password was updated. Please sign in again with the new password.',
+      };
     }
   }
 
@@ -774,7 +811,10 @@ export async function verifyRequestAdmin(req) {
   if (!bearerToken) {
     return {
       authorized: false,
-      error: 'Please enter the administrator password to continue.',
+      code: cookieToken ? 'SESSION_EXPIRED' : 'UNAUTHORIZED',
+      error: cookieToken
+        ? 'Your administrator session expired. Please enter your password again.'
+        : 'Please enter the administrator password to continue.',
     };
   }
 
@@ -927,17 +967,69 @@ export default async function handler(req, res) {
       return;
     }
 
-    // 2. GET ?action=session — Verifies active HttpOnly session cookie or Bearer token
+    // 2. GET ?action=session — Verifies active HttpOnly session cookie or Bearer token and slides cookie expiry
     if (req.method === 'GET' && action === 'session') {
       const adminCheck = await verifyRequestAdmin(req);
       if (!adminCheck.authorized) {
         res.statusCode = 401;
-        res.end(JSON.stringify({ authenticated: false, error: adminCheck.error || 'Not signed in.' }));
+        res.end(
+          JSON.stringify({
+            authenticated: false,
+            code: adminCheck.code || 'SESSION_EXPIRED',
+            error: adminCheck.error || 'Not signed in.',
+          })
+        );
         return;
       }
+      syncRefreshedCookies(req, res, adminCheck);
       res.statusCode = 200;
       res.end(
         JSON.stringify({
+          authenticated: true,
+          uid: adminCheck.uid,
+          role: adminCheck.role || 'owner',
+          authMode: adminCheck.authMode || 'server-credentials',
+          envManaged: Boolean(adminCheck.envManaged),
+          firebaseBacked: Boolean(adminCheck.firebaseBacked),
+          hasCloudDbToken: Boolean(adminCheck.hasCloudDbToken),
+          inactivityTimeoutMinutes: adminCheck.inactivityTimeoutMinutes || 30,
+        })
+      );
+      return;
+    }
+
+    // 2b. POST ?action=refresh — Explicitly renews an active session cookie & Firebase refresh token
+    if (req.method === 'POST' && action === 'refresh') {
+      if (!passesCsrfCheck(req)) {
+        res.statusCode = 403;
+        res.end(
+          JSON.stringify({
+            success: false,
+            authenticated: false,
+            code: 'CSRF_REJECTED',
+            error: 'Invalid request origin.',
+          })
+        );
+        return;
+      }
+      const adminCheck = await verifyRequestAdmin(req);
+      if (!adminCheck.authorized) {
+        res.statusCode = 401;
+        res.end(
+          JSON.stringify({
+            success: false,
+            authenticated: false,
+            code: adminCheck.code || 'SESSION_EXPIRED',
+            error: adminCheck.error || 'Administrator session expired.',
+          })
+        );
+        return;
+      }
+      syncRefreshedCookies(req, res, { ...adminCheck, forceCookieRenew: true });
+      res.statusCode = 200;
+      res.end(
+        JSON.stringify({
+          success: true,
           authenticated: true,
           uid: adminCheck.uid,
           role: adminCheck.role || 'owner',

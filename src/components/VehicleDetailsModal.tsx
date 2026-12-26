@@ -488,15 +488,15 @@ export default function VehicleDetailsModal({
 
   const waInquiryLink = getWhatsAppLink(getVehicleInquiryMessage(vehicle));
 
-  // Specs array
+  // Clean, buyer-focused essential details (omit any empty fields)
   const specs = [
-    { label: 'Condition', value: vehicle.condition, isHighlight: true },
-    ...(vehicle.dutyStatus ? [{ label: 'Duty Status', value: vehicle.dutyStatus, isHighlight: true }] : []),
-    { label: 'Exterior Color', value: vehicle.color },
-    { label: 'Transmission', value: vehicle.transmission },
-    { label: 'Fuel Compound', value: vehicle.fuelType },
-    { label: 'Body Category', value: vehicle.bodyType },
-    { label: 'Hub Location', value: vehicle.location },
+    ...(vehicle.year ? [{ label: 'Model Year', value: String(vehicle.year) }] : []),
+    ...(vehicle.condition ? [{ label: 'Condition', value: vehicle.condition, isHighlight: true }] : []),
+    ...(vehicle.color && vehicle.color.trim() ? [{ label: 'Exterior Colour', value: vehicle.color.trim() }] : []),
+    ...(vehicle.dutyStatus && vehicle.dutyStatus.trim()
+      ? [{ label: 'Duty Status', value: vehicle.dutyStatus.trim(), isHighlight: true }]
+      : []),
+    ...(vehicle.location && vehicle.location.trim() ? [{ label: 'Location', value: vehicle.location.trim() }] : []),
   ];
 
   return (
@@ -835,9 +835,9 @@ export default function VehicleDetailsModal({
             </div>
           </div>
 
-          {/* Description & Key Features Section */}
+          {/* Description Section */}
           <div className="space-y-4 pt-4 border-t border-slate-150">
-            <h3 className="font-display text-lg font-bold text-slate-900">Vehicle Description & Features</h3>
+            <h3 className="font-display text-lg font-bold text-slate-900">Vehicle Description</h3>
             {vehicle.keyFeatures && vehicle.keyFeatures.length > 0 && (
               <div className="flex flex-wrap gap-2">
                 {vehicle.keyFeatures.map((feat, idx) => (

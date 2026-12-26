@@ -167,9 +167,11 @@ export default function ShareVehicleModal({ vehicle, isOpen, onClose }: ShareVeh
                   <span className="text-[10px] text-slate-500 font-mono bg-white px-2 py-0.5 rounded border border-slate-200">
                     {vehicle.location}
                   </span>
-                  <span className="text-[10px] text-slate-500 font-mono bg-white px-2 py-0.5 rounded border border-slate-200">
-                    {vehicle.transmission}
-                  </span>
+                  {vehicle.dutyStatus && (
+                    <span className="text-[10px] text-slate-500 font-mono bg-white px-2 py-0.5 rounded border border-slate-200">
+                      {vehicle.dutyStatus}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>

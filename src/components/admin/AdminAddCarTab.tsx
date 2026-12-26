@@ -11,7 +11,6 @@ import {
   ArrowRight,
   Trash2,
   Eye,
-  Tag,
   ChevronLeft,
   ChevronRight,
   Link2,
@@ -34,6 +33,8 @@ interface AdminAddCarTabProps {
   editingCar: Partial<Vehicle> | null;
   onSuccess: (savedCar: Vehicle) => void;
   onCancel: () => void;
+  onBusyChange?: (busy: boolean) => void;
+  onSessionExpired?: (message?: string) => void;
   preferredImageProvider?: ImageHostingProvider;
   onOpenMediaSettings?: () => void;
 }
@@ -48,6 +49,7 @@ interface ImageUrlItem {
 
 const MAX_PHOTOS_PER_VEHICLE = 25;
 const DRAFT_STORAGE_KEY = 'jite_add_car_url_draft_v1';
+const getEditDraftStorageKey = (vehicleId: string) => `jite_edit_car_draft_${vehicleId}`;
 
 const PHOTO_ANGLE_TAGS = [
   'Auto / Unlabeled',
@@ -62,27 +64,8 @@ const PHOTO_ANGLE_TAGS = [
   'Boot / Trunk',
 ];
 
-const SUGGESTED_KEY_FEATURES = [
-  'Sunroof / Panoramic Roof',
-  '360° Camera',
-  'Leather Interior',
-  'Push Start / Keyless',
-  'First Body Paint',
-  'Apple CarPlay / Android Auto',
-  'Blind Spot Assist',
-  'Memory Heated Seats',
-  'Alloy Wheels',
-  'Custom Duty Verified',
-];
-
-const DUTY_STATUS_OPTIONS = [
-  'Full Customs Duty Paid',
-  'Cleared & Verified',
-  'Nigerian Registered',
-  'Clearing in Progress',
-  'Direct Belgium Cleared',
-  'Not Applicable',
-];
+const CONDITION_OPTIONS = ['Foreign Used', 'Nigerian Used', 'Brand New'] as const;
+const DUTY_STATUS_OPTIONS = ['Duty Paid', 'Duty Not Paid'] as const;
 
 function createDraftVehicleId(make?: string, model?: string, year?: number): string {
   const cleanMake =
@@ -205,27 +188,41 @@ function validateDirectImageUrl(raw: string): { valid: boolean; normalized: stri
 }
 
 function buildInitialCarData(editingCar: Partial<Vehicle> | null): Partial<Vehicle> {
+  if (editingCar) {
+    // Preserve every previously saved property when editing an existing listing
+    return {
+      ...editingCar,
+      make: editingCar.make || '',
+      model: editingCar.model || '',
+      year: editingCar.year || 2021,
+      price: editingCar.price || 0,
+      color: editingCar.color || '',
+      condition: editingCar.condition || 'Foreign Used',
+      dutyStatus: editingCar.dutyStatus || 'Duty Paid',
+      location: editingCar.location || 'Lagos',
+      description: editingCar.description || '',
+      images: Array.isArray(editingCar.images) ? editingCar.images : [],
+      imageMetadata: Array.isArray(editingCar.imageMetadata) ? editingCar.imageMetadata : [],
+      isFeatured: editingCar.isFeatured ?? true,
+      inSlideshow: editingCar.inSlideshow ?? true,
+      status: editingCar.status || 'Available',
+    };
+  }
   return {
     make: '',
     model: '',
-    year: 2021,
-    price: 15000000,
-    transmission: 'Automatic',
-    fuelType: 'Petrol',
-    bodyType: 'SUV',
+    year: new Date().getFullYear(),
+    price: 0,
+    condition: 'Foreign Used',
+    color: '',
+    dutyStatus: 'Duty Paid',
     location: 'Lagos',
-    dealership: 'Jite Premium Sourcing',
-    dutyStatus: 'Full Customs Duty Paid',
-    keyFeatures: [],
+    description: '',
     images: [],
     imageMetadata: [],
-    description: '',
-    color: 'Silver',
-    condition: 'Foreign Used',
     isFeatured: true,
     inSlideshow: true,
     status: 'Available',
-    ...(editingCar || {}),
   };
 }
 
@@ -256,7 +253,11 @@ export default function AdminAddCarTab({
   editingCar,
   onSuccess,
   onCancel,
+  onBusyChange,
+  onSessionExpired,
 }: AdminAddCarTabProps) {
+  const activeDraftKey = editingCar?.id ? getEditDraftStorageKey(editingCar.id) : DRAFT_STORAGE_KEY;
+
   const [draftVehicleId, setDraftVehicleId] = useState<string>(() => {
     if (editingCar?.id) return editingCar.id;
     try {
@@ -274,47 +275,42 @@ export default function AdminAddCarTab({
   const [restoredFromDraft, setRestoredFromDraft] = useState(false);
 
   const [carData, setCarData] = useState<Partial<Vehicle>>(() => {
-    if (!editingCar?.id) {
-      try {
-        const saved = localStorage.getItem(DRAFT_STORAGE_KEY);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (parsed?.carData && typeof parsed.carData === 'object') {
-            return { ...buildInitialCarData(null), ...parsed.carData };
-          }
+    try {
+      const saved = localStorage.getItem(activeDraftKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed?.carData && typeof parsed.carData === 'object') {
+          return { ...buildInitialCarData(editingCar), ...parsed.carData };
         }
-      } catch {}
-    }
+      }
+    } catch {}
     return buildInitialCarData(editingCar);
   });
 
   const [imageItems, setImageItems] = useState<ImageUrlItem[]>(() => {
-    if (!editingCar?.id) {
-      try {
-        const saved = localStorage.getItem(DRAFT_STORAGE_KEY);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed?.imageItems) && parsed.imageItems.length > 0) {
-            return parsed.imageItems
-              .filter((p: any) => typeof p?.url === 'string' && p.url.trim())
-              .map((p: any, idx: number) => ({
-                id: p.id || `draft_img_${idx}_${Date.now()}`,
-                url: String(p.url).trim(),
-                angleTag: String(p.angleTag || ''),
-                loadState: 'loading' as const,
-                addedAt: String(p.addedAt || new Date().toISOString()),
-              }));
-          }
+    try {
+      const saved = localStorage.getItem(activeDraftKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (Array.isArray(parsed?.imageItems) && parsed.imageItems.length > 0) {
+          return parsed.imageItems
+            .filter((p: any) => typeof p?.url === 'string' && p.url.trim())
+            .map((p: any, idx: number) => ({
+              id: p.id || `draft_img_${idx}_${Date.now()}`,
+              url: String(p.url).trim(),
+              angleTag: String(p.angleTag || ''),
+              loadState: 'loading' as const,
+              addedAt: String(p.addedAt || new Date().toISOString()),
+            }));
         }
-      } catch {}
-    }
+      }
+    } catch {}
     return buildInitialImageItems(editingCar);
   });
 
   const [urlInput, setUrlInput] = useState('');
   const [urlError, setUrlError] = useState<string | null>(null);
   const [urlNotice, setUrlNotice] = useState<string | null>(null);
-  const [featureInput, setFeatureInput] = useState('');
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
   const [isListingPreviewOpen, setIsListingPreviewOpen] = useState(false);
   const [previewPhotoIndex, setPreviewPhotoIndex] = useState(0);
@@ -325,62 +321,88 @@ export default function AdminAddCarTab({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [publishedVehicle, setPublishedVehicle] = useState<Vehicle | null>(null);
 
-  // Detect restored draft once for new vehicle mode
+  // Detect restored draft for both new and edit sessions
   useEffect(() => {
-    if (!editingCar?.id) {
-      try {
-        const saved = localStorage.getItem(DRAFT_STORAGE_KEY);
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (parsed?.carData?.make || (Array.isArray(parsed?.imageItems) && parsed.imageItems.length > 0)) {
-            setRestoredFromDraft(true);
-          }
+    try {
+      const saved = localStorage.getItem(activeDraftKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed?.carData?.make || (Array.isArray(parsed?.imageItems) && parsed.imageItems.length > 0)) {
+          setRestoredFromDraft(true);
         }
-      } catch {}
-    }
-  }, [editingCar?.id]);
+      }
+    } catch {}
+  }, [activeDraftKey]);
 
   // Synchronize cleanly when switching between Edit Vehicle and Add New Vehicle
   const prevEditingIdRef = useRef<string | null>(editingCar?.id || null);
   useEffect(() => {
     const nextId = editingCar?.id || null;
-    if (editingCar) {
-      setDraftVehicleId(
-        editingCar.id || createDraftVehicleId(editingCar.make, editingCar.model, editingCar.year)
-      );
-      setCarData(buildInitialCarData(editingCar));
-      setImageItems(buildInitialImageItems(editingCar));
-      setRestoredFromDraft(false);
+    if (prevEditingIdRef.current !== nextId) {
+      if (editingCar) {
+        const editKey = editingCar.id ? getEditDraftStorageKey(editingCar.id) : DRAFT_STORAGE_KEY;
+        let restoredCar = buildInitialCarData(editingCar);
+        let restoredImgs = buildInitialImageItems(editingCar);
+        let didRestore = false;
+        try {
+          const saved = localStorage.getItem(editKey);
+          if (saved) {
+            const parsed = JSON.parse(saved);
+            if (parsed?.carData) {
+              restoredCar = { ...restoredCar, ...parsed.carData };
+              didRestore = true;
+            }
+            if (Array.isArray(parsed?.imageItems) && parsed.imageItems.length > 0) {
+              restoredImgs = parsed.imageItems
+                .filter((p: any) => typeof p?.url === 'string' && p.url.trim())
+                .map((p: any, idx: number) => ({
+                  id: p.id || `draft_img_${idx}_${Date.now()}`,
+                  url: String(p.url).trim(),
+                  angleTag: String(p.angleTag || ''),
+                  loadState: 'loading' as const,
+                  addedAt: String(p.addedAt || new Date().toISOString()),
+                }));
+              didRestore = true;
+            }
+          }
+        } catch {}
+        setDraftVehicleId(
+          editingCar.id || createDraftVehicleId(editingCar.make, editingCar.model, editingCar.year)
+        );
+        setCarData(restoredCar);
+        setImageItems(restoredImgs);
+        setRestoredFromDraft(didRestore);
+      } else {
+        setDraftVehicleId(createDraftVehicleId());
+        setCarData(buildInitialCarData(null));
+        setImageItems([]);
+        setRestoredFromDraft(false);
+      }
       setPublishedVehicle(null);
       setErrorMsg(null);
       setUrlError(null);
       setUrlNotice(null);
       setUrlInput('');
-    } else if (prevEditingIdRef.current !== null && nextId === null) {
-      setDraftVehicleId(createDraftVehicleId());
-      setCarData(buildInitialCarData(null));
-      setImageItems([]);
-      setRestoredFromDraft(false);
-      setPublishedVehicle(null);
-      setErrorMsg(null);
-      setUrlError(null);
-      setUrlNotice(null);
-      setUrlInput('');
+      prevEditingIdRef.current = nextId;
     }
-    prevEditingIdRef.current = nextId;
   }, [editingCar]);
 
-  // Auto-save draft for new vehicle listings (never interferes with edit mode)
+  // Auto-save unsaved vehicle draft (new AND edit modes) so data is never lost on error or session renewal
+  const isDirtyRef = useRef(false);
   useEffect(() => {
-    if (editingCar?.id || publishedVehicle) return;
-    const hasMeaningfulContent =
-      Boolean((carData.make || '').trim()) ||
-      Boolean((carData.model || '').trim()) ||
-      imageItems.length > 0;
-    if (!hasMeaningfulContent) return;
+    if (publishedVehicle) return;
+    if (!editingCar?.id) {
+      const hasMeaningfulContent =
+        Boolean((carData.make || '').trim()) ||
+        Boolean((carData.model || '').trim()) ||
+        imageItems.length > 0;
+      if (!hasMeaningfulContent) return;
+    } else if (!isDirtyRef.current) {
+      return;
+    }
     try {
       localStorage.setItem(
-        DRAFT_STORAGE_KEY,
+        activeDraftKey,
         JSON.stringify({
           draftVehicleId,
           carData,
@@ -394,20 +416,40 @@ export default function AdminAddCarTab({
         })
       );
     } catch {}
-  }, [carData, imageItems, draftVehicleId, editingCar?.id, publishedVehicle]);
+  }, [carData, imageItems, draftVehicleId, activeDraftKey, editingCar?.id, publishedVehicle]);
+
+  const updateCarField = <K extends keyof Vehicle>(field: K, value: Vehicle[K]) => {
+    isDirtyRef.current = true;
+    setCarData((prev) => ({ ...prev, [field]: value }));
+  };
 
   const handleDiscardDraft = () => {
     try {
-      localStorage.removeItem(DRAFT_STORAGE_KEY);
+      localStorage.removeItem(activeDraftKey);
     } catch {}
-    setDraftVehicleId(createDraftVehicleId());
-    setCarData(buildInitialCarData(null));
-    setImageItems([]);
+    isDirtyRef.current = false;
+    if (editingCar?.id) {
+      setCarData(buildInitialCarData(editingCar));
+      setImageItems(buildInitialImageItems(editingCar));
+    } else {
+      setDraftVehicleId(createDraftVehicleId());
+      setCarData(buildInitialCarData(null));
+      setImageItems([]);
+    }
     setRestoredFromDraft(false);
     setUrlInput('');
     setUrlError(null);
     setUrlNotice(null);
     setErrorMsg(null);
+  };
+
+  const handleCancelClick = () => {
+    try {
+      if (editingCar?.id) {
+        localStorage.removeItem(getEditDraftStorageKey(editingCar.id));
+      }
+    } catch {}
+    onCancel();
   };
 
   // Add one or more pasted image URLs
@@ -468,6 +510,7 @@ export default function AdminAddCarTab({
     }
 
     if (validToAdd.length > 0) {
+      isDirtyRef.current = true;
       setImageItems((prev) => [...prev, ...validToAdd]);
       setUrlInput('');
       setErrorMsg(null);
@@ -484,6 +527,7 @@ export default function AdminAddCarTab({
   };
 
   const handleReplaceUrl = (id: string, nextRawUrl: string) => {
+    isDirtyRef.current = true;
     setImageItems((prev) =>
       prev.map((item) =>
         item.id === id
@@ -505,6 +549,7 @@ export default function AdminAddCarTab({
 
   const handleSetCover = (index: number) => {
     if (index <= 0 || index >= imageItems.length) return;
+    isDirtyRef.current = true;
     setImageItems((prev) => {
       const next = [...prev];
       const [picked] = next.splice(index, 1);
@@ -516,6 +561,7 @@ export default function AdminAddCarTab({
   const handleMove = (index: number, direction: -1 | 1) => {
     const target = index + direction;
     if (target < 0 || target >= imageItems.length) return;
+    isDirtyRef.current = true;
     setImageItems((prev) => {
       const next = [...prev];
       const temp = next[index];
@@ -526,36 +572,18 @@ export default function AdminAddCarTab({
   };
 
   const handleRemoveImage = (id: string) => {
+    isDirtyRef.current = true;
     setImageItems((prev) => prev.filter((item) => item.id !== id));
   };
 
   const handleUpdateAngleTag = (id: string, tag: string) => {
+    isDirtyRef.current = true;
     setImageItems((prev) =>
       prev.map((item) => (item.id === id ? { ...item, angleTag: tag } : item))
     );
   };
 
-  const currentFeatures = Array.isArray(carData.keyFeatures) ? carData.keyFeatures : [];
-
-  const handleAddFeature = (raw: string) => {
-    const cleaned = raw.trim();
-    if (!cleaned) return;
-    if (currentFeatures.some((f) => f.toLowerCase() === cleaned.toLowerCase())) {
-      setFeatureInput('');
-      return;
-    }
-    setCarData({ ...carData, keyFeatures: [...currentFeatures, cleaned] });
-    setFeatureInput('');
-  };
-
-  const handleRemoveFeature = (feat: string) => {
-    setCarData({
-      ...carData,
-      keyFeatures: currentFeatures.filter((f) => f !== feat),
-    });
-  };
-
-  // Publish Workflow — direct Firestore save, zero API keys or storage uploads!
+  // Publish Workflow — direct Firestore save, zero API keys or storage uploads, full session recovery
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isPublishing || isPublishingRef.current) return;
@@ -565,18 +593,38 @@ export default function AdminAddCarTab({
 
     const make = (carData.make || '').trim();
     const model = (carData.model || '').trim();
-    const year = Number(carData.year) || 2021;
+    const year = Number(carData.year) || 0;
     const price = Number(carData.price) || 0;
+    const location = (carData.location || '').trim();
+    const description = (carData.description || '').trim();
 
     if (!make || !model) {
       isPublishingRef.current = false;
-      setErrorMsg('Please enter both the Vehicle Make/Brand and Model Name.');
+      setErrorMsg('Please enter both the Vehicle Make and Vehicle Model.');
+      return;
+    }
+
+    if (year < 1980 || year > 2035) {
+      isPublishingRef.current = false;
+      setErrorMsg('Please enter a valid Model Year.');
+      return;
+    }
+
+    if (!location) {
+      isPublishingRef.current = false;
+      setErrorMsg('Please enter the vehicle Location.');
       return;
     }
 
     if (price <= 0) {
       isPublishingRef.current = false;
-      setErrorMsg('Please enter a valid asking price in Nigerian Naira (₦).');
+      setErrorMsg('Please enter a valid Selling Price in Nigerian Naira (₦).');
+      return;
+    }
+
+    if (!description) {
+      isPublishingRef.current = false;
+      setErrorMsg('Please enter a Vehicle Description.');
       return;
     }
 
@@ -610,74 +658,92 @@ export default function AdminAddCarTab({
     }));
 
     setIsPublishing(true);
-    setPublishStatusText('Saving vehicle listing to database...');
+    onBusyChange?.(true);
+    window.dispatchEvent(new CustomEvent('jite-admin-activity'));
+    setPublishStatusText('Verifying session & saving listing...');
 
     try {
       const readiness = await ensureAdminSessionReady({
         requireCloudDbToken: true,
       });
       if (!readiness.ready) {
-        setErrorMsg(
+        const msg =
           readiness.error ||
-            'Administrator database session missing. Please sign in again and retry.'
-        );
+          'Your administrator session expired. Please re-enter your password — your entered details are preserved.';
+        setErrorMsg(msg);
+        if (!readiness.networkError && readiness.code === 'SESSION_EXPIRED') {
+          onSessionExpired?.(msg);
+        }
         return;
       }
 
+      // Preserve any previously saved fields (e.g. legacy transmission/fuelType/bodyType/engine/mileage/keyFeatures)
+      // when editing an existing record, while keeping newly created listings clean & simplified.
+      const baseRecord: Partial<Vehicle> = editingCar?.id ? { ...editingCar } : {};
       const payload: Vehicle = normalizeVehicleData({
+        ...baseRecord,
         id: targetId,
         make,
         model,
         year,
         price,
-        transmission: (carData.transmission as any) || 'Automatic',
-        fuelType: carData.fuelType || 'Petrol',
-        bodyType: carData.bodyType || 'SUV',
-        location: (carData.location || 'Lagos').trim(),
-        dealership: carData.dealership || 'Jite Premium Sourcing',
+        condition: (carData.condition || 'Foreign Used').trim(),
+        color: (carData.color || '').trim(),
         dutyStatus: (carData.dutyStatus || '').trim() || undefined,
-        keyFeatures: currentFeatures.length > 0 ? currentFeatures : undefined,
+        location,
+        description,
         images: finalImageUrls,
         imageMetadata: finalImageMetadata,
-        description:
-          (carData.description || '').trim() ||
-          'Verified clean condition with physical inspection.',
-        engine: (carData.engine || '').trim(),
-        mileage: Number(carData.mileage) || 0,
-        color: (carData.color || 'Silver').trim(),
-        condition: (carData.condition as any) || 'Foreign Used',
         isFeatured: carData.isFeatured ?? true,
         inSlideshow: carData.inSlideshow ?? true,
         status: (carData.status as any) || 'Available',
-        createdAt: carData.createdAt || new Date().toISOString(),
+        dealership: baseRecord.dealership || carData.dealership || 'Jite Premium Sourcing',
+        createdAt: baseRecord.createdAt || carData.createdAt || new Date().toISOString(),
         updatedAt: new Date().toISOString(),
-      });
+      } as Vehicle);
 
+      setPublishStatusText('Publishing vehicle to live website...');
       const confirmed = await saveVehicleToFirestore(payload);
 
       await recordAdminAuditLog({
         action: editingCar?.id ? 'VEHICLE_UPDATED' : 'VEHICLE_PUBLISHED',
         status: 'success',
         details: `${editingCar?.id ? 'Updated' : 'Published'} ${confirmed.year} ${confirmed.make} ${confirmed.model} (${confirmed.images?.length || 0} image URLs).`,
-      });
+      }).catch(() => {});
 
       try {
-        localStorage.removeItem(DRAFT_STORAGE_KEY);
+        localStorage.removeItem(activeDraftKey);
       } catch {}
+      isDirtyRef.current = false;
 
       setPublishedVehicle(confirmed);
       onSuccess(confirmed);
     } catch (err: any) {
       console.error('[Publish Error]:', err);
-      setErrorMsg(
-        err?.message?.includes('permission') || err?.message?.includes('PERMISSION_DENIED')
-          ? 'Database permission error. Please ensure you are signed in as the administrator.'
-          : err?.message || 'Failed to save vehicle listing. Your entered details are preserved.'
-      );
+      const rawMsg = String(err?.message || '');
+      const isAuthExpired =
+        err?.code === 'SESSION_EXPIRED' ||
+        rawMsg.toLowerCase().includes('session expired') ||
+        rawMsg.toLowerCase().includes('please enter your password');
+
+      if (isAuthExpired && !err?.networkError) {
+        const msg =
+          rawMsg ||
+          'Your administrator session expired. Re-enter your password below to continue — your vehicle details are preserved.';
+        setErrorMsg(msg);
+        onSessionExpired?.(msg);
+      } else {
+        setErrorMsg(
+          rawMsg.includes('permission') || rawMsg.includes('PERMISSION_DENIED')
+            ? 'Database permission error. Please ensure you are signed in as the administrator.'
+            : rawMsg || 'Failed to save vehicle listing. Your entered details are safely preserved.'
+        );
+      }
     } finally {
       isPublishingRef.current = false;
       setIsPublishing(false);
       setPublishStatusText('');
+      onBusyChange?.(false);
     }
   };
 
@@ -767,18 +833,18 @@ export default function AdminAddCarTab({
 
         <button
           type="button"
-          onClick={onCancel}
+          onClick={handleCancelClick}
           className="min-h-[40px] self-start sm:self-auto px-4 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 text-xs font-bold cursor-pointer"
         >
           Cancel
         </button>
       </div>
 
-      {/* Restored Draft Banner */}
-      {!editingCar?.id && restoredFromDraft && (
+      {/* Restored Draft Banner (protects unsaved New & Edit drafts) */}
+      {restoredFromDraft && (
         <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <span>
-            <strong>Draft restored</strong> from your previous session. Continue editing or clear it to start fresh.
+            <strong>Unsaved draft restored.</strong> Continue where you left off or reset to discard these changes.
           </span>
           <button
             type="button"
@@ -786,7 +852,7 @@ export default function AdminAddCarTab({
             className="inline-flex items-center gap-1.5 font-bold text-amber-800 hover:text-amber-950 underline cursor-pointer self-start sm:self-auto"
           >
             <RotateCcw size={13} />
-            <span>Discard Draft</span>
+            <span>{editingCar?.id ? 'Reset Changes' : 'Discard Draft'}</span>
           </button>
         </div>
       )}
@@ -1077,7 +1143,7 @@ export default function AdminAddCarTab({
         </section>
 
         {/* =================================================================== */}
-        {/* STEP 2: VEHICLE SPECIFICATIONS, DUTY STATUS & KEY FEATURES          */}
+        {/* STEP 2: ESSENTIAL VEHICLE INFORMATION                               */}
         {/* =================================================================== */}
         <section className="rounded-3xl border border-slate-200 bg-white shadow-xs overflow-hidden">
           <div className="bg-slate-950 text-white px-5 py-4 flex items-center gap-2">
@@ -1085,98 +1151,190 @@ export default function AdminAddCarTab({
               STEP 2
             </span>
             <h3 className="text-sm sm:text-base font-bold font-display">
-              Vehicle Details &amp; Specifications
+              Essential Vehicle Information
             </h3>
           </div>
 
           <div className="p-5 sm:p-6 space-y-5">
-            {/* Make & Model */}
+            {/* 1. Vehicle Make & 2. Vehicle Model */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="space-y-1.5">
-                <label className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono">
-                  Make / Brand *
+                <label
+                  htmlFor="vehicle-make-input"
+                  className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono"
+                >
+                  Vehicle Make *
                 </label>
                 <input
+                  id="vehicle-make-input"
                   type="text"
                   required
                   placeholder="e.g. Mercedes-Benz, Toyota, Lexus, Honda"
                   value={carData.make || ''}
-                  onChange={(e) => setCarData({ ...carData, make: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-amber-500 font-semibold"
+                  onChange={(e) => updateCarField('make', e.target.value)}
+                  className="min-h-[44px] w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-amber-500 focus:bg-white font-semibold"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono">
-                  Model Name *
+                <label
+                  htmlFor="vehicle-model-input"
+                  className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono"
+                >
+                  Vehicle Model *
                 </label>
                 <input
+                  id="vehicle-model-input"
                   type="text"
                   required
-                  placeholder="e.g. GLE 350, Camry XSE, RX 350, Accord Touring"
+                  placeholder="e.g. GLE 350, Camry XSE, RX 350, Accord"
                   value={carData.model || ''}
-                  onChange={(e) => setCarData({ ...carData, model: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-amber-500 font-semibold"
+                  onChange={(e) => updateCarField('model', e.target.value)}
+                  className="min-h-[44px] w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-amber-500 focus:bg-white font-semibold"
                 />
               </div>
             </div>
 
-            {/* Year, Price, Condition, Status */}
+            {/* 3. Model Year, 4. Condition, 5. Exterior Colour, 6. Duty Status */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div className="space-y-1.5">
-                <label className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono">
+                <label
+                  htmlFor="vehicle-year-input"
+                  className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono"
+                >
                   Model Year *
                 </label>
                 <input
+                  id="vehicle-year-input"
                   type="number"
                   required
-                  min="1985"
+                  min="1980"
                   max="2035"
                   value={carData.year || ''}
-                  onChange={(e) => setCarData({ ...carData, year: Number(e.target.value) })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-amber-500 font-mono"
+                  onChange={(e) => updateCarField('year', Number(e.target.value))}
+                  className="min-h-[44px] w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-amber-500 focus:bg-white font-mono"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono">
-                  Price (NGN ₦) *
-                </label>
-                <input
-                  type="number"
-                  required
-                  min="100000"
-                  value={carData.price || ''}
-                  onChange={(e) => setCarData({ ...carData, price: Number(e.target.value) })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-amber-500 font-mono font-bold"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono">
-                  Condition *
+                <label
+                  htmlFor="vehicle-condition-select"
+                  className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono"
+                >
+                  Vehicle Condition *
                 </label>
                 <select
+                  id="vehicle-condition-select"
                   value={carData.condition || 'Foreign Used'}
-                  onChange={(e) => setCarData({ ...carData, condition: e.target.value as any })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none font-semibold"
+                  onChange={(e) => updateCarField('condition', e.target.value)}
+                  className="min-h-[44px] w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-amber-500 focus:bg-white font-semibold"
                 >
-                  <option value="Foreign Used">Foreign Used (Tokunbo)</option>
-                  <option value="Extremely Clean Used">Extremely Clean Used</option>
-                  <option value="Nigerian Used">Nigerian Used</option>
-                  <option value="Direct Belgium">Direct Belgium</option>
-                  <option value="Brand New">Brand New</option>
+                  {CONDITION_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                  {carData.condition &&
+                    !(CONDITION_OPTIONS as readonly string[]).includes(carData.condition) && (
+                      <option value={carData.condition}>{carData.condition} (Saved)</option>
+                    )}
                 </select>
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono">
-                  Listing Status *
+                <label
+                  htmlFor="vehicle-color-input"
+                  className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono"
+                >
+                  Exterior Colour
+                </label>
+                <input
+                  id="vehicle-color-input"
+                  type="text"
+                  placeholder="e.g. Black, Silver, White"
+                  value={carData.color || ''}
+                  onChange={(e) => updateCarField('color', e.target.value)}
+                  className="min-h-[44px] w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-amber-500 focus:bg-white"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="vehicle-duty-select"
+                  className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono"
+                >
+                  Duty Status
                 </label>
                 <select
+                  id="vehicle-duty-select"
+                  value={carData.dutyStatus || 'Duty Paid'}
+                  onChange={(e) => updateCarField('dutyStatus', e.target.value)}
+                  className="min-h-[44px] w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-amber-500 focus:bg-white font-semibold"
+                >
+                  {DUTY_STATUS_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                  {carData.dutyStatus &&
+                    !(DUTY_STATUS_OPTIONS as readonly string[]).includes(carData.dutyStatus) && (
+                      <option value={carData.dutyStatus}>{carData.dutyStatus} (Saved)</option>
+                    )}
+                </select>
+              </div>
+            </div>
+
+            {/* 7. Location, 8. Selling Price, plus Listing Status */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="vehicle-location-input"
+                  className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono"
+                >
+                  Location *
+                </label>
+                <input
+                  id="vehicle-location-input"
+                  type="text"
+                  required
+                  placeholder="e.g. Lagos, Abuja, Port Harcourt"
+                  value={carData.location || ''}
+                  onChange={(e) => updateCarField('location', e.target.value)}
+                  className="min-h-[44px] w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-amber-500 focus:bg-white"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="vehicle-price-input"
+                  className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono"
+                >
+                  Selling Price (NGN ₦) *
+                </label>
+                <input
+                  id="vehicle-price-input"
+                  type="number"
+                  required
+                  min="100000"
+                  placeholder="e.g. 18500000"
+                  value={carData.price || ''}
+                  onChange={(e) => updateCarField('price', Number(e.target.value))}
+                  className="min-h-[44px] w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-amber-500 focus:bg-white font-mono font-bold"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="vehicle-status-select"
+                  className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono"
+                >
+                  Listing Status
+                </label>
+                <select
+                  id="vehicle-status-select"
                   value={carData.status || 'Available'}
-                  onChange={(e) => setCarData({ ...carData, status: e.target.value as any })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none font-bold"
+                  onChange={(e) => updateCarField('status', e.target.value as any)}
+                  className="min-h-[44px] w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-amber-500 focus:bg-white font-bold"
                 >
                   <option value="Available">Available</option>
                   <option value="Reserved">Reserved</option>
@@ -1211,216 +1369,26 @@ export default function AdminAddCarTab({
               );
             })()}
 
-            {/* Duty Status, Colour, Location, Body Type */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div className="space-y-1.5">
-                <label className="text-xs uppercase tracking-wider text-slate-600 font-bold font-mono">
-                  Duty Status
-                </label>
-                <select
-                  value={
-                    DUTY_STATUS_OPTIONS.includes(carData.dutyStatus || '')
-                      ? carData.dutyStatus
-                      : 'Full Customs Duty Paid'
-                  }
-                  onChange={(e) => setCarData({ ...carData, dutyStatus: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-xs text-slate-900 focus:outline-none focus:border-amber-500 font-semibold"
-                >
-                  {DUTY_STATUS_OPTIONS.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs uppercase tracking-wider text-slate-600 font-bold font-mono">
-                  Exterior Colour
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Obsidian Black, Pearl White"
-                  value={carData.color || ''}
-                  onChange={(e) => setCarData({ ...carData, color: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-xs text-slate-900 focus:outline-none focus:border-amber-500"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs uppercase tracking-wider text-slate-600 font-bold font-mono">
-                  Location *
-                </label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Lagos, Abuja, Port Harcourt"
-                  value={carData.location || ''}
-                  onChange={(e) => setCarData({ ...carData, location: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-xs text-slate-900 focus:outline-none focus:border-amber-500"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs uppercase tracking-wider text-slate-600 font-bold font-mono">
-                  Body Type
-                </label>
-                <select
-                  value={carData.bodyType || 'SUV'}
-                  onChange={(e) => setCarData({ ...carData, bodyType: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5 text-xs text-slate-900 focus:outline-none"
-                >
-                  <option value="SUV">SUV</option>
-                  <option value="Sedan">Sedan</option>
-                  <option value="Coupe">Coupe</option>
-                  <option value="Truck">Truck</option>
-                  <option value="Hatchback">Hatchback</option>
-                  <option value="Crossover">Crossover</option>
-                  <option value="Minivan">Minivan</option>
-                  <option value="Luxury SUV">Luxury SUV</option>
-                </select>
-              </div>
-            </div>
-
-            {/* Transmission, Fuel, Engine, Mileage */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-              <div className="space-y-1.5">
-                <label className="text-xs uppercase tracking-wider text-slate-500 font-bold font-mono">
-                  Transmission
-                </label>
-                <select
-                  value={carData.transmission || 'Automatic'}
-                  onChange={(e) => setCarData({ ...carData, transmission: e.target.value as any })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none"
-                >
-                  <option value="Automatic">Automatic</option>
-                  <option value="Manual">Manual</option>
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs uppercase tracking-wider text-slate-500 font-bold font-mono">
-                  Fuel Type
-                </label>
-                <select
-                  value={carData.fuelType || 'Petrol'}
-                  onChange={(e) => setCarData({ ...carData, fuelType: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none"
-                >
-                  <option value="Petrol">Petrol</option>
-                  <option value="Diesel">Diesel</option>
-                  <option value="Hybrid">Hybrid</option>
-                  <option value="Electric">Electric</option>
-                </select>
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs uppercase tracking-wider text-slate-500 font-bold font-mono">
-                  Engine
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. 3.5L V6, 2.0L Turbo"
-                  value={carData.engine || ''}
-                  onChange={(e) => setCarData({ ...carData, engine: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none"
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="text-xs uppercase tracking-wider text-slate-500 font-bold font-mono">
-                  Mileage (km)
-                </label>
-                <input
-                  type="number"
-                  placeholder="e.g. 65000"
-                  value={carData.mileage || ''}
-                  onChange={(e) => setCarData({ ...carData, mileage: Number(e.target.value) })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none font-mono"
-                />
-              </div>
-            </div>
-
-            {/* Key Features */}
-            <div className="space-y-2.5 pt-2 border-t border-slate-100">
-              <label className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono flex items-center gap-1.5">
-                <Tag size={13} className="text-amber-500" />
-                <span>Key Features ({currentFeatures.length})</span>
-              </label>
-
-              <div className="flex gap-2">
-                <input
-                  type="text"
-                  placeholder="Type a feature (e.g. Panoramic Sunroof) and click Add..."
-                  value={featureInput}
-                  onChange={(e) => setFeatureInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleAddFeature(featureInput);
-                    }
-                  }}
-                  className="flex-1 bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2 text-xs text-slate-900 focus:outline-none focus:border-amber-500"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleAddFeature(featureInput)}
-                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-amber-400 font-bold text-xs rounded-xl cursor-pointer shrink-0"
-                >
-                  Add Feature
-                </button>
-              </div>
-
-              {currentFeatures.length > 0 && (
-                <div className="flex flex-wrap gap-1.5">
-                  {currentFeatures.map((feat) => (
-                    <span
-                      key={feat}
-                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[11px] font-semibold"
-                    >
-                      <span>{feat}</span>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveFeature(feat)}
-                        className="text-slate-400 hover:text-amber-400 cursor-pointer"
-                        aria-label={`Remove ${feat}`}
-                      >
-                        <X size={12} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {SUGGESTED_KEY_FEATURES.filter(
-                  (s) => !currentFeatures.some((f) => f.toLowerCase() === s.toLowerCase())
-                ).map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => handleAddFeature(preset)}
-                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-amber-50 hover:border-amber-300 text-slate-700 text-[11px] font-medium cursor-pointer transition-colors"
-                  >
-                    + {preset}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            {/* Description */}
+            {/* 9. Vehicle Description (optional mileage, engine, transmission, features go here) */}
             <div className="space-y-1.5">
-              <label className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono">
-                Vehicle Sourcing Description *
+              <label
+                htmlFor="vehicle-description-input"
+                className="text-xs uppercase tracking-wider text-slate-700 font-bold font-mono block"
+              >
+                Vehicle Description *
               </label>
               <textarea
+                id="vehicle-description-input"
                 required
-                rows={4}
-                placeholder="List interior condition, mechanical health, verified customs papers, accident-free status, and inspection notes..."
+                rows={6}
+                placeholder="Write a clear summary for buyers. You can include optional details here such as mileage, engine size, transmission, fuel type, interior features, service history, and inspection notes..."
                 value={carData.description || ''}
-                onChange={(e) => setCarData({ ...carData, description: e.target.value })}
-                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 text-sm text-slate-900 focus:outline-none focus:border-amber-500"
+                onChange={(e) => updateCarField('description', e.target.value)}
+                className="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 text-sm text-slate-900 leading-relaxed focus:outline-none focus:border-amber-500 focus:bg-white"
               />
+              <p className="text-[11px] text-slate-500">
+                Include any extra details like mileage, engine, transmission, or special features right inside this description — it displays cleanly with line breaks on the vehicle page.
+              </p>
             </div>
 
             {/* Featured & Slideshow */}
@@ -1429,7 +1397,7 @@ export default function AdminAddCarTab({
                 <input
                   type="checkbox"
                   checked={carData.isFeatured ?? true}
-                  onChange={(e) => setCarData({ ...carData, isFeatured: e.target.checked })}
+                  onChange={(e) => updateCarField('isFeatured', e.target.checked)}
                   className="h-4 w-4 rounded text-amber-500 focus:ring-amber-400"
                 />
                 <span className="text-xs font-bold text-slate-800">Mark as Featured on Homepage</span>
@@ -1439,7 +1407,7 @@ export default function AdminAddCarTab({
                 <input
                   type="checkbox"
                   checked={carData.inSlideshow ?? true}
-                  onChange={(e) => setCarData({ ...carData, inSlideshow: e.target.checked })}
+                  onChange={(e) => updateCarField('inSlideshow', e.target.checked)}
                   className="h-4 w-4 rounded text-amber-500 focus:ring-amber-400"
                 />
                 <span className="text-xs font-bold text-slate-800">Include in Hero Slideshow</span>
@@ -1602,11 +1570,12 @@ export default function AdminAddCarTab({
                       )}
                     </div>
                     <h3 className="text-xl sm:text-2xl font-black text-slate-950">
-                      {carData.year || '—'} {carData.make || 'Brand'} {carData.model || 'Model'}
+                      {carData.year || '—'} {carData.make || 'Make'} {carData.model || 'Model'}
                     </h3>
                     <p className="text-xs text-slate-500">
-                      {carData.location || 'Lagos'} · {carData.transmission || 'Automatic'} ·{' '}
-                      {carData.fuelType || 'Petrol'} · {carData.bodyType || 'SUV'}
+                      {[carData.condition, carData.dutyStatus, carData.location]
+                        .filter(Boolean)
+                        .join(' · ')}
                     </p>
                   </div>
                   <div className="sm:text-right shrink-0">
@@ -1628,42 +1597,24 @@ export default function AdminAddCarTab({
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                   {[
-                    { label: 'Engine', value: carData.engine || 'Not specified' },
-                    { label: 'Color', value: carData.color || 'Not specified' },
-                    {
-                      label: 'Mileage',
-                      value: carData.mileage ? `${Number(carData.mileage).toLocaleString()} km` : 'Not specified',
-                    },
-                    { label: 'Photos', value: `${imageItems.length} photo${imageItems.length === 1 ? '' : 's'}` },
-                  ].map((spec) => (
-                    <div key={spec.label} className="rounded-xl bg-slate-50 border border-slate-100 p-3">
-                      <span className="text-[10px] font-bold uppercase text-slate-400 block">
-                        {spec.label}
-                      </span>
-                      <span className="font-bold text-slate-900 mt-0.5 block truncate">
-                        {spec.value}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-
-                {currentFeatures.length > 0 && (
-                  <div>
-                    <h5 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
-                      Key Features
-                    </h5>
-                    <div className="flex flex-wrap gap-1.5">
-                      {currentFeatures.map((feat, i) => (
-                        <span
-                          key={i}
-                          className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 text-xs font-medium"
-                        >
-                          {feat}
+                    { label: 'Model Year', value: carData.year ? String(carData.year) : '' },
+                    { label: 'Condition', value: carData.condition || '' },
+                    { label: 'Exterior Colour', value: (carData.color || '').trim() },
+                    { label: 'Duty Status', value: (carData.dutyStatus || '').trim() },
+                    { label: 'Location', value: (carData.location || '').trim() },
+                  ]
+                    .filter((item) => Boolean(item.value))
+                    .map((spec) => (
+                      <div key={spec.label} className="rounded-xl bg-slate-50 border border-slate-100 p-3">
+                        <span className="text-[10px] font-bold uppercase text-slate-400 block">
+                          {spec.label}
                         </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
+                        <span className="font-bold text-slate-900 mt-0.5 block truncate">
+                          {spec.value}
+                        </span>
+                      </div>
+                    ))}
+                </div>
 
                 <div>
                   <h5 className="text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5">

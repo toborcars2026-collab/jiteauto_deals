@@ -398,8 +398,12 @@ export default function AdminInventoryTab({
                     </div>
 
                     <div className="text-[11px] text-slate-500 font-mono flex flex-wrap items-center gap-1.5">
-                      <span>{car.transmission}</span>
-                      <span>•</span>
+                      {car.dutyStatus && (
+                        <>
+                          <span>{car.dutyStatus}</span>
+                          <span>•</span>
+                        </>
+                      )}
                       <span>{car.location}</span>
                       <span>•</span>
                       <span className="font-semibold text-slate-700">{car.condition}</span>

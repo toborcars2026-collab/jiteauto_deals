@@ -220,18 +220,29 @@ function VehicleCard({
           </div>
         )}
 
-        {/* Clean Typographic Specs Overlay Bar */}
-        <div className="absolute bottom-2.5 left-3 right-3 flex justify-center items-center gap-2 bg-slate-950/90 px-3 py-1.5 rounded-lg border border-white/10 text-[11px] text-slate-200 font-mono z-10 pointer-events-none truncate">
-          <span>{vehicle.transmission || 'Automatic'}</span>
-          <span aria-hidden="true" className="text-amber-400">·</span>
-          <span>{vehicle.fuelType || 'Petrol'}</span>
-          {vehicle.bodyType && (
-            <>
-              <span aria-hidden="true" className="text-amber-400">·</span>
-              <span className="truncate">{vehicle.bodyType}</span>
-            </>
-          )}
-        </div>
+        {/* Clean Essential Details Overlay Bar */}
+        {(() => {
+          const overlayItems = [
+            vehicle.dutyStatus?.trim(),
+            vehicle.color?.trim(),
+            vehicle.location?.trim(),
+          ].filter(Boolean) as string[];
+          if (overlayItems.length === 0) return null;
+          return (
+            <div className="absolute bottom-2.5 left-3 right-3 flex justify-center items-center gap-2 bg-slate-950/90 px-3 py-1.5 rounded-lg border border-white/10 text-[11px] text-slate-200 font-mono z-10 pointer-events-none truncate">
+              {overlayItems.map((item, idx) => (
+                <React.Fragment key={`${item}_${idx}`}>
+                  {idx > 0 && (
+                    <span aria-hidden="true" className="text-amber-400">
+                      ·
+                    </span>
+                  )}
+                  <span className="truncate">{item}</span>
+                </React.Fragment>
+              ))}
+            </div>
+          );
+        })()}
       </div>
 
       {/* Main Card Content */}

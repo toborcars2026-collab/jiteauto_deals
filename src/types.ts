@@ -39,9 +39,9 @@ export interface Vehicle {
   year: number;
   price: number; // in NGN
   mileage?: number; // in km (optional)
-  transmission: 'Automatic' | 'Manual' | string;
-  fuelType: 'Petrol' | 'Diesel' | 'Hybrid' | 'Electric' | string;
-  bodyType: 'Sedan' | 'SUV' | 'Coupe' | 'Hatchback' | 'Truck' | 'Crossover' | 'Minivan' | 'Luxury SUV' | string;
+  transmission?: 'Automatic' | 'Manual' | string;
+  fuelType?: 'Petrol' | 'Diesel' | 'Hybrid' | 'Electric' | string;
+  bodyType?: 'Sedan' | 'SUV' | 'Coupe' | 'Hatchback' | 'Truck' | 'Crossover' | 'Minivan' | 'Luxury SUV' | string;
   location: string;
   dealership?: string;
   dutyStatus?: string;

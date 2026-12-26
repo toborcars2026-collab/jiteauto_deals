@@ -206,10 +206,14 @@ export default function FeaturedShowcase({
           <div className="lg:col-span-5 flex flex-col justify-between bg-slate-950 border border-slate-800 rounded-2xl p-6 sm:p-8">
             <div className="space-y-5">
               {/* Unboxed Metadata Line */}
-              <div className="flex items-center gap-2 text-xs font-mono text-amber-400">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-amber-400">
                 <span>{activeVehicle.year}</span>
-                <span aria-hidden="true">·</span>
-                <span>{activeVehicle.bodyType || 'Vehicle'}</span>
+                {activeVehicle.condition && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{activeVehicle.condition}</span>
+                  </>
+                )}
                 <span aria-hidden="true">·</span>
                 <span className="inline-flex items-center gap-1 text-slate-300">
                   <MapPin size={12} className="text-amber-400 shrink-0" />
@@ -244,32 +248,38 @@ export default function FeaturedShowcase({
                 </p>
               )}
 
-              {/* Clean Hairline Spec Matrix */}
+              {/* Clean Essential Details Matrix */}
               <div className="grid grid-cols-2 gap-3 pt-1">
-                <div className="p-3 rounded-xl bg-slate-900 border border-slate-800">
-                  <span className="text-[11px] font-mono text-slate-400 block uppercase">
-                    Transmission
-                  </span>
-                  <span className="text-sm font-semibold text-white mt-0.5 block truncate">
-                    {activeVehicle.transmission || 'Automatic'}
-                  </span>
-                </div>
-                <div className="p-3 rounded-xl bg-slate-900 border border-slate-800">
-                  <span className="text-[11px] font-mono text-slate-400 block uppercase">
-                    Fuel Type
-                  </span>
-                  <span className="text-sm font-semibold text-white mt-0.5 block truncate">
-                    {activeVehicle.fuelType || 'Petrol'}
-                  </span>
-                </div>
-                <div className="p-3 rounded-xl bg-slate-900 border border-slate-800">
-                  <span className="text-[11px] font-mono text-slate-400 block uppercase">
-                    Exterior Color
-                  </span>
-                  <span className="text-sm font-semibold text-white mt-0.5 block truncate">
-                    {activeVehicle.color || 'Verified'}
-                  </span>
-                </div>
+                {activeVehicle.condition && (
+                  <div className="p-3 rounded-xl bg-slate-900 border border-slate-800">
+                    <span className="text-[11px] font-mono text-slate-400 block uppercase">
+                      Condition
+                    </span>
+                    <span className="text-sm font-semibold text-white mt-0.5 block truncate">
+                      {activeVehicle.condition}
+                    </span>
+                  </div>
+                )}
+                {activeVehicle.dutyStatus && (
+                  <div className="p-3 rounded-xl bg-slate-900 border border-slate-800">
+                    <span className="text-[11px] font-mono text-slate-400 block uppercase">
+                      Duty Status
+                    </span>
+                    <span className="text-sm font-semibold text-white mt-0.5 block truncate">
+                      {activeVehicle.dutyStatus}
+                    </span>
+                  </div>
+                )}
+                {activeVehicle.color && (
+                  <div className="p-3 rounded-xl bg-slate-900 border border-slate-800">
+                    <span className="text-[11px] font-mono text-slate-400 block uppercase">
+                      Exterior Colour
+                    </span>
+                    <span className="text-sm font-semibold text-white mt-0.5 block truncate">
+                      {activeVehicle.color}
+                    </span>
+                  </div>
+                )}
                 <div className="p-3 rounded-xl bg-slate-900 border border-slate-800">
                   <span className="text-[11px] font-mono text-slate-400 block uppercase">
                     Status

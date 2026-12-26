@@ -448,19 +448,15 @@ export function decodeUnicodeEscapes(str: string | undefined | null): string {
  */
 export function normalizeVehicleData(vehicle: Vehicle): Vehicle {
   if (!vehicle) return vehicle;
-  return {
+  const normalized: Vehicle = {
     ...vehicle,
     make: decodeUnicodeEscapes(vehicle.make || ''),
     model: decodeUnicodeEscapes(vehicle.model || ''),
-    dealership: decodeUnicodeEscapes(vehicle.dealership || 'Jite Premium Sourcing'),
-    engine: decodeUnicodeEscapes(vehicle.engine || ''),
+    dealership: vehicle.dealership ? decodeUnicodeEscapes(vehicle.dealership) : 'Jite Premium Sourcing',
     color: decodeUnicodeEscapes(vehicle.color || ''),
     condition: decodeUnicodeEscapes(vehicle.condition || 'Foreign Used') as any,
     location: decodeUnicodeEscapes(vehicle.location || 'Lagos'),
     dutyStatus: vehicle.dutyStatus ? decodeUnicodeEscapes(vehicle.dutyStatus) : undefined,
-    keyFeatures: Array.isArray(vehicle.keyFeatures)
-      ? vehicle.keyFeatures.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).map((f) => decodeUnicodeEscapes(f.trim()))
-      : undefined,
     description: decodeUnicodeEscapes(vehicle.description || ''),
     status: vehicle.status || 'Active',
     isFeatured: vehicle.isFeatured ?? true,
@@ -469,6 +465,20 @@ export function normalizeVehicleData(vehicle: Vehicle): Vehicle {
     createdAt: vehicle.createdAt || new Date().toISOString(),
     updatedAt: vehicle.updatedAt || new Date().toISOString(),
   };
+  if (typeof vehicle.engine === 'string' && vehicle.engine.trim()) {
+    normalized.engine = decodeUnicodeEscapes(vehicle.engine);
+  }
+  if (Array.isArray(vehicle.keyFeatures) && vehicle.keyFeatures.length > 0) {
+    const cleaned = vehicle.keyFeatures
+      .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+      .map((f) => decodeUnicodeEscapes(f.trim()));
+    if (cleaned.length > 0) {
+      normalized.keyFeatures = cleaned;
+    } else {
+      delete normalized.keyFeatures;
+    }
+  }
+  return normalized;
 }
 
 // Map of known ImgBB page codes to 100% full original resolution direct CDN URLs
@@ -2137,9 +2147,12 @@ async function ensureSessionBeforeWrite(requireCloudDbToken: boolean): Promise<v
   const { ensureAdminSessionReady } = await loadAdminAuth();
   const readiness = await ensureAdminSessionReady({ requireCloudDbToken });
   if (!readiness.ready) {
-    throw new Error(
-      readiness.error || 'Action Required: Cloud database session token missing. Please sign in again.'
-    );
+    const err = new Error(
+      readiness.error || 'Your administrator session expired. Please enter your password again.'
+    ) as Error & { code?: string; networkError?: boolean };
+    err.code = readiness.code || (readiness.networkError ? 'NETWORK_ERROR' : 'SESSION_EXPIRED');
+    err.networkError = Boolean(readiness.networkError);
+    throw err;
   }
 }
 
@@ -2147,12 +2160,12 @@ export async function fetchWithAdminAuth(
   input: RequestInfo | URL,
   init: RequestInit = {}
 ): Promise<Response> {
-  let authHeaders = await getAdminAuthHeaders(false);
-  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
-    authHeaders = await getAdminAuthHeaders(true);
-  }
+  const authHeaders = await getAdminAuthHeaders(false);
 
   const firstHeaders = new Headers(init.headers || {});
+  if (!firstHeaders.has('X-Requested-With')) {
+    firstHeaders.set('X-Requested-With', 'JiteAdmin');
+  }
   Object.entries(authHeaders).forEach(([k, v]) => {
     if (!firstHeaders.has(k)) firstHeaders.set(k, v);
   });
@@ -2164,16 +2177,27 @@ export async function fetchWithAdminAuth(
   });
 
   if (firstRes.status !== 401) {
+    notifyAdminActivityPulse().catch(() => {});
     return firstRes;
   }
 
-  // Transparently refresh administrator token/cookie once on 401 before returning error
+  // Transparently refresh Firebase Bearer token OR HttpOnly cookie session once on 401
   const refreshedHeaders = await getAdminAuthHeaders(true);
-  if (!refreshedHeaders['Authorization'] && !refreshedHeaders['x-firebase-id-token']) {
-    return firstRes;
+  const hasBearer = Boolean(refreshedHeaders['Authorization'] || refreshedHeaders['x-firebase-id-token']);
+  if (!hasBearer) {
+    try {
+      const { refreshSimpleAdminSession } = await loadAdminAuth();
+      const refreshedCookie = await refreshSimpleAdminSession();
+      if (!refreshedCookie.authenticated) {
+        return firstRes;
+      }
+    } catch {
+      return firstRes;
+    }
   }
 
   const retryHeaders = new Headers(init.headers || {});
+  retryHeaders.set('X-Requested-With', 'JiteAdmin');
   Object.entries(refreshedHeaders).forEach(([k, v]) => {
     retryHeaders.set(k, v);
   });
@@ -3459,7 +3483,7 @@ export async function updateVehicle(vehicleId: string, updates: Partial<Vehicle>
   const currentVehicles = getVehicles();
   const existing = currentVehicles.find(v => v.id === vehicleId);
   const merged: Vehicle = normalizeVehicleData({
-    ...(existing || { id: vehicleId, make: '', model: '', year: 2020, price: 0, mileage: 0, transmission: 'Automatic', fuelType: 'Petrol', bodyType: 'SUV', location: 'Lagos', dealership: 'Jite Premium Sourcing', images: [], description: '', engine: '', color: '', condition: 'Foreign Used', isFeatured: true }),
+    ...(existing || { id: vehicleId, make: '', model: '', year: 2020, price: 0, location: 'Lagos', dealership: 'Jite Premium Sourcing', images: [], description: '', color: '', condition: 'Foreign Used', isFeatured: true }),
     ...updates,
     id: vehicleId,
     updatedAt: new Date().toISOString()
@@ -4743,10 +4767,7 @@ export async function saveWebsiteContentToFirestore(
 // ============================================================================
 
 export async function exportDatabaseBackup(): Promise<Record<string, any>> {
-  const authHeaders = await getAdminAuthHeaders();
-  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
-    throw new Error('Administrator session expired. Please sign in again.');
-  }
+  await ensureSessionBeforeWrite(true);
   const res = await fetchWithAdminAuth('/api/backup', { method: 'GET', cache: 'no-store' });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -4759,10 +4780,7 @@ export async function restoreDatabaseBackup(backupData: Record<string, any>): Pr
   success: boolean;
   restored: Record<string, number>;
 }> {
-  const authHeaders = await getAdminAuthHeaders();
-  if (!authHeaders['Authorization'] && !authHeaders['x-firebase-id-token']) {
-    throw new Error('Administrator session expired. Please sign in again.');
-  }
+  await ensureSessionBeforeWrite(true);
   const res = await fetchWithAdminAuth('/api/backup/restore', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -5518,8 +5536,9 @@ export function getLeadQualificationMessage(
     `• *Car:* ${vehicle.year} ${vehicle.make} ${vehicle.model}\n` +
     `• *Listed Price:* ${formatCurrency(vehicle.price)}\n` +
     `• *Condition:* ${vehicle.condition}\n` +
-    `• *Color:* ${vehicle.color}\n` +
-    `• *Transmission:* ${vehicle.transmission}\n` +
+    (vehicle.color ? `• *Exterior Colour:* ${vehicle.color}\n` : '') +
+    (vehicle.dutyStatus ? `• *Duty Status:* ${vehicle.dutyStatus}\n` : '') +
+    (vehicle.transmission ? `• *Transmission:* ${vehicle.transmission}\n` : '') +
     `• *Location:* ${vehicle.location}\n\n` +
     `👤 *BUYER INFORMATION:*\n` +
     `• *Full Name:* ${name}\n` +

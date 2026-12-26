@@ -566,13 +566,17 @@ export default function Hero({
                         {activeVehicle.year} {activeVehicle.make} {activeVehicle.model}
                       </h2>
                       <div className="flex items-center gap-2 text-xs text-slate-400 mt-1 truncate">
-                        <span>{activeVehicle.transmission || 'Automatic'}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{activeVehicle.fuelType || 'Petrol'}</span>
+                        <span>{activeVehicle.condition || 'Foreign Used'}</span>
+                        {activeVehicle.dutyStatus && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">{activeVehicle.dutyStatus}</span>
+                          </>
+                        )}
                         <span aria-hidden="true">·</span>
                         <span className="inline-flex items-center gap-1 truncate">
                           <MapPin size={11} className="text-amber-400 shrink-0" />
-                          <span className="truncate">{activeVehicle.location || 'Abuja'}</span>
+                          <span className="truncate">{activeVehicle.location || 'Nigeria'}</span>
                         </span>
                       </div>
                     </div>
