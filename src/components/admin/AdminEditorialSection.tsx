@@ -11,8 +11,6 @@ import {
   ArrowDown,
   Eye,
   EyeOff,
-  Upload,
-  Loader2,
 } from 'lucide-react';
 import { EditorialCategory, EditorialPost } from '../../types';
 import { recordAdminAuditLog } from '../../services/adminAudit';
@@ -21,7 +19,6 @@ import {
   fetchEditorialPosts,
   saveEditorialPostsToFirestore,
   DEFAULT_EDITORIAL_POSTS,
-  uploadVehicleImageWithRecovery,
 } from '../../utils';
 
 const CATEGORIES: EditorialCategory[] = [
@@ -37,7 +34,6 @@ export default function AdminEditorialSection() {
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
-  const [uploadingPostId, setUploadingPostId] = useState<string | null>(null);
 
   useEffect(() => {
     fetchEditorialPosts().then((loaded) => {
@@ -120,24 +116,6 @@ export default function AdminEditorialSection() {
     setPosts(DEFAULT_EDITORIAL_POSTS);
     setConfirmReset(false);
     setSaveSuccess(false);
-  };
-
-  const handleUploadImage = async (postId: string, file: File | null) => {
-    if (!file) return;
-    setUploadingPostId(postId);
-    setSaveError(null);
-    try {
-      const result = await uploadVehicleImageWithRecovery({
-        file,
-        vehicleId: `editorial-${postId}`,
-        slotIndex: 0,
-      });
-      handleFieldChange(postId, 'imageUrl', result.secureUrl);
-    } catch (err: any) {
-      setSaveError(err?.message || 'Failed to upload editorial cover image.');
-    } finally {
-      setUploadingPostId(null);
-    }
   };
 
   return (
@@ -294,33 +272,24 @@ export default function AdminEditorialSection() {
                 <label className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
                   Cover Image URL (Optional)
                 </label>
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-2">
                   <input
                     type="url"
                     value={post.imageUrl || ''}
                     onChange={(e) => handleFieldChange(post.id, 'imageUrl', e.target.value)}
-                    placeholder="https://..."
+                    placeholder="https://i.ibb.co/... or https://res.cloudinary.com/..."
                     className="min-w-0 flex-1 bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs font-mono text-slate-800"
                   />
-                  <label className="shrink-0 inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-400 text-[11px] font-bold cursor-pointer">
-                    {uploadingPostId === post.id ? (
-                      <Loader2 size={13} className="animate-spin" />
-                    ) : (
-                      <Upload size={13} />
-                    )}
-                    <span>Upload</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      disabled={uploadingPostId === post.id}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0] || null;
-                        handleUploadImage(post.id, file);
-                        e.target.value = '';
+                  {post.imageUrl && (
+                    <img
+                      src={post.imageUrl}
+                      alt="Cover preview"
+                      className="h-9 w-12 rounded-lg object-cover border border-slate-200 shrink-0 bg-slate-100"
+                      onError={(e) => {
+                        (e.currentTarget as HTMLImageElement).style.display = 'none';
                       }}
                     />
-                  </label>
+                  )}
                 </div>
               </div>
 

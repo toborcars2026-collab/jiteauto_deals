@@ -13,7 +13,6 @@ import {
   RefreshCw,
   CheckCircle2,
   AlertCircle,
-  Upload,
   Plus,
   Trash2,
   Download,
@@ -27,7 +26,6 @@ import {
   fetchWebsiteContent,
   saveWebsiteContentToFirestore,
   mergeWebsiteContent,
-  uploadVehicleImageWithRecovery,
   exportDatabaseBackup,
   restoreDatabaseBackup,
 } from '../../utils';
@@ -61,7 +59,6 @@ export default function AdminWebsiteContentTab({
   const [isSaving, setIsSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [uploadingField, setUploadingField] = useState<string | null>(null);
   const [confirmResetCms, setConfirmResetCms] = useState(false);
 
   // Backup / Restore state
@@ -134,28 +131,6 @@ export default function AdminWebsiteContentTab({
     });
     setConfirmResetCms(false);
     setSaveSuccess('Defaults loaded into the editor. Click "Save All Website Content" to publish.');
-  };
-
-  const handleDirectImageUpload = async (
-    file: File,
-    fieldKey: string,
-    onUrlReady: (url: string) => void
-  ) => {
-    setUploadingField(fieldKey);
-    setSaveError(null);
-    try {
-      const uploaded = await uploadVehicleImageWithRecovery({
-        file,
-        vehicleId: `cms_${fieldKey}`,
-        slotIndex: 0,
-      });
-      onUrlReady(uploaded.secureUrl);
-      setSaveSuccess(`Image uploaded (${uploaded.provider}). Save changes to publish it live.`);
-    } catch (err: any) {
-      setSaveError(err?.message || 'Failed to upload image. You can also paste an HTTPS image URL.');
-    } finally {
-      setUploadingField(null);
-    }
   };
 
   // Backup Export
@@ -631,27 +606,19 @@ export default function AdminWebsiteContentTab({
                     onChange={(e) =>
                       setContent((prev) => ({ ...prev, hero: { ...prev.hero, heroImageUrl: e.target.value } }))
                     }
-                    placeholder="https://... or upload directly"
+                    placeholder="https://i.ibb.co/... or https://res.cloudinary.com/..."
                     className="flex-1 bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs font-mono text-slate-900 focus:outline-none focus:border-amber-500"
                   />
-                  <label className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shrink-0">
-                    <Upload size={14} className="text-amber-400" />
-                    <span>{uploadingField === 'hero' ? 'Uploading...' : 'Upload Image'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      disabled={Boolean(uploadingField)}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          handleDirectImageUpload(file, 'hero', (url) =>
-                            setContent((prev) => ({ ...prev, hero: { ...prev.hero, heroImageUrl: url } }))
-                          );
-                        }
+                  {content.hero.heroImageUrl && (
+                    <img
+                      src={content.hero.heroImageUrl}
+                      alt="Hero preview"
+                      className="h-9 w-14 rounded-lg object-cover border border-slate-200 shrink-0 bg-slate-100"
+                      onError={(e) => {
+                        (e.currentTarget as HTMLImageElement).style.display = 'none';
                       }}
                     />
-                  </label>
+                  )}
                 </div>
               </div>
             </div>
@@ -1229,30 +1196,19 @@ export default function AdminWebsiteContentTab({
                         about: { ...prev.about, founderPhotoUrl: e.target.value },
                       }))
                     }
-                    placeholder="https://... or upload portrait"
+                    placeholder="https://i.ibb.co/... or https://res.cloudinary.com/..."
                     className="flex-1 bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs font-mono"
                   />
-                  <label className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shrink-0">
-                    <Upload size={14} className="text-amber-400" />
-                    <span>{uploadingField === 'founder' ? 'Uploading...' : 'Upload Portrait'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      disabled={Boolean(uploadingField)}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          handleDirectImageUpload(file, 'founder', (url) =>
-                            setContent((prev) => ({
-                              ...prev,
-                              about: { ...prev.about, founderPhotoUrl: url },
-                            }))
-                          );
-                        }
+                  {content.about.founderPhotoUrl && (
+                    <img
+                      src={content.about.founderPhotoUrl}
+                      alt="Portrait preview"
+                      className="h-9 w-12 rounded-lg object-cover border border-slate-200 shrink-0 bg-slate-100"
+                      onError={(e) => {
+                        (e.currentTarget as HTMLImageElement).style.display = 'none';
                       }}
                     />
-                  </label>
+                  )}
                 </div>
               </div>
             </div>
@@ -1408,27 +1364,19 @@ export default function AdminWebsiteContentTab({
                         seo: { ...prev.seo, defaultOgImageUrl: e.target.value },
                       }))
                     }
-                    placeholder="https://... or upload image"
+                    placeholder="https://i.ibb.co/... or https://res.cloudinary.com/..."
                     className="flex-1 bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-xs font-mono"
                   />
-                  <label className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer shrink-0">
-                    <Upload size={14} className="text-amber-400" />
-                    <span>{uploadingField === 'og' ? 'Uploading...' : 'Upload Share Image'}</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      disabled={Boolean(uploadingField)}
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        if (file) {
-                          handleDirectImageUpload(file, 'og', (url) =>
-                            setContent((prev) => ({ ...prev, seo: { ...prev.seo, defaultOgImageUrl: url } }))
-                          );
-                        }
+                  {content.seo.defaultOgImageUrl && (
+                    <img
+                      src={content.seo.defaultOgImageUrl}
+                      alt="Share preview"
+                      className="h-9 w-14 rounded-lg object-cover border border-slate-200 shrink-0 bg-slate-100"
+                      onError={(e) => {
+                        (e.currentTarget as HTMLImageElement).style.display = 'none';
                       }}
                     />
-                  </label>
+                  )}
                 </div>
               </div>
             </div>

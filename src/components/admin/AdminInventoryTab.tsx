@@ -30,8 +30,6 @@ import {
   saveVehicleFeatured,
   saveVehicleSlideshow,
   deleteVehicleFromFirestore,
-  deleteVehicleFirebaseStorageAssets,
-  deleteVehicleCloudinaryAssets,
   getVehicleShareUrl,
   getOptimizedImageUrl,
 } from '../../utils';
@@ -65,7 +63,6 @@ export default function AdminInventoryTab({
   const [updatingSlideshowId, setUpdatingSlideshowId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [confirmDeleteCar, setConfirmDeleteCar] = useState<Vehicle | null>(null);
-  const [cleanupCloudinaryOnDelete, setCleanupCloudinaryOnDelete] = useState(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -196,71 +193,24 @@ export default function AdminInventoryTab({
 
   // Open Inline Delete Confirmation Modal
   const handleRequestDeleteCar = (car: Vehicle) => {
-    setCleanupCloudinaryOnDelete(true);
     setConfirmDeleteCar(car);
   };
 
-  // Execute Permanent Vehicle Deletion (+ safe unshared Cloudinary cleanup if selected)
+  // Execute Permanent Vehicle Deletion from Firestore
   const handleConfirmDeleteCar = async () => {
     const car = confirmDeleteCar;
     if (!car) return;
     setDeletingId(car.id);
     try {
       await deleteVehicleFromFirestore(car.id);
-
-      let cleanupSummary = '';
-      if (cleanupCloudinaryOnDelete && (car.images?.length || car.imageMetadata?.length)) {
-        try {
-          const storagePaths = (car.imageMetadata || [])
-            .map((m) => m.storagePath || m.publicId)
-            .filter(
-              (p): p is string =>
-                Boolean(
-                  p &&
-                    (p.startsWith('Jite-Auto-Deals/Vehicles/') ||
-                      p.startsWith('vehicle-images/') ||
-                      p.startsWith('vehicles/'))
-                )
-            );
-
-          const cloudinaryPublicIds = (car.imageMetadata || [])
-            .map((m) => m.publicId)
-            .filter(
-              (p): p is string =>
-                Boolean(p && !p.startsWith('imgbb_') && p.startsWith('Jite-Auto-Deals/Vehicles/'))
-            );
-
-          const [fbCleanup, cldCleanup] = await Promise.all([
-            deleteVehicleFirebaseStorageAssets({
-              vehicleId: car.id,
-              storagePaths,
-              imageUrls: car.images || [],
-            }).catch(() => null),
-            deleteVehicleCloudinaryAssets({
-              vehicleId: car.id,
-              publicIds: cloudinaryPublicIds,
-              imageUrls: car.images || [],
-            }).catch(() => null),
-          ]);
-
-          const totalDeleted =
-            (fbCleanup?.deleted?.length || 0) + (cldCleanup?.deleted?.length || 0);
-          if (totalDeleted > 0) {
-            cleanupSummary = ` Cleaned up ${totalDeleted} unshared cloud photo(s).`;
-          }
-        } catch {
-          // Vehicle record was deleted cleanly; non-blocking if asset cleanup skipped
-        }
-      }
-
       await recordAdminAuditLog({
         action: 'VEHICLE_DELETED',
         status: 'warning',
-        details: `Deleted listing "${car.year} ${car.make} ${car.model}" (${car.id}).${cleanupSummary}`,
+        details: `Deleted listing "${car.year} ${car.make} ${car.model}" (${car.id}).`,
       });
       setVehicles((prev) => prev.filter((v) => v.id !== car.id));
       setConfirmDeleteCar(null);
-      showFeedback(`Listing "${car.make} ${car.model}" deleted from database.${cleanupSummary}`);
+      showFeedback(`Listing "${car.make} ${car.model}" deleted from database.`);
     } catch (err: any) {
       showError(`Failed to delete vehicle: ${err?.message || err}`);
     } finally {
@@ -663,18 +613,9 @@ export default function AdminInventoryTab({
               </div>
             </div>
 
-            <label className="flex items-start gap-2.5 p-3.5 rounded-2xl bg-slate-50 border border-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={cleanupCloudinaryOnDelete}
-                onChange={(e) => setCleanupCloudinaryOnDelete(e.target.checked)}
-                className="mt-0.5 h-4 w-4 rounded text-amber-500 focus:ring-amber-400"
-              />
-              <span className="text-xs text-slate-700 leading-relaxed">
-                <strong className="block text-slate-900">Clean up unshared cloud photos</strong>
-                Safely removes photos stored specifically for this vehicle while automatically protecting any shared photos used by other listings.
-              </span>
-            </label>
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
+              Your external hosted image URLs (ImgBB, Cloudinary, etc.) remain untouched on your hosting account.
+            </div>
 
             <div className="flex items-center justify-end gap-2.5 pt-1">
               <button

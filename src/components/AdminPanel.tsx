@@ -27,7 +27,6 @@ import {
   UserCheck,
   Globe,
   Bell,
-  Cloud,
 } from 'lucide-react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { auth } from '../firebase';
@@ -54,7 +53,6 @@ import AdminWebsiteContentTab from './admin/AdminWebsiteContentTab';
 import AdminEditorialSection from './admin/AdminEditorialSection';
 import AdminSecuritySection from './admin/AdminSecuritySection';
 import AdminAuditLogSection from './admin/AdminAuditLogSection';
-import { AdminMediaSettingsTab } from './admin/AdminMediaSettingsTab';
 import {
   getLeads,
   fetchLeads,
@@ -83,7 +81,6 @@ export type AdminSectionTab =
   | 'inquiries'
   | 'website-content'
   | 'business'
-  | 'media'
   | 'editorial'
   | 'security'
   | 'audit';
@@ -649,7 +646,6 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
       icon: <PlusCircle size={17} />,
     },
     { id: 'slideshow', label: 'Hero Slideshow', icon: <Film size={17} /> },
-    { id: 'media', label: 'Image Hosting', icon: <Cloud size={17} /> },
     { id: 'leads', label: 'Customer Enquiries', icon: <Users size={17} />, badge: leads.length },
     { id: 'inquiries', label: 'Inspection Enquiries', icon: <Phone size={17} />, badge: inquiries.length },
     { id: 'website-content', label: 'Website CMS & Backup', icon: <Globe size={17} /> },
@@ -1026,34 +1022,6 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                   </button>
                 </div>
 
-                {/* Quick Image Hosting Shortcut */}
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('media')}
-                  className="w-full text-left bg-slate-950 hover:bg-slate-900 text-white px-5 py-4 rounded-2xl border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="h-9 w-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center shrink-0">
-                      <Cloud size={18} />
-                    </div>
-                    <div>
-                      <p className="text-xs sm:text-sm font-bold">
-                        Image Hosting Provider:{' '}
-                        <span className="text-amber-400 uppercase font-mono">
-                          {businessSettings.preferredImageProvider || 'auto'}
-                        </span>
-                      </p>
-                      <p className="text-[11px] text-slate-400">
-                        Manage Cloudinary, ImgBB, and Firebase Storage readiness and active upload preference.
-                      </p>
-                    </div>
-                  </div>
-                  <span className="inline-flex items-center gap-1 text-xs font-bold text-amber-400 shrink-0">
-                    <span>Configure Providers</span>
-                    <ArrowRight size={14} />
-                  </span>
-                </button>
-
                 {/* Quick Access + Recent Activity */}
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                   <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
@@ -1148,8 +1116,6 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                 {activeTab === 'add-car' && (
                   <AdminAddCarTab
                     editingCar={editingVehicle}
-                    preferredImageProvider={businessSettings.preferredImageProvider || 'auto'}
-                    onOpenMediaSettings={() => setActiveTab('media')}
                     onSuccess={(savedCar) => {
                       setVehicles((prev) => {
                         const filtered = prev.filter((v) => v.id !== savedCar.id);
@@ -1161,13 +1127,6 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
                       setEditingVehicle(null);
                       setActiveTab('inventory');
                     }}
-                  />
-                )}
-
-                {activeTab === 'media' && (
-                  <AdminMediaSettingsTab
-                    businessSettings={businessSettings}
-                    onSettingsUpdated={setBusinessSettings}
                   />
                 )}
 
