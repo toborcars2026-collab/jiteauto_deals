@@ -680,7 +680,12 @@ export default async function handler(req, res) {
     if (resource === 'vehicles') {
       if (req.method === 'GET' && !actionLower) {
         let isAdminViewer = false;
-        if (extractBearerToken(req)) {
+        const hasAdminCredential = Boolean(
+          extractBearerToken(req) ||
+            req.headers?.['x-admin-session'] ||
+            String(req.headers?.cookie || '').includes('jite_admin_session=')
+        );
+        if (hasAdminCredential) {
           const check = await verifyRequestAdmin(req).catch(() => ({ authorized: false }));
           isAdminViewer = Boolean(check?.authorized);
           if (isAdminViewer) {

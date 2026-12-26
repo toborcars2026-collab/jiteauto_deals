@@ -842,8 +842,8 @@ export async function verifyRequestAdmin(req) {
       code: candidates.length > 0 ? 'SESSION_EXPIRED' : 'UNAUTHORIZED',
       error:
         candidates.length > 0
-          ? 'Your administrator session expired. Please enter your password again.'
-          : 'Please enter the administrator password to continue.',
+          ? 'Your administrator session is no longer valid. Please sign in again.'
+          : 'Please sign in as the administrator to continue.',
     };
   }
 

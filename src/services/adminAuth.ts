@@ -673,7 +673,7 @@ export async function ensureAdminSessionReady(options?: {
     code: cookieSession.code === 'CSRF_REJECTED' ? 'CSRF_REJECTED' : 'SESSION_EXPIRED',
     error:
       cookieSession.error ||
-      'Your administrator session expired. Please enter your password again to continue.',
+      'Your administrator session is no longer valid. Please sign in again to continue.',
   };
 }
 
