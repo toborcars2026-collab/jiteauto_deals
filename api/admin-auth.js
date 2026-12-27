@@ -217,13 +217,24 @@ async function verifyPasswordScrypt(password, encodedHash) {
 // SERVER-SIDE CREDENTIAL STATE (ENV + FIREBASE + GITIGNORED HASH STORE)
 // ============================================================================
 
+const ADMIN_SECURITY_DOC_PATH = 'settings/admin_security';
+const AUTH_RECORD_CACHE_TTL_MS = 60_000;
 let memoryAuthRecord = null;
+let cachedAuthRecordLoadedAt = 0;
+
+function isValidAuthRecord(parsed) {
+  return Boolean(
+    parsed &&
+      typeof parsed.passwordHash === 'string' &&
+      parsed.passwordHash.startsWith('scrypt$')
+  );
+}
 
 function readClaimedAuthStore() {
   try {
     if (fs.existsSync(ADMIN_AUTH_STORE_PATH)) {
       const parsed = JSON.parse(fs.readFileSync(ADMIN_AUTH_STORE_PATH, 'utf8'));
-      if (parsed && typeof parsed.passwordHash === 'string' && parsed.passwordHash.startsWith('scrypt$')) {
+      if (isValidAuthRecord(parsed)) {
         memoryAuthRecord = parsed;
         return parsed;
       }
@@ -236,6 +247,7 @@ function readClaimedAuthStore() {
 
 function writeClaimedAuthStore(record) {
   memoryAuthRecord = record;
+  cachedAuthRecordLoadedAt = Date.now();
   try {
     const dir = path.dirname(ADMIN_AUTH_STORE_PATH);
     if (!fs.existsSync(dir)) {
@@ -254,6 +266,87 @@ function writeClaimedAuthStore(record) {
   }
 }
 
+async function readPersistentAuthRecord(forceRefresh = false) {
+  const now = Date.now();
+  if (
+    !forceRefresh &&
+    memoryAuthRecord &&
+    now - cachedAuthRecordLoadedAt < AUTH_RECORD_CACHE_TTL_MS
+  ) {
+    return memoryAuthRecord;
+  }
+
+  // Primary persistent store: Cloud Firestore (server-only via FIREBASE_SERVICE_ACCOUNT; rules deny all client access)
+  if (hasFirebaseServiceAccount()) {
+    try {
+      const saToken = await getFirebaseAdminAccessToken();
+      if (saToken) {
+        const doc = await firestoreGetDocument(ADMIN_SECURITY_DOC_PATH, saToken);
+        if (doc && (isValidAuthRecord(doc) || typeof doc.passwordVersion === 'string')) {
+          const record = {
+            ...(isValidAuthRecord(doc) ? { passwordHash: doc.passwordHash } : {}),
+            ...(typeof doc.passwordVersion === 'string' && doc.passwordVersion
+              ? { passwordVersion: doc.passwordVersion }
+              : {}),
+            inactivityTimeoutMinutes:
+              typeof doc.inactivityTimeoutMinutes === 'number' && doc.inactivityTimeoutMinutes >= 5
+                ? doc.inactivityTimeoutMinutes
+                : 30,
+            ...(typeof doc.createdAt === 'string' ? { createdAt: doc.createdAt } : {}),
+            ...(typeof doc.updatedAt === 'string' ? { updatedAt: doc.updatedAt } : {}),
+            _source: 'firestore',
+          };
+          memoryAuthRecord = record;
+          cachedAuthRecordLoadedAt = now;
+          return record;
+        }
+      }
+    } catch {
+      // Fall through to local store if Cloud Firestore is temporarily unreachable
+    }
+  }
+
+  const localRecord = readClaimedAuthStore();
+  if (localRecord) {
+    cachedAuthRecordLoadedAt = now;
+    return localRecord;
+  }
+  return null;
+}
+
+async function writePersistentAuthRecord(record, { requireCloudWrite = false } = {}) {
+  const cleanRecord = {
+    ...(typeof record.passwordHash === 'string' ? { passwordHash: record.passwordHash } : {}),
+    ...(typeof record.passwordVersion === 'string' ? { passwordVersion: record.passwordVersion } : {}),
+    inactivityTimeoutMinutes:
+      typeof record.inactivityTimeoutMinutes === 'number' && record.inactivityTimeoutMinutes >= 5
+        ? record.inactivityTimeoutMinutes
+        : 30,
+    createdAt: record.createdAt || new Date().toISOString(),
+    updatedAt: record.updatedAt || new Date().toISOString(),
+  };
+
+  let persistedToFirestore = false;
+  if (hasFirebaseServiceAccount()) {
+    const saToken = await getFirebaseAdminAccessToken();
+    if (!saToken) {
+      if (requireCloudWrite) {
+        throw new Error('Could not obtain Cloud Firestore server token to persist administrator credentials.');
+      }
+    } else {
+      await firestorePatchDocument(ADMIN_SECURITY_DOC_PATH, cleanRecord, saToken);
+      persistedToFirestore = true;
+    }
+  }
+
+  writeClaimedAuthStore({
+    ...cleanRecord,
+    ...(persistedToFirestore ? { _source: 'firestore' } : {}),
+  });
+
+  return { persistedToFirestore };
+}
+
 function getEnvCredentialConfig() {
   const adminPasswordHash = String(process.env.ADMIN_PASSWORD_HASH || '').trim();
   const adminPasscode = String(process.env.ADMIN_PASSCODE || '').trim();
@@ -270,13 +363,31 @@ function getEnvCredentialConfig() {
   };
 }
 
-function getCredentialState() {
-  const env = getEnvCredentialConfig();
-  const claimed = readClaimedAuthStore();
-  const passwordConfigured = Boolean(env.hasEnvPasscode || env.hasFirebaseEmail || claimed?.passwordHash);
+function buildCredentialState(env, claimed) {
+  const passwordConfigured = Boolean(
+    env.hasEnvPasscode || env.hasFirebaseEmail || isValidAuthRecord(claimed)
+  );
   const envManaged = Boolean(env.hasEnvPasscode && !env.hasFirebaseEmail);
   const firebaseBacked = Boolean(env.hasFirebaseEmail);
-  const passwordVersion = claimed?.passwordVersion || (env.hasEnvPasscode ? 'env-v1' : env.hasFirebaseEmail ? 'fb-v1' : 'none');
+  const firestoreBacked = Boolean(
+    !env.hasEnvPasscode &&
+      !env.hasFirebaseEmail &&
+      claimed?._source === 'firestore' &&
+      isValidAuthRecord(claimed)
+  );
+  const passwordVersion =
+    claimed?.passwordVersion ||
+    (env.hasEnvPasscode ? 'env-v1' : env.hasFirebaseEmail ? 'fb-v1' : 'none');
+
+  const persistenceMode = envManaged
+    ? 'env-secret'
+    : firebaseBacked
+      ? 'firebase-auth'
+      : firestoreBacked
+        ? 'firestore'
+        : isValidAuthRecord(claimed)
+          ? 'local-file'
+          : 'unconfigured';
 
   return {
     ...env,
@@ -285,12 +396,24 @@ function getCredentialState() {
     requiresInitialClaim: !passwordConfigured,
     envManaged,
     firebaseBacked,
+    firestoreBacked,
+    persistenceMode,
     passwordVersion,
     inactivityTimeoutMinutes:
       typeof claimed?.inactivityTimeoutMinutes === 'number' && claimed.inactivityTimeoutMinutes >= 5
         ? claimed.inactivityTimeoutMinutes
         : 30,
   };
+}
+
+function getCredentialState() {
+  return buildCredentialState(getEnvCredentialConfig(), readClaimedAuthStore());
+}
+
+async function getCredentialStateAsync(forceRefresh = false) {
+  const env = getEnvCredentialConfig();
+  const claimed = await readPersistentAuthRecord(forceRefresh);
+  return buildCredentialState(env, claimed);
 }
 
 async function verifyAdminPasswordAgainstConfig(password, state) {
@@ -552,9 +675,9 @@ export function syncRefreshedCookies(req, res, adminCheck) {
 
   if (!needsSessionRenew) return existingToken || '';
 
-  const state = getCredentialState();
+  const passwordVersion = adminCheck.passwordVersion || getCredentialState().passwordVersion;
   return setAdminSessionCookies(req, res, {
-    passwordVersion: state.passwordVersion,
+    passwordVersion,
     firebaseRefreshToken: adminCheck.refreshedFirebaseToken || '',
     uid: adminCheck.uid || 'admin-owner',
   });
@@ -788,7 +911,7 @@ export async function verifyRequestAdmin(req) {
   if (headerToken && headerToken !== cookieToken) candidates.push(headerToken);
 
   if (candidates.length > 0) {
-    const state = getCredentialState();
+    const state = await getCredentialStateAsync();
     let sawVersionMismatch = false;
     for (const candidateToken of candidates) {
       const payload = verifySignedSessionToken(candidateToken);
@@ -814,6 +937,7 @@ export async function verifyRequestAdmin(req) {
           invited: false,
           authMode: 'server-credentials',
           signInProvider: 'password',
+          passwordVersion: state.passwordVersion,
           inactivityTimeoutMinutes: state.inactivityTimeoutMinutes,
           envManaged: state.envManaged,
           firebaseBacked: state.firebaseBacked,
@@ -952,9 +1076,9 @@ function setSecurityHeaders(req, res) {
   });
 }
 
-function buildPublicStatus() {
+async function buildPublicStatus() {
   const { projectId, apiKey } = loadFirebaseRuntimeConfig();
-  const state = getCredentialState();
+  const state = await getCredentialStateAsync();
   return {
     bootstrapped: state.passwordConfigured,
     configured: state.passwordConfigured,
@@ -967,6 +1091,8 @@ function buildPublicStatus() {
     cloudBootstrapped: state.firebaseBacked || state.hasServiceAccount,
     envManaged: state.envManaged,
     firebaseBacked: state.firebaseBacked,
+    firestoreBacked: state.firestoreBacked,
+    persistenceMode: state.persistenceMode,
     backend: 'firebase',
     setupSecretRequired: false,
     firebaseAuthConfigured: Boolean(projectId && apiKey),
@@ -992,7 +1118,7 @@ export default async function handler(req, res) {
     // 1. GET ?action=status — Public configuration status (never exposes secrets, hashes, emails, or UIDs)
     if (req.method === 'GET' && action === 'status') {
       res.statusCode = 200;
-      res.end(JSON.stringify(buildPublicStatus()));
+      res.end(JSON.stringify(await buildPublicStatus()));
       return;
     }
 
@@ -1082,7 +1208,7 @@ export default async function handler(req, res) {
         return;
       }
 
-      const state = getCredentialState();
+      const state = await getCredentialStateAsync(true);
       if (state.passwordConfigured) {
         res.statusCode = 409;
         res.end(
@@ -1114,13 +1240,16 @@ export default async function handler(req, res) {
       const nowIso = new Date().toISOString();
       const passwordVersion = `pw_${crypto.randomBytes(6).toString('hex')}`;
 
-      writeClaimedAuthStore({
-        passwordHash,
-        passwordVersion,
-        inactivityTimeoutMinutes: 30,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      });
+      await writePersistentAuthRecord(
+        {
+          passwordHash,
+          passwordVersion,
+          inactivityTimeoutMinutes: 30,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+        { requireCloudWrite: state.hasServiceAccount }
+      );
 
       const sessionToken = setAdminSessionCookies(req, res, { passwordVersion, uid: 'admin-owner' });
       pushSecurityEvent({
@@ -1169,7 +1298,7 @@ export default async function handler(req, res) {
         return;
       }
 
-      const state = getCredentialState();
+      const state = await getCredentialStateAsync();
       if (!state.passwordConfigured) {
         res.statusCode = 409;
         res.end(
@@ -1311,7 +1440,7 @@ export default async function handler(req, res) {
         return;
       }
 
-      const state = getCredentialState();
+      const state = await getCredentialStateAsync(true);
       const verify = await verifyAdminPasswordAgainstConfig(currentPassword, state);
       if (!verify.valid) {
         pushSecurityEvent({
@@ -1380,24 +1509,31 @@ export default async function handler(req, res) {
       const newPasswordVersion = `pw_${crypto.randomBytes(6).toString('hex')}`;
       if (!state.hasEnvPasscode && !state.firebaseBacked) {
         const newHash = await hashPasswordScrypt(newPassword);
-        writeClaimedAuthStore({
-          ...(state.claimed || {}),
-          passwordHash: newHash,
-          passwordVersion: newPasswordVersion,
-          updatedAt: nowIso,
-        });
+        await writePersistentAuthRecord(
+          {
+            ...(state.claimed || {}),
+            passwordHash: newHash,
+            passwordVersion: newPasswordVersion,
+            updatedAt: nowIso,
+          },
+          { requireCloudWrite: state.hasServiceAccount }
+        );
       } else if (state.claimed) {
-        writeClaimedAuthStore({
-          ...state.claimed,
-          passwordVersion: newPasswordVersion,
-          updatedAt: nowIso,
-        });
+        await writePersistentAuthRecord(
+          {
+            ...state.claimed,
+            passwordVersion: newPasswordVersion,
+            updatedAt: nowIso,
+          },
+          { requireCloudWrite: false }
+        );
       } else {
         memoryAuthRecord = {
           passwordVersion: newPasswordVersion,
           inactivityTimeoutMinutes: state.inactivityTimeoutMinutes,
           updatedAt: nowIso,
         };
+        cachedAuthRecordLoadedAt = Date.now();
       }
 
       // Re-issue session cookie & companion token for current browser while invalidating old sessions
