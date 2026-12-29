@@ -34,9 +34,9 @@ export default function HowItWorksPage({
           </button>
 
           <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xs font-semibold uppercase tracking-wider">
+            <p className="text-xs font-mono font-semibold uppercase tracking-[0.18em] text-amber-400">
               Structured & Safe Process
-            </div>
+            </p>
             <h1 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
               How Jite Auto Deals Works
             </h1>
@@ -49,14 +49,14 @@ export default function HowItWorksPage({
 
       <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 -mt-8 space-y-12">
         {/* 5 Process Steps */}
-        <div className="bg-white rounded-3xl p-6 sm:p-10 border border-slate-200 shadow-xl space-y-8">
+        <div className="bg-white rounded-2xl p-6 sm:p-10 border border-slate-200 shadow-lg space-y-8">
           <div className="space-y-8">
             {HOW_IT_WORKS_STEPS.map((step, idx) => (
               <div
                 key={step.number}
                 className="flex flex-col sm:flex-row items-start gap-5 pb-8 border-b border-slate-100 last:border-0 last:pb-0"
               >
-                <div className="shrink-0 w-12 h-12 rounded-2xl bg-amber-500/10 text-amber-700 border border-amber-500/20 flex items-center justify-center font-mono text-lg font-black">
+                <div className="shrink-0 w-12 h-12 rounded-xl bg-amber-500/10 text-amber-700 border border-amber-500/20 flex items-center justify-center font-mono text-lg font-bold">
                   {step.number}
                 </div>
 
@@ -76,9 +76,9 @@ export default function HowItWorksPage({
         {/* Section: Vehicle Finance & Payment Options */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* Outright Purchase Card */}
-          <div className="bg-white rounded-3xl p-8 border border-slate-200 shadow-sm space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-slate-900 text-amber-400 flex items-center justify-center">
-              <CircleDollarSign size={24} />
+          <div className="bg-white rounded-2xl p-8 border border-slate-200 space-y-4">
+            <div className="w-11 h-11 rounded-xl bg-slate-900 text-amber-400 flex items-center justify-center">
+              <CircleDollarSign size={22} />
             </div>
             <h3 className="font-display text-xl font-bold text-slate-950">
               Outright Purchase
@@ -93,9 +93,9 @@ export default function HowItWorksPage({
           </div>
 
           {/* Vehicle Finance Card */}
-          <div className="bg-slate-950 text-white rounded-3xl p-8 border border-slate-800 shadow-xl space-y-4">
-            <div className="w-12 h-12 rounded-2xl bg-amber-500 text-slate-950 flex items-center justify-center">
-              <CreditCard size={24} />
+          <div className="bg-slate-950 text-white rounded-2xl p-8 border border-slate-800 space-y-4">
+            <div className="w-11 h-11 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center">
+              <CreditCard size={22} />
             </div>
             <h3 className="font-display text-xl font-bold text-white">
               Vehicle Finance Program
@@ -111,7 +111,7 @@ export default function HowItWorksPage({
         </div>
 
         {/* Physical Inspection & Payment Policy Notice */}
-        <div className="rounded-3xl bg-amber-500/10 border border-amber-500/20 p-8 text-slate-900 space-y-3">
+        <div className="rounded-2xl bg-amber-500/10 border border-amber-500/20 p-8 text-slate-900 space-y-3">
           <div className="flex items-center gap-2 text-amber-900 font-bold text-sm">
             <Shield size={18} />
             <span>Our Safety & Payment Principle</span>
@@ -133,7 +133,7 @@ export default function HowItWorksPage({
             <button
               type="button"
               onClick={onTalkToConsultant}
-              className="px-6 py-3.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm rounded-xl transition-all shadow-md cursor-pointer inline-flex items-center justify-center gap-2"
+              className="min-h-[46px] px-6 py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
             >
               <MessageSquare size={16} />
               <span>Talk to a Consultant</span>
@@ -141,7 +141,7 @@ export default function HowItWorksPage({
             <button
               type="button"
               onClick={onBrowseCars}
-              className="px-6 py-3.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm rounded-xl transition-all cursor-pointer inline-flex items-center justify-center gap-2"
+              className="min-h-[46px] px-6 py-3 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center gap-2"
             >
               <span>Browse Available Cars</span>
               <ArrowRight size={16} />

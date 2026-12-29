@@ -72,21 +72,21 @@ export default function DepositPlanNotice({
   if (variant === 'detailed') {
     return (
       <div
-        className={`rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3.5 shadow-2xs ${
+        className={`rounded-xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3.5 ${
           isSold ? 'opacity-80' : ''
         } ${className}`}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
-            <span className="inline-block text-[10px] font-mono font-extrabold uppercase tracking-widest text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-md">
+            <span className="text-[11px] font-mono font-semibold uppercase tracking-[0.14em] text-amber-700">
               Flexible Payment Options
             </span>
-            <h4 className="font-display text-sm sm:text-base font-bold text-slate-950 mt-1.5">
+            <h4 className="font-display text-sm sm:text-base font-bold text-slate-950 mt-1">
               40% Initial Deposit Available
             </h4>
           </div>
-          <span className="text-[11px] font-mono font-semibold text-slate-600 bg-slate-100 border border-slate-200 px-2.5 py-1 rounded-lg">
-            Outright Purchase Preserved
+          <span className="text-[11px] font-mono text-slate-500">
+            Outright payment also available
           </span>
         </div>
 

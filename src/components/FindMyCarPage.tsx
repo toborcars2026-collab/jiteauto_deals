@@ -54,6 +54,7 @@ export default function FindMyCarPage({ onGoHome, onBrowseCars, businessSettings
   // Submission & Validation States
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [isSubmitted, setIsSubmitted] = useState(false);
+  const [submittedRef, setSubmittedRef] = useState('');
   const [whatsappUrl, setWhatsappUrl] = useState('');
 
   const phoneDisplay = getBusinessPhoneDisplay(businessSettings);
@@ -209,6 +210,7 @@ export default function FindMyCarPage({ onGoHome, onBrowseCars, businessSettings
     });
 
     const directUrl = getWhatsAppLink(msg, businessSettings?.whatsAppNumber);
+    setSubmittedRef(`JAD-${Date.now().toString(36).slice(-5).toUpperCase()}`);
     setWhatsappUrl(directUrl);
     setIsSubmitted(true);
     safeOpenWhatsApp(directUrl);
@@ -217,32 +219,30 @@ export default function FindMyCarPage({ onGoHome, onBrowseCars, businessSettings
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pb-24">
       {/* Top Hero Banner */}
-      <div className="bg-slate-950 text-white pt-10 pb-16 border-b border-slate-800 relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-96 h-96 bg-amber-500/5 rounded-full blur-3xl pointer-events-none" />
-        <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 relative z-10">
+      <div className="bg-slate-950 text-white pt-10 pb-16 border-b border-slate-800">
+        <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
           <button
             type="button"
             onClick={onGoHome}
-            className="inline-flex items-center gap-1.5 text-xs text-slate-400 hover:text-amber-400 font-medium transition-colors cursor-pointer mb-5"
+            className="inline-flex items-center gap-1.5 min-h-[36px] text-xs text-slate-400 hover:text-amber-400 font-medium transition-colors cursor-pointer mb-5"
           >
             <ArrowLeft size={14} />
             <span>Back to Home</span>
           </button>
 
           <div className="space-y-3">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xs font-semibold uppercase tracking-wider">
-              <Search size={13} className="text-amber-400" />
-              <span>Guided Vehicle Consultation</span>
-            </div>
+            <p className="text-xs font-mono font-semibold uppercase tracking-[0.18em] text-amber-400">
+              Guided Vehicle Consultation
+            </p>
             
             {/* Required Headline */}
             <h1 className="font-display text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight text-white leading-tight">
-              Tell Us What You're Looking For.
+              Tell Us What You&apos;re Looking For.
             </h1>
             
             {/* Required Supporting Text */}
             <p className="text-slate-300 text-sm sm:text-base md:text-lg font-light leading-relaxed max-w-2xl">
-              Can't find exactly what you want? Tell us your preferred vehicle, budget and requirements and we'll help you explore suitable options.
+              Can&apos;t find exactly what you want? Tell us your preferred vehicle, budget and requirements and we&apos;ll help you explore suitable options.
             </p>
           </div>
         </div>
@@ -250,7 +250,7 @@ export default function FindMyCarPage({ onGoHome, onBrowseCars, businessSettings
 
       <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 -mt-8">
         {!isSubmitted ? (
-          <div className="bg-white rounded-3xl border border-slate-200 shadow-xl overflow-hidden">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-lg overflow-hidden">
             
             {/* Guided Consultation Step Indicator */}
             <div className="bg-slate-900 border-b border-slate-800 px-6 py-4">
@@ -713,9 +713,9 @@ export default function FindMyCarPage({ onGoHome, onBrowseCars, businessSettings
                     <button
                       type="submit"
                       id="find_my_car_submit_cta"
-                      className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 px-8 py-4 bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-slate-950 font-extrabold rounded-2xl text-base transition-all shadow-lg shadow-amber-500/20 cursor-pointer"
+                      className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-2 min-h-[48px] px-8 py-3.5 bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-slate-950 font-bold rounded-lg text-base transition-colors cursor-pointer"
                     >
-                      <Search size={18} className="stroke-[2.5]" />
+                      <Search size={18} className="stroke-[2.2]" />
                       <span>Find My Car</span>
                     </button>
                   </div>
@@ -725,27 +725,27 @@ export default function FindMyCarPage({ onGoHome, onBrowseCars, businessSettings
           </div>
         ) : (
           /* Submission Success State */
-          <div className="bg-white rounded-3xl p-8 sm:p-12 border border-slate-200 shadow-xl text-center space-y-6 animate-fadeIn">
+          <div className="bg-white rounded-2xl p-8 sm:p-12 border border-slate-200 shadow-lg text-center space-y-6 animate-fadeIn">
             <div className="w-16 h-16 rounded-full bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center mx-auto">
-              <CheckCircle2 size={36} />
+              <CheckCircle2 size={34} />
             </div>
 
             <div className="space-y-2">
-              <span className="px-3 py-1 bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold uppercase tracking-wider rounded-full font-mono">
+              <p className="text-xs font-mono font-semibold uppercase tracking-[0.16em] text-amber-700">
                 Consultation Request Logged
-              </span>
+              </p>
               <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-slate-950">
-                We've Received Your Specifications!
+                We&apos;ve Received Your Specifications
               </h2>
               <p className="text-slate-600 text-sm sm:text-base font-light max-w-lg mx-auto">
-                Thank you, <span className="font-semibold text-slate-900">{fullName}</span>. We'll review your request and explore suitable sourcing options within your budget.
+                Thank you, <span className="font-semibold text-slate-900">{fullName}</span>. We&apos;ll review your request and explore suitable sourcing options within your budget.
               </p>
             </div>
 
-            <div className="p-6 rounded-2xl bg-slate-50 border border-slate-200 max-w-lg mx-auto text-left text-xs text-slate-700 space-y-2.5 font-mono">
+            <div className="p-6 rounded-xl bg-slate-50 border border-slate-200 max-w-lg mx-auto text-left text-xs text-slate-700 space-y-2.5 font-mono">
               <div className="border-b border-slate-200 pb-2 flex justify-between items-center">
                 <span className="text-slate-500 font-bold uppercase text-[10px]">Reference</span>
-                <span className="text-emerald-700 font-bold">Consultation #{Math.floor(1000 + Math.random() * 9000)}</span>
+                <span className="text-emerald-700 font-bold">{submittedRef || 'Logged'}</span>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div><span className="text-slate-400">Target Budget:</span> <span className="font-bold text-slate-900">{formatCurrency(budget)}</span></div>
@@ -762,7 +762,7 @@ export default function FindMyCarPage({ onGoHome, onBrowseCars, businessSettings
                 href={whatsappUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center justify-center gap-2 px-7 py-4 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-sm transition-all shadow-md active:scale-95"
+                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-7 py-3.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg text-sm transition-colors active:scale-[0.98]"
               >
                 <MessageSquare size={18} />
                 <span>Chat with Consultant on WhatsApp</span>
@@ -771,7 +771,7 @@ export default function FindMyCarPage({ onGoHome, onBrowseCars, businessSettings
               <button
                 type="button"
                 onClick={onBrowseCars}
-                className="inline-flex items-center justify-center gap-2 px-6 py-4 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold rounded-xl text-sm transition-all cursor-pointer active:scale-95"
+                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3.5 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold rounded-lg text-sm transition-colors cursor-pointer active:scale-[0.98]"
               >
                 <Car size={16} />
                 <span>Browse Inventory</span>

@@ -301,7 +301,7 @@ export default function Footer({
                 type="button"
                 id="footer_btn_consult"
                 onClick={onOpenConsultation}
-                className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 rounded-xl text-xs font-bold shadow-sm transition-all cursor-pointer select-none"
+                className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 rounded-lg text-xs font-bold transition-colors cursor-pointer select-none"
               >
                 <MessageSquare size={14} />
                 <span>Request a Consultation</span>

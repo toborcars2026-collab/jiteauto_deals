@@ -121,10 +121,10 @@ function VehicleCard({
   return (
     <article
       ref={cardRef}
-      className={`group h-full flex flex-col overflow-hidden rounded-2xl border bg-white transition-all duration-200 ${
+      className={`group h-full flex flex-col overflow-hidden rounded-xl border bg-white transition-all duration-200 ${
         isSold
           ? 'border-slate-200 opacity-90'
-          : 'border-slate-200/90 shadow-sm hover:border-amber-400/80 hover:shadow-xl hover:-translate-y-0.5'
+          : 'border-slate-200 hover:border-slate-300 hover:shadow-lg'
       }`}
     >
       {/* 1. Vehicle Image Area */}
@@ -174,33 +174,29 @@ function VehicleCard({
           />
         )}
 
-        {/* Contrast Scrim */}
-        <div className="absolute inset-0 bg-gradient-to-t from-slate-950/75 via-transparent to-slate-950/20 pointer-events-none z-[2]" />
+        {/* Subtle top-edge scrim for single status tag legibility */}
+        <div className="absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-slate-950/55 to-transparent pointer-events-none z-[2]" />
 
-        {/* Status & Condition Overlay */}
-        <div className="absolute top-3 left-3 z-10 flex flex-wrap items-center gap-1.5 pointer-events-none">
+        {/* Single Restrained Availability Status Tag */}
+        <div className="absolute top-3 left-3 z-10 pointer-events-none">
           {isSold ? (
-            <span className="px-2.5 py-1 text-[11px] font-black uppercase tracking-wider rounded-lg bg-slate-950/92 text-red-400 border border-red-500/40">
+            <span className="inline-block px-2.5 py-1 text-[11px] font-bold tracking-wide rounded-md bg-slate-950/88 backdrop-blur-sm text-red-300 border border-red-400/30">
               Sold
             </span>
           ) : isReserved ? (
-            <span className="px-2.5 py-1 text-[11px] font-black uppercase tracking-wider rounded-lg bg-amber-600/95 text-white border border-amber-400">
+            <span className="inline-block px-2.5 py-1 text-[11px] font-bold tracking-wide rounded-md bg-slate-950/88 backdrop-blur-sm text-amber-300 border border-amber-400/35">
               Reserved
             </span>
           ) : (
-            <span className="px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-wider rounded-lg bg-emerald-950/92 text-emerald-300 border border-emerald-500/30">
+            <span className="inline-block px-2.5 py-1 text-[11px] font-bold tracking-wide rounded-md bg-slate-950/85 backdrop-blur-sm text-emerald-300 border border-emerald-400/25">
               Available
             </span>
           )}
-
-          <span className="px-2.5 py-1 text-[11px] font-bold uppercase tracking-wider rounded-lg bg-slate-950/90 text-amber-300 border border-white/10">
-            {vehicle.condition || 'Foreign Used'}
-          </span>
         </div>
 
         {/* Image Indicator Controls */}
         {images.length > 1 && (
-          <div className="absolute top-3 right-3 flex items-center gap-1 z-10 bg-slate-950/90 px-2 py-1 rounded-full border border-white/10 pointer-events-auto">
+          <div className="absolute top-3 right-3 flex items-center gap-1 z-10 bg-slate-950/75 backdrop-blur-sm px-2 py-1 rounded-full pointer-events-auto">
             {images.slice(0, 6).map((_, idx) => (
               <button
                 key={idx}
@@ -212,47 +208,23 @@ function VehicleCard({
                   setCurrentImgIdx(idx);
                 }}
                 className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
-                  currentImgIdx === idx ? 'w-3.5 bg-amber-400' : 'w-1.5 bg-white/40 hover:bg-white'
+                  currentImgIdx === idx ? 'w-3.5 bg-amber-400' : 'w-1.5 bg-white/45 hover:bg-white'
                 }`}
                 aria-label={`View photo ${idx + 1}`}
               />
             ))}
           </div>
         )}
-
-        {/* Clean Essential Details Overlay Bar */}
-        {(() => {
-          const overlayItems = [
-            vehicle.dutyStatus?.trim(),
-            vehicle.color?.trim(),
-            vehicle.location?.trim(),
-          ].filter(Boolean) as string[];
-          if (overlayItems.length === 0) return null;
-          return (
-            <div className="absolute bottom-2.5 left-3 right-3 flex justify-center items-center gap-2 bg-slate-950/90 px-3 py-1.5 rounded-lg border border-white/10 text-[11px] text-slate-200 font-mono z-10 pointer-events-none truncate">
-              {overlayItems.map((item, idx) => (
-                <React.Fragment key={`${item}_${idx}`}>
-                  {idx > 0 && (
-                    <span aria-hidden="true" className="text-amber-400">
-                      ·
-                    </span>
-                  )}
-                  <span className="truncate">{item}</span>
-                </React.Fragment>
-              ))}
-            </div>
-          );
-        })()}
       </div>
 
       {/* Main Card Content */}
       <div className="flex flex-col flex-1 justify-between p-5">
         <div>
           <div className="flex items-center justify-between text-xs font-mono">
-            <span className="uppercase tracking-widest text-amber-700 font-extrabold">
+            <span className="uppercase tracking-[0.14em] text-amber-700 font-bold">
               {vehicle.make}
             </span>
-            <span className="font-bold text-slate-600 tabular-nums">
+            <span className="font-semibold text-slate-600 tabular-nums">
               {vehicle.year}
             </span>
           </div>
@@ -264,6 +236,29 @@ function VehicleCard({
           >
             {vehicle.model}
           </h3>
+
+          {/* Unboxed buyer metadata row */}
+          {(() => {
+            const metaItems = [
+              vehicle.condition || 'Foreign Used',
+              vehicle.dutyStatus?.trim(),
+              vehicle.color?.trim(),
+            ].filter(Boolean) as string[];
+            return (
+              <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-slate-600">
+                {metaItems.map((item, idx) => (
+                  <React.Fragment key={`${item}_${idx}`}>
+                    {idx > 0 && (
+                      <span aria-hidden="true" className="text-slate-300">
+                        ·
+                      </span>
+                    )}
+                    <span>{item}</span>
+                  </React.Fragment>
+                ))}
+              </p>
+            );
+          })()}
 
           {/* Price & Location */}
           <div className="mt-4 flex items-baseline justify-between border-b border-slate-100 pb-3.5 gap-2">
@@ -288,7 +283,7 @@ function VehicleCard({
           <DepositPlanNotice price={vehicle.price} variant="card" theme="light" isSold={isSold} />
         </div>
 
-        {/* CTAs: Strictly BOOK INSPECTION + VIEW DETAILS */}
+        {/* CTAs: Book Inspection + View Details */}
         <div className="mt-5 space-y-2">
           <button
             type="button"
@@ -297,10 +292,10 @@ function VehicleCard({
               e.stopPropagation();
               onBookInspection(vehicle);
             }}
-            className={`flex w-full min-h-[44px] items-center justify-center gap-2 px-4 py-2.5 text-xs font-black uppercase tracking-wider rounded-xl transition-all shadow-sm cursor-pointer select-none active:scale-[0.98] ${
+            className={`flex w-full min-h-[44px] items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold tracking-wide rounded-lg transition-colors cursor-pointer select-none active:scale-[0.99] ${
               isSold
                 ? 'bg-slate-800 hover:bg-slate-700 text-white'
-                : 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-amber-500/10'
+                : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
             }`}
             title={
               isSold
@@ -309,7 +304,7 @@ function VehicleCard({
             }
           >
             <CalendarCheck size={15} />
-            <span>{isSold ? 'BOOK INSPECTION (SIMILAR)' : 'BOOK INSPECTION'}</span>
+            <span>{isSold ? 'Book Similar Inspection' : 'Book Inspection'}</span>
           </button>
 
           <button
@@ -319,10 +314,10 @@ function VehicleCard({
               e.stopPropagation();
               onViewDetails(vehicle);
             }}
-            className="flex w-full min-h-[44px] items-center justify-center gap-1.5 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 active:scale-[0.98] text-slate-800 text-xs font-bold uppercase tracking-wider rounded-xl transition-all cursor-pointer select-none"
+            className="flex w-full min-h-[44px] items-center justify-center gap-1.5 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 active:scale-[0.99] text-slate-800 text-xs font-semibold tracking-wide rounded-lg transition-colors cursor-pointer select-none"
             title="View complete specifications and original photos"
           >
-            <span>VIEW DETAILS</span>
+            <span>View Details</span>
             <ArrowUpRight size={14} className="text-slate-600" />
           </button>
         </div>

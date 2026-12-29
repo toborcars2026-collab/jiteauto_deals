@@ -14,13 +14,12 @@ export default function VehicleImageFallback({
 }: VehicleImageFallbackProps) {
   return (
     <div
-      className={`w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-slate-900 via-slate-950 to-blue-950 text-center px-5 py-6 select-none relative overflow-hidden ${className}`}
+      className={`w-full h-full flex flex-col items-center justify-center bg-slate-950 text-center px-5 py-6 select-none relative overflow-hidden ${className}`}
       role="img"
       aria-label={title}
     >
-      <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(230,165,1,0.12),transparent_65%)] pointer-events-none" />
-      <div className="relative z-10 flex flex-col items-center">
-        <div className="w-12 h-12 rounded-2xl bg-white/5 border border-amber-500/20 flex items-center justify-center text-amber-400 mb-3">
+      <div className="flex flex-col items-center">
+        <div className="w-12 h-12 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center text-amber-400 mb-3">
           <CarFront size={24} strokeWidth={1.6} />
         </div>
         <p className="text-sm font-display font-bold text-white tracking-tight line-clamp-1 max-w-[240px]">

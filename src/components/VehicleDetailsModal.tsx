@@ -262,7 +262,8 @@ export default function VehicleDetailsModal({
             <button
               id="details_close_btn"
               onClick={onClose}
-              className="p-2 rounded-xl text-slate-400 hover:text-slate-950 transition-all cursor-pointer"
+              aria-label="Close"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-950 transition-colors cursor-pointer"
             >
               <X size={20} />
             </button>
@@ -272,8 +273,8 @@ export default function VehicleDetailsModal({
           <div className="flex-1 overflow-y-auto p-6 sm:p-8 space-y-8 animate-pulse">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
               <div className="lg:col-span-6 space-y-4">
-                <div className="aspect-[4/3] rounded-2xl bg-slate-200 relative overflow-hidden flex items-center justify-center">
-                  <Car className="text-slate-300 w-16 h-16 animate-pulse" />
+                <div className="aspect-[16/10] rounded-xl bg-slate-200 relative overflow-hidden flex items-center justify-center">
+                  <Car className="text-slate-300 w-14 h-14" />
                   <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/20 to-transparent -translate-x-full animate-[shimmer_1.5s_infinite]" />
                 </div>
                 <div className="flex gap-2.5">
@@ -501,7 +502,7 @@ export default function VehicleDetailsModal({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm overflow-y-auto animate-fadeIn">
-      <div className="relative w-full max-w-4xl rounded-3xl bg-white text-slate-900 shadow-2xl overflow-hidden my-8 max-h-[90vh] flex flex-col">
+      <div className="relative w-full max-w-4xl rounded-2xl bg-white text-slate-900 shadow-2xl overflow-hidden my-8 max-h-[90vh] flex flex-col">
         
         {/* Header - Sticky with Highly Visible Back to Jite Auto Deals Navigation Control */}
         <div className="flex items-center justify-between px-4 sm:px-6 py-3.5 border-b border-slate-100 bg-slate-50 gap-2 shrink-0">
@@ -509,7 +510,7 @@ export default function VehicleDetailsModal({
             <button
               id="details_back_to_catalog_btn"
               onClick={onClose}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-amber-400 hover:text-white rounded-xl text-xs font-bold transition-all shadow-sm active:scale-95 cursor-pointer select-none shrink-0"
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-amber-400 hover:text-white rounded-lg text-xs font-bold transition-colors active:scale-[0.98] cursor-pointer select-none shrink-0"
               title="Back to Jite Auto Deals vehicle catalog"
               aria-label="Back to Jite Auto Deals"
             >
@@ -520,8 +521,8 @@ export default function VehicleDetailsModal({
             <div className="hidden md:block h-6 w-[1px] bg-slate-200 shrink-0" />
 
             <div className="hidden sm:block min-w-0">
-              <span className="text-[10px] uppercase tracking-widest text-amber-600 font-extrabold font-mono block leading-none mb-0.5">
-                Vehicle Profile Sheet
+              <span className="text-[10px] uppercase tracking-[0.14em] text-amber-700 font-bold font-mono block leading-none mb-0.5">
+                Vehicle Profile
               </span>
               <h2 className="text-sm sm:text-base font-bold font-display text-slate-900 truncate">
                 {vehicle.year} {vehicle.make} {vehicle.model}
@@ -533,16 +534,16 @@ export default function VehicleDetailsModal({
             <button
               id="details_share_vehicle_btn"
               onClick={handleOpenShare}
-              className="flex items-center gap-1.5 px-3 py-2 text-xs font-bold bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 rounded-xl transition-all active:scale-95 cursor-pointer"
+              className="flex items-center gap-1.5 min-h-[40px] px-3 py-2 text-xs font-semibold bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 rounded-lg transition-colors active:scale-[0.98] cursor-pointer"
               title="Share vehicle link via WhatsApp, Facebook, Copy Link"
             >
-              <Share2 size={13} className="text-amber-600" />
+              <Share2 size={13} className="text-amber-700" />
               <span className="hidden sm:inline">Share</span>
             </button>
             <button
               id="details_close_btn"
               onClick={onClose}
-              className="p-2 rounded-xl hover:bg-slate-200 text-slate-400 hover:text-slate-950 transition-all cursor-pointer"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg hover:bg-slate-200 text-slate-500 hover:text-slate-950 transition-colors cursor-pointer"
               aria-label="Close and return to inventory"
               title="Close modal and return to website"
             >
@@ -635,7 +636,7 @@ export default function VehicleDetailsModal({
                           sizes={DETAIL_IMAGE_SIZES}
                           width={800}
                           height={600}
-                          alt={`${vehicle.make} ${vehicle.model} - view ${currentImageIndex + 1}`}
+                          alt={`${vehicle.year} ${vehicle.make} ${vehicle.model} — view ${currentImageIndex + 1} | Jite Auto Deals`}
                           className={`w-full h-full object-cover cursor-pointer ${
                             lowPowerMode ? '' : direction >= 0 ? 'animate-slideNext' : 'animate-slidePrev'
                           }`}
@@ -679,12 +680,12 @@ export default function VehicleDetailsModal({
                         e.stopPropagation();
                         handleOpenFullscreenZoom();
                       }}
-                      className="absolute bottom-3 left-3 bg-slate-950/85 hover:bg-slate-950 active:scale-95 text-white backdrop-blur-md px-3 py-1.5 rounded-xl text-[11px] sm:text-xs font-black tracking-wider border border-white/20 z-10 cursor-pointer flex items-center gap-1.5 shadow-xl transition-all select-none group/tap"
-                      aria-label="TAP TO VIEW FULL PHOTO"
-                      title="TAP TO VIEW FULL PHOTO"
+                      className="absolute bottom-3 left-3 bg-slate-950/82 hover:bg-slate-950 active:scale-[0.98] text-white backdrop-blur-sm px-3 py-1.5 rounded-lg text-[11px] font-semibold tracking-wide border border-white/15 z-10 cursor-pointer flex items-center gap-1.5 transition-colors select-none group/tap"
+                      aria-label="View full photo"
+                      title="View full photo"
                     >
                       <ArrowUpRight size={14} className="text-amber-400 group-hover/tap:translate-x-0.5 group-hover/tap:-translate-y-0.5 transition-transform" />
-                      <span className="font-sans uppercase">TAP TO VIEW FULL PHOTO</span>
+                      <span>View Full Photo</span>
                     </button>
 
                     {images.length > 1 && (
@@ -769,26 +770,26 @@ export default function VehicleDetailsModal({
             {/* Overview Specifications Right Column */}
             <div className="lg:col-span-6 space-y-6">
               {/* Financial Box */}
-              <div className="bg-slate-50 rounded-2xl p-5 border border-slate-100 space-y-3">
-                <div className="flex justify-between items-baseline">
-                  <span className="text-xs text-slate-500 uppercase tracking-widest font-bold">
-                    {vehicle.status === 'Sold' ? 'Sold Price' : 'Consolidated Retail Price'}
+              <div className="bg-slate-50 rounded-xl p-5 border border-slate-200/80 space-y-3">
+                <div className="flex flex-wrap justify-between items-center gap-2">
+                  <span className="text-[11px] text-slate-500 uppercase tracking-[0.12em] font-mono font-semibold">
+                    {vehicle.status === 'Sold' ? 'Sold Price' : 'Listed Selling Price'}
                   </span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-2">
                     {vehicle.status === 'Sold' ? (
-                      <span className="px-2.5 py-0.5 bg-red-100 border border-red-200 text-red-800 text-[10px] font-extrabold uppercase rounded-lg font-mono">
+                      <span className="px-2 py-0.5 bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold rounded-md">
                         Sold
                       </span>
                     ) : vehicle.status === 'Reserved' ? (
-                      <span className="px-2.5 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold uppercase rounded-lg font-mono">
+                      <span className="px-2 py-0.5 bg-amber-50 border border-amber-300 text-amber-800 text-[11px] font-semibold rounded-md">
                         Reserved
                       </span>
                     ) : (
-                      <span className="px-2.5 py-0.5 bg-emerald-100 border border-emerald-200 text-emerald-800 text-[10px] font-extrabold uppercase rounded-lg font-mono">
+                      <span className="px-2 py-0.5 bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold rounded-md">
                         Available
                       </span>
                     )}
-                    <span className="px-2 py-0.5 bg-slate-200/80 border border-slate-300 text-slate-800 text-[10px] font-bold uppercase rounded-lg font-mono">
+                    <span className="text-xs text-slate-600 font-medium">
                       {vehicle.condition}
                     </span>
                   </div>
@@ -856,20 +857,18 @@ export default function VehicleDetailsModal({
           </div>
 
           {/* Core Lead Conversion Box */}
-          <div className="rounded-2xl bg-slate-950 text-white p-6 sm:p-8 space-y-6 relative overflow-hidden shadow-xl">
-            <div className="absolute top-0 right-0 w-64 h-64 bg-amber-500/5 rounded-full blur-[80px] pointer-events-none" />
-            
-            <div className="space-y-2 relative z-10 text-center sm:text-left">
-              <h4 className="font-display text-xl font-bold">
+          <div className="rounded-xl bg-slate-950 text-white p-6 sm:p-8 space-y-6 border border-slate-800">
+            <div className="space-y-2 text-center sm:text-left">
+              <h4 className="font-display text-xl font-bold tracking-tight">
                 Interested in this vehicle? Let Jite Auto Deals help you secure it.
               </h4>
-              <p className="text-slate-400 text-xs sm:text-sm max-w-xl">
-                We coordinate physical viewing, test-drive, customs/document review, and price negotiation before any payment is made.
+              <p className="text-slate-300 text-xs sm:text-sm max-w-xl leading-relaxed">
+                We coordinate physical viewing, test-drive, customs and document review, and price negotiation before any payment is made.
               </p>
             </div>
 
             {/* Multi-tier CTAs */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 relative z-10 pt-2">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
               <button
                 type="button"
                 id="vehicle_modal_get_car_btn"
@@ -880,13 +879,13 @@ export default function VehicleDetailsModal({
                     onOpenQualifier(vehicle);
                   }
                 }}
-                className={`md:col-span-1 py-3.5 px-6 rounded-xl text-sm font-black uppercase tracking-wider shadow-lg transition-all text-center cursor-pointer select-none active:scale-[0.98] ${
+                className={`md:col-span-1 min-h-[46px] py-3 px-6 rounded-lg text-sm font-bold tracking-wide transition-colors text-center cursor-pointer select-none active:scale-[0.99] ${
                   vehicle.status === 'Sold'
                     ? 'bg-slate-800 hover:bg-slate-700 text-amber-400 border border-amber-500/30'
-                    : 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-amber-500/10'
+                    : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
                 }`}
               >
-                {vehicle.status === 'Sold' ? 'Source Similar Unit' : 'BOOK INSPECTION'}
+                {vehicle.status === 'Sold' ? 'Source Similar Unit' : 'Book Inspection'}
               </button>
 
               <a
@@ -894,7 +893,7 @@ export default function VehicleDetailsModal({
                 target="_blank"
                 rel="noopener noreferrer"
                 id="vehicle_modal_whatsapp_btn"
-                className="flex items-center justify-center gap-2 bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white py-3.5 px-6 rounded-xl text-sm font-bold transition-all text-center cursor-pointer select-none"
+                className="flex items-center justify-center gap-2 min-h-[46px] bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white py-3 px-6 rounded-lg text-sm font-bold transition-colors text-center cursor-pointer select-none"
               >
                 <MessageSquare size={16} />
                 <span>Chat on WhatsApp</span>
@@ -903,7 +902,7 @@ export default function VehicleDetailsModal({
               <a
                 href={phoneCallUrl}
                 id="vehicle_modal_call_btn"
-                className="flex items-center justify-center gap-2 bg-slate-900 hover:bg-slate-850 active:scale-[0.98] text-slate-100 border border-slate-700 hover:border-amber-500/50 py-3.5 px-6 rounded-xl text-sm font-mono font-bold transition-all text-center cursor-pointer select-none"
+                className="flex items-center justify-center gap-2 min-h-[46px] bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-slate-100 border border-slate-700 hover:border-amber-500/50 py-3 px-6 rounded-lg text-sm font-mono font-bold transition-colors text-center cursor-pointer select-none"
                 title={`Call ${phoneDisplay}`}
               >
                 <Phone size={16} className="text-amber-400" />
@@ -912,8 +911,8 @@ export default function VehicleDetailsModal({
             </div>
 
             {/* security check banner */}
-            <div className="flex items-center justify-center sm:justify-start gap-2 text-[10px] text-slate-500 border-t border-slate-900 pt-4">
-              <ShieldCheck size={12} className="text-emerald-500" />
+            <div className="flex items-center justify-center sm:justify-start gap-2 text-[11px] text-slate-400 border-t border-slate-800 pt-4">
+              <ShieldCheck size={13} className="text-emerald-400 shrink-0" />
               <span>Full buyer protection checklist active. Zero advance deposits required.</span>
             </div>
           </div>

@@ -148,14 +148,14 @@ export default function InspectionBookingModal({
       onClick={handleResetAndClose}
     >
       <div
-        className="relative w-full max-w-lg bg-white rounded-3xl p-5 sm:p-7 shadow-2xl border border-slate-200 my-6 text-slate-900"
+        className="relative w-full max-w-lg bg-white rounded-2xl p-5 sm:p-7 shadow-2xl border border-slate-200 my-6 text-slate-900"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Close Button */}
         <button
           type="button"
           onClick={handleResetAndClose}
-          className="absolute top-4 right-4 sm:top-5 sm:right-5 w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer"
+          className="absolute top-4 right-4 sm:top-5 sm:right-5 min-w-[40px] min-h-[40px] rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer"
           aria-label="Close"
         >
           <X size={18} />
@@ -396,14 +396,14 @@ export default function InspectionBookingModal({
                 )}
               </div>
 
-              {/* Primary Form Button: Must say "BOOK INSPECTION" (NOT "CONTINUE TO WHATSAPP") */}
+              {/* Primary Form Button: Book Inspection */}
               <div className="pt-3">
                 <button
                   type="submit"
                   id="inspection_modal_submit_btn"
-                  className="w-full py-4 px-6 bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-black text-sm uppercase tracking-wider rounded-2xl shadow-lg shadow-amber-500/20 transition-all cursor-pointer flex items-center justify-center gap-2 select-none"
+                  className="w-full min-h-[48px] py-3.5 px-6 bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-slate-950 font-bold text-sm tracking-wide rounded-lg transition-colors cursor-pointer flex items-center justify-center gap-2 select-none"
                 >
-                  <span>BOOK INSPECTION</span>
+                  <span>Book Inspection</span>
                   <ArrowRight size={16} />
                 </button>
               </div>
@@ -467,7 +467,7 @@ export default function InspectionBookingModal({
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={handleResetAndClose}
-                className="w-full inline-flex items-center justify-center gap-2 py-3.5 px-6 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-2xl text-sm transition-all shadow-md active:scale-95 cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 min-h-[46px] py-3.5 px-6 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg text-sm transition-colors active:scale-[0.98] cursor-pointer"
               >
                 <span>Open WhatsApp to Confirm Details</span>
                 <ArrowRight size={16} />

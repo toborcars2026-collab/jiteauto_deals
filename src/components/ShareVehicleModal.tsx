@@ -78,25 +78,10 @@ export default function ShareVehicleModal({ vehicle, isOpen, onClose }: ShareVeh
     }
   };
 
-  const handleFacebookShare = () => {
-    const fbUrl = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareDetails.url)}`;
-    window.open(fbUrl, '_blank', 'width=600,height=500,location=no,menubar=no');
-  };
-
-  const handleTwitterShare = () => {
-    window.open(shareDetails.twitterUrl, '_blank', 'width=600,height=500,location=no,menubar=no');
-  };
+  const facebookShareUrl = `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareDetails.url)}`;
 
   const handleWhatsAppShare = () => {
     safeOpenWhatsApp(shareDetails.whatsappUrl);
-  };
-
-  const handleTelegramShare = () => {
-    window.open(shareDetails.telegramUrl, '_blank');
-  };
-
-  const handleOpenPage = () => {
-    window.open(shareDetails.url, '_blank');
   };
 
   return (
@@ -106,13 +91,13 @@ export default function ShareVehicleModal({ vehicle, isOpen, onClose }: ShareVeh
       onClick={onClose}
     >
       <div
-        className="bg-white w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden border border-slate-100 flex flex-col animate-modalPop"
+        className="bg-white w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden border border-slate-200 flex flex-col animate-modalPop"
         onClick={(e) => e.stopPropagation()}
       >
           {/* Header */}
-          <div className="flex items-center justify-between p-5 border-b border-slate-100 bg-slate-50/50">
+          <div className="flex items-center justify-between p-5 border-b border-slate-100 bg-slate-50/70">
             <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-amber-500/10 text-amber-600 flex items-center justify-center font-bold">
+              <div className="w-9 h-9 rounded-lg bg-amber-500/10 text-amber-700 flex items-center justify-center font-bold">
                 <Share2 size={18} />
               </div>
               <div>
@@ -120,14 +105,14 @@ export default function ShareVehicleModal({ vehicle, isOpen, onClose }: ShareVeh
                   Share Vehicle Listing
                 </h3>
                 <p className="text-xs text-slate-500 font-light">
-                  Public direct link with HD preview & specs
+                  Direct public link with photo preview & details
                 </p>
               </div>
             </div>
             <button
               id="share_modal_close_btn"
               onClick={onClose}
-              className="p-2 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-full transition-colors"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg transition-colors cursor-pointer"
               aria-label="Close share modal"
             >
               <X size={20} />
@@ -232,11 +217,12 @@ export default function ShareVehicleModal({ vehicle, isOpen, onClose }: ShareVeh
                 
                 {/* 1. WhatsApp */}
                 <button
+                  type="button"
                   id="share_whatsapp_btn"
                   onClick={handleWhatsAppShare}
-                  className="flex flex-col items-center justify-center p-3 rounded-2xl border transition-all text-center group bg-[#25D366]/10 hover:bg-[#25D366]/20 border-[#25D366]/30 text-emerald-800 hover:border-[#25D366] active:scale-95 cursor-pointer"
+                  className="flex flex-col items-center justify-center min-h-[84px] p-3 rounded-xl border transition-colors text-center group bg-[#25D366]/10 hover:bg-[#25D366]/20 border-[#25D366]/30 text-emerald-800 hover:border-[#25D366] active:scale-[0.98] cursor-pointer"
                 >
-                  <div className="w-8 h-8 rounded-full bg-[#25D366] text-white flex items-center justify-center mb-1.5 shadow-sm group-hover:scale-110 transition-transform">
+                  <div className="w-8 h-8 rounded-full bg-[#25D366] text-white flex items-center justify-center mb-1.5">
                     <MessageCircle size={16} />
                   </div>
                   <span className="text-xs font-bold">WhatsApp</span>
@@ -244,67 +230,76 @@ export default function ShareVehicleModal({ vehicle, isOpen, onClose }: ShareVeh
                 </button>
 
                 {/* 2. Facebook */}
-                <button
+                <a
                   id="share_facebook_btn"
-                  onClick={handleFacebookShare}
-                  className="flex flex-col items-center justify-center p-3 rounded-2xl border transition-all text-center group bg-[#1877F2]/10 hover:bg-[#1877F2]/20 border-[#1877F2]/30 text-blue-800 hover:border-[#1877F2] active:scale-95 cursor-pointer"
+                  href={facebookShareUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex flex-col items-center justify-center min-h-[84px] p-3 rounded-xl border transition-colors text-center group bg-[#1877F2]/10 hover:bg-[#1877F2]/20 border-[#1877F2]/30 text-blue-800 hover:border-[#1877F2] active:scale-[0.98] cursor-pointer"
                 >
-                  <div className="w-8 h-8 rounded-full bg-[#1877F2] text-white flex items-center justify-center mb-1.5 shadow-sm group-hover:scale-110 transition-transform">
+                  <div className="w-8 h-8 rounded-full bg-[#1877F2] text-white flex items-center justify-center mb-1.5">
                     <span className="font-bold font-sans text-sm">f</span>
                   </div>
                   <span className="text-xs font-bold">Facebook</span>
                   <span className="text-[10px] text-slate-500 font-light mt-0.5">Feed & Story</span>
-                </button>
+                </a>
 
                 {/* 3. X / Twitter */}
-                <button
+                <a
                   id="share_twitter_btn"
-                  onClick={handleTwitterShare}
-                  className="flex flex-col items-center justify-center p-3 rounded-2xl border transition-all text-center group bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-900 hover:border-slate-400 active:scale-95 cursor-pointer"
+                  href={shareDetails.twitterUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex flex-col items-center justify-center min-h-[84px] p-3 rounded-xl border transition-colors text-center group bg-slate-100 hover:bg-slate-200 border-slate-200 text-slate-900 hover:border-slate-400 active:scale-[0.98] cursor-pointer"
                 >
-                  <div className="w-8 h-8 rounded-full bg-slate-900 text-white flex items-center justify-center mb-1.5 shadow-sm group-hover:scale-110 transition-transform">
+                  <div className="w-8 h-8 rounded-full bg-slate-900 text-white flex items-center justify-center mb-1.5">
                     <span className="font-bold text-xs">𝕏</span>
                   </div>
                   <span className="text-xs font-bold">X (Twitter)</span>
-                  <span className="text-[10px] text-slate-500 font-light mt-0.5">Post Tweet</span>
-                </button>
+                  <span className="text-[10px] text-slate-500 font-light mt-0.5">Post Update</span>
+                </a>
 
                 {/* 4. Telegram */}
-                <button
+                <a
                   id="share_telegram_btn"
-                  onClick={handleTelegramShare}
-                  className="flex flex-col items-center justify-center p-3 rounded-2xl border transition-all text-center group bg-[#229ED9]/10 hover:bg-[#229ED9]/20 border-[#229ED9]/30 text-[#0088cc] hover:border-[#229ED9] active:scale-95 cursor-pointer"
+                  href={shareDetails.telegramUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex flex-col items-center justify-center min-h-[84px] p-3 rounded-xl border transition-colors text-center group bg-[#229ED9]/10 hover:bg-[#229ED9]/20 border-[#229ED9]/30 text-[#0088cc] hover:border-[#229ED9] active:scale-[0.98] cursor-pointer"
                 >
-                  <div className="w-8 h-8 rounded-full bg-[#229ED9] text-white flex items-center justify-center mb-1.5 shadow-sm group-hover:scale-110 transition-transform">
+                  <div className="w-8 h-8 rounded-full bg-[#229ED9] text-white flex items-center justify-center mb-1.5">
                     <Send size={14} className="translate-x-[-1px] translate-y-[1px]" />
                   </div>
                   <span className="text-xs font-bold">Telegram</span>
                   <span className="text-[10px] text-slate-500 font-light mt-0.5">Channels</span>
-                </button>
+                </a>
               </div>
 
               {/* Native Mobile Share Sheet & Open Public Page Button Row */}
               <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
                 {canNativeShare && (
                   <button
+                    type="button"
                     id="share_native_sheet_btn"
                     onClick={handleNativeShare}
-                    className="flex-1 flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-xs font-bold border transition-all bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900 active:scale-98 cursor-pointer"
+                    className="flex-1 flex items-center justify-center gap-2 min-h-[44px] py-2.5 px-4 rounded-lg text-xs font-bold border transition-colors bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-900 active:scale-[0.98] cursor-pointer"
                   >
-                    <Smartphone size={15} className="text-amber-600" />
-                    <span>Open Phone Share Sheet (More Apps)</span>
+                    <Smartphone size={15} className="text-amber-700" />
+                    <span>Open Phone Share Sheet</span>
                   </button>
                 )}
 
-                <button
+                <a
                   id="test_open_vehicle_btn"
-                  onClick={handleOpenPage}
-                  className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
+                  href={shareDetails.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex items-center justify-center gap-2 min-h-[44px] py-2.5 px-4 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 transition-colors cursor-pointer"
                 >
                   <Globe size={15} />
-                  <span>Test Open Vehicle Page</span>
-                  <ExternalLink size={12} className="text-slate-400" />
-                </button>
+                  <span>Open Vehicle Listing</span>
+                  <ExternalLink size={12} className="text-slate-500" />
+                </a>
               </div>
             </div>
 

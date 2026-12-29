@@ -51,10 +51,9 @@ export default function AboutPage({
           </button>
 
           <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xs font-semibold uppercase tracking-wider font-mono">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 inline-block" />
-              <span>About Jite Auto Deals</span>
-            </div>
+            <p className="text-xs font-mono font-semibold uppercase tracking-[0.18em] text-amber-400">
+              About Jite Auto Deals
+            </p>
             <h1 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-white">
               Vehicle Consultancy Built on Trust & Guidance
             </h1>
@@ -67,7 +66,7 @@ export default function AboutPage({
 
       <div className="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8 -mt-8 space-y-12">
         {/* Founder Card */}
-        <div className="bg-white rounded-3xl p-6 sm:p-10 border border-slate-200 shadow-xl space-y-8">
+        <div className="bg-white rounded-2xl p-6 sm:p-10 border border-slate-200 shadow-lg space-y-8">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-8 items-center">
             <div className="md:col-span-5 flex flex-col items-center">
               <div className="relative rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 shadow-lg w-full max-w-xs group">
@@ -112,7 +111,7 @@ export default function AboutPage({
                   target="_blank"
                   rel="noopener noreferrer"
                   aria-label="Chat with a Jite Auto Deals consultant on WhatsApp"
-                  className="inline-flex items-center gap-2 px-6 py-3 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-bold rounded-xl shadow-md text-sm transition-all cursor-pointer"
+                  className="inline-flex items-center gap-2 min-h-[44px] px-6 py-3 bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-bold rounded-lg text-sm transition-colors cursor-pointer"
                 >
                   <MessageSquare size={16} />
                   <span>Talk to a Consultant</span>
@@ -123,7 +122,7 @@ export default function AboutPage({
         </div>
 
         {/* How We Operate & Sourcing Network */}
-        <div className="bg-white rounded-3xl p-8 sm:p-10 border border-slate-200 shadow-sm space-y-6">
+        <div className="bg-white rounded-2xl p-8 sm:p-10 border border-slate-200 space-y-6">
           <h2 className="font-display text-2xl font-bold text-slate-950">
             How Our Sourcing Model Works
           </h2>
@@ -156,7 +155,7 @@ export default function AboutPage({
         </div>
 
         {/* Contact Information & Office Details */}
-        <div className="bg-slate-950 text-white rounded-3xl p-8 sm:p-10 border border-slate-800 shadow-xl space-y-6">
+        <div className="bg-slate-950 text-white rounded-2xl p-8 sm:p-10 border border-slate-800 space-y-6">
           <div className="space-y-2">
             <h2 className="font-display text-2xl font-bold text-white">
               Connect with Jite Auto Deals
@@ -216,7 +215,7 @@ export default function AboutPage({
               target="_blank"
               rel="noopener noreferrer"
               id="about_page_direct_whatsapp_btn"
-              className="inline-flex items-center justify-center gap-2 px-7 py-4 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-extrabold rounded-xl text-sm transition-all shadow-md cursor-pointer"
+              className="inline-flex items-center justify-center gap-2 min-h-[48px] px-7 py-3.5 bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold rounded-lg text-sm transition-colors cursor-pointer"
             >
               <MessageSquare size={16} />
               <span>Chat on WhatsApp ({whatsappDisplay})</span>
@@ -226,7 +225,7 @@ export default function AboutPage({
               type="button"
               id="about_page_talk_consultant_btn"
               onClick={onTalkToConsultant}
-              className="inline-flex items-center justify-center gap-2 px-6 py-4 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 font-extrabold rounded-xl text-sm transition-all shadow-md cursor-pointer"
+              className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3.5 bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-bold rounded-lg text-sm transition-colors cursor-pointer"
             >
               <span>Consultant Intake Form</span>
             </button>
@@ -234,7 +233,7 @@ export default function AboutPage({
             <button
               type="button"
               onClick={onBrowseCars}
-              className="inline-flex items-center justify-center gap-2 px-6 py-4 bg-slate-900 hover:bg-slate-850 active:scale-95 text-white font-semibold rounded-xl text-sm border border-slate-800 hover:border-slate-700 transition-all cursor-pointer"
+              className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3.5 bg-slate-900 hover:bg-slate-800 active:scale-[0.98] text-white font-semibold rounded-lg text-sm border border-slate-700 hover:border-slate-500 transition-colors cursor-pointer"
             >
               <span>Browse Showroom</span>
             </button>

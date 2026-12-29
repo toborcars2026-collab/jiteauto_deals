@@ -71,19 +71,14 @@ export default function HelpMeFindCar({ onOpenConsultantModal }: HelpMeFindCarPr
   };
 
   return (
-    <section id="help_me_find_car" className="py-20 bg-slate-900 text-white relative overflow-hidden">
-      {/* Decorative blurred blobs */}
-      <div className="absolute top-1/2 left-0 -translate-y-1/2 w-64 h-64 bg-amber-500/10 rounded-full blur-[80px] pointer-events-none" />
-      <div className="absolute bottom-0 right-0 w-80 h-80 bg-blue-500/5 rounded-full blur-[100px] pointer-events-none" />
-
+    <section id="help_me_find_car" className="py-20 bg-slate-950 text-white border-t border-slate-800">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
           {/* Informational left column */}
           <div className="lg:col-span-5 space-y-6">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xs font-semibold uppercase tracking-wider">
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-400 inline-block" />
-              <span>Guided Vehicle Consultation</span>
-            </div>
+            <p className="text-xs font-mono font-semibold uppercase tracking-[0.18em] text-amber-400">
+              Guided Vehicle Consultation
+            </p>
 
             <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-white leading-tight">
               Tell Us What You're Looking For.

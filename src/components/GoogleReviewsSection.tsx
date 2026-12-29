@@ -53,7 +53,7 @@ export default function GoogleReviewsSection({ businessSettings }: GoogleReviews
                 target="_blank"
                 rel="noopener noreferrer"
                 id="btn_read_google_reviews"
-                className="inline-flex items-center justify-center gap-2.5 min-h-[48px] px-6 py-3 bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-extrabold rounded-xl text-sm transition-all shadow-lg shadow-amber-500/20 whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-2.5 min-h-[48px] px-6 py-3 bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-bold rounded-lg text-sm transition-colors whitespace-nowrap"
               >
                 <span>Read All Google Reviews</span>
                 <ExternalLink size={16} />
@@ -64,7 +64,7 @@ export default function GoogleReviewsSection({ businessSettings }: GoogleReviews
                 target="_blank"
                 rel="noopener noreferrer"
                 id="btn_leave_google_review"
-                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 bg-slate-900 hover:bg-slate-800 active:scale-[0.98] text-white border border-slate-700 hover:border-amber-500/50 font-bold rounded-xl text-sm transition-all whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 bg-slate-900 hover:bg-slate-800 active:scale-[0.98] text-white border border-slate-700 hover:border-slate-500 font-semibold rounded-lg text-sm transition-colors whitespace-nowrap"
               >
                 <MessageSquarePlus size={16} className="text-amber-400" />
                 <span>Leave a Review on Google</span>
@@ -74,7 +74,7 @@ export default function GoogleReviewsSection({ businessSettings }: GoogleReviews
 
           {/* Right: Consistent Official Business Identity Summary Card */}
           <Reveal delay={0.08} className="lg:col-span-5">
-            <div className="rounded-2xl bg-slate-900/95 border border-slate-800 p-6 sm:p-7 space-y-5 shadow-xl">
+            <div className="rounded-xl bg-slate-900 border border-slate-800 p-6 sm:p-7 space-y-5">
               <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-800">
                 <div>
                   <p className="text-[11px] font-mono uppercase tracking-[0.18em] text-amber-400 font-semibold">

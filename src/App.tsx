@@ -1074,7 +1074,7 @@ export default function App() {
             target="_blank"
             rel="noopener noreferrer"
             id="floating_whatsapp_btn"
-            className="flex items-center gap-2 px-4 py-2.5 bg-emerald-600/95 hover:bg-emerald-500 text-white font-semibold text-xs rounded-full shadow-lg hover:shadow-xl transition-all duration-200 active:scale-95 border border-emerald-400/30 backdrop-blur-sm"
+            className="flex items-center gap-2 min-h-[42px] px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs rounded-lg shadow-lg transition-colors active:scale-[0.98] border border-emerald-500/40"
             title="Chat with Tobor Jite on WhatsApp"
             aria-label="Chat on WhatsApp"
           >

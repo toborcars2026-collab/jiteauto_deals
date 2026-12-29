@@ -58,7 +58,7 @@ export default function FaqSection({
             return (
               <div
                 key={faqKey}
-                className="rounded-2xl bg-white border border-slate-200/90 overflow-hidden shadow-xs transition-colors hover:border-amber-300"
+                className="rounded-xl bg-white border border-slate-200 overflow-hidden transition-colors hover:border-slate-300"
               >
                 <h3>
                   <button
@@ -100,7 +100,7 @@ export default function FaqSection({
               <button
                 type="button"
                 onClick={onFindMyCar}
-                className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold transition-colors cursor-pointer"
+                className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold transition-colors cursor-pointer"
               >
                 <Search size={14} className="text-amber-400" />
                 <span>Start a Vehicle Search</span>

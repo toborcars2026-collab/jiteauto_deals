@@ -81,7 +81,7 @@ export default function ProblemSolution({
               </p>
             </div>
 
-            <div className="p-6 sm:p-7 rounded-2xl bg-slate-950 text-white border border-slate-800 space-y-4">
+            <div className="p-6 sm:p-7 rounded-xl bg-slate-950 text-white border border-slate-800 space-y-4">
               <p className="text-[11px] font-mono font-bold uppercase tracking-[0.18em] text-amber-400">
                 {solutionEyebrow}
               </p>
@@ -96,7 +96,7 @@ export default function ProblemSolution({
                   <button
                     type="button"
                     onClick={onFindMyCar}
-                    className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold transition-all cursor-pointer"
+                    className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition-colors cursor-pointer"
                   >
                     <Search size={14} />
                     <span>Find Me a Vehicle</span>
@@ -117,11 +117,11 @@ export default function ProblemSolution({
           </Reveal>
 
           {/* Right Column: Structured 5-Point Buyer Risk Breakdown */}
-          <div className="lg:col-span-7 divide-y divide-slate-200 bg-white rounded-2xl border border-slate-200/90 shadow-sm overflow-hidden">
+          <div className="lg:col-span-7 divide-y divide-slate-200 bg-white rounded-xl border border-slate-200 overflow-hidden">
             {challenges.map((item, index) => (
               <Reveal key={item.num} delay={index * 0.04}>
                 <div className="p-6 sm:p-7 flex items-start gap-4 sm:gap-6 hover:bg-slate-50/70 transition-colors">
-                  <span className="font-mono text-sm font-black text-amber-700 bg-amber-50 border border-amber-200/70 rounded-lg px-2.5 py-1.5 shrink-0 tabular-nums">
+                  <span className="font-mono text-xs font-bold text-amber-700 pt-1 shrink-0 tabular-nums">
                     {item.num}
                   </span>
                   <div className="space-y-1.5">

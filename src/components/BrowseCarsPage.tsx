@@ -38,6 +38,7 @@ export default function BrowseCarsPage({
   const [selectedModel, setSelectedModel] = useState('All');
   const [selectedBodyType, setSelectedBodyType] = useState('All');
   const [selectedCondition, setSelectedCondition] = useState('All');
+  const [selectedDutyStatus, setSelectedDutyStatus] = useState('All');
   const [selectedLocation, setSelectedLocation] = useState('All');
   const [selectedTransmission, setSelectedTransmission] = useState('All');
   const [selectedFuel, setSelectedFuel] = useState('All');
@@ -122,6 +123,13 @@ export default function BrowseCarsPage({
 
   const conditions = useMemo(() => {
     const set = new Set(vehicles.map((v) => v.condition).filter(Boolean));
+    return ['All', ...Array.from(set).sort()];
+  }, [vehicles]);
+
+  const dutyStatuses = useMemo(() => {
+    const set = new Set(
+      vehicles.map((v) => v.dutyStatus?.trim()).filter(Boolean) as string[]
+    );
     return ['All', ...Array.from(set).sort()];
   }, [vehicles]);
 
@@ -214,6 +222,9 @@ export default function BrowseCarsPage({
         // Condition
         if (selectedCondition !== 'All' && v.condition !== selectedCondition) return false;
 
+        // Duty Status
+        if (selectedDutyStatus !== 'All' && (v.dutyStatus || '').trim() !== selectedDutyStatus) return false;
+
         // Location
         if (selectedLocation !== 'All' && v.location !== selectedLocation) return false;
 
@@ -252,6 +263,7 @@ export default function BrowseCarsPage({
     selectedModel,
     selectedBodyType,
     selectedCondition,
+    selectedDutyStatus,
     selectedLocation,
     selectedTransmission,
     selectedFuel,
@@ -271,6 +283,7 @@ export default function BrowseCarsPage({
     if (selectedModel !== 'All') count++;
     if (selectedBodyType !== 'All') count++;
     if (selectedCondition !== 'All') count++;
+    if (selectedDutyStatus !== 'All') count++;
     if (selectedLocation !== 'All') count++;
     if (selectedTransmission !== 'All') count++;
     if (selectedFuel !== 'All') count++;
@@ -284,6 +297,7 @@ export default function BrowseCarsPage({
     selectedModel,
     selectedBodyType,
     selectedCondition,
+    selectedDutyStatus,
     selectedLocation,
     selectedTransmission,
     selectedFuel,
@@ -304,6 +318,7 @@ export default function BrowseCarsPage({
     selectedModel,
     selectedBodyType,
     selectedCondition,
+    selectedDutyStatus,
     selectedLocation,
     selectedTransmission,
     selectedFuel,
@@ -342,6 +357,7 @@ export default function BrowseCarsPage({
     setSelectedModel('All');
     setSelectedBodyType('All');
     setSelectedCondition('All');
+    setSelectedDutyStatus('All');
     setSelectedLocation('All');
     setSelectedTransmission('All');
     setSelectedFuel('All');
@@ -388,9 +404,9 @@ export default function BrowseCarsPage({
               <button
                 type="button"
                 onClick={onFindMyCar}
-                className="px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-extrabold transition-all cursor-pointer shadow-md"
+                className="min-h-[44px] px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs sm:text-sm font-bold transition-colors cursor-pointer"
               >
-                Can't find your car? Find My Car →
+                Can&apos;t find your car? Find My Car →
               </button>
             </div>
           </div>
@@ -400,7 +416,7 @@ export default function BrowseCarsPage({
       {/* Main Content Area */}
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 pt-8">
         {/* Desktop & Mobile Main Search/Control Card */}
-        <div className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200 shadow-sm space-y-5">
+        <div className="bg-white rounded-xl p-5 sm:p-6 border border-slate-200 space-y-5">
           {/* Top Search & Primary Selectors */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 items-center">
             {/* Search Input */}
@@ -414,13 +430,14 @@ export default function BrowseCarsPage({
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 placeholder="Search make, model, year, keywords..."
-                className="w-full pl-10 pr-8 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-amber-500 focus:outline-none transition-colors"
+                className="w-full min-h-[44px] pl-10 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:border-amber-500 focus:outline-none transition-colors"
               />
               {searchTerm && (
                 <button
                   type="button"
                   onClick={() => setSearchTerm('')}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 flex items-center justify-center rounded-md text-slate-400 hover:text-slate-700 cursor-pointer"
                 >
                   <X size={16} />
                 </button>
@@ -430,9 +447,10 @@ export default function BrowseCarsPage({
             {/* Brand Filter */}
             <div className="lg:col-span-3">
               <select
+                aria-label="Filter by make or brand"
                 value={selectedBrand}
                 onChange={(e) => setSelectedBrand(e.target.value)}
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-800 font-semibold focus:bg-white focus:border-amber-500 focus:outline-none"
+                className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs sm:text-sm text-slate-800 font-semibold focus:bg-white focus:border-amber-500 focus:outline-none"
               >
                 <option value="All">All Makes / Brands</option>
                 {brands
@@ -448,10 +466,11 @@ export default function BrowseCarsPage({
             {/* Model Filter (Dynamic) */}
             <div className="lg:col-span-3">
               <select
+                aria-label="Filter by model"
                 value={selectedModel}
                 onChange={(e) => setSelectedModel(e.target.value)}
                 disabled={availableModels.length <= 1}
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-800 font-semibold focus:bg-white focus:border-amber-500 focus:outline-none disabled:opacity-50"
+                className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs sm:text-sm text-slate-800 font-semibold focus:bg-white focus:border-amber-500 focus:outline-none disabled:opacity-50"
               >
                 <option value="All">
                   {selectedBrand === 'All' ? 'All Models' : `All ${selectedBrand} Models`}
@@ -469,9 +488,10 @@ export default function BrowseCarsPage({
             {/* Sort Selector */}
             <div className="lg:col-span-2">
               <select
+                aria-label="Sort vehicles"
                 value={sortBy}
                 onChange={(e) => setSortBy(e.target.value as any)}
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-800 font-semibold focus:bg-white focus:border-amber-500 focus:outline-none"
+                className="w-full min-h-[44px] px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs sm:text-sm text-slate-800 font-semibold focus:bg-white focus:border-amber-500 focus:outline-none"
               >
                 <option value="newest">Sort: Newest</option>
                 <option value="price_asc">Price: Low to High</option>
@@ -482,29 +502,8 @@ export default function BrowseCarsPage({
             </div>
           </div>
 
-          {/* Desktop Filter Pills Bar */}
-          <div className="hidden lg:grid grid-cols-6 gap-3 pt-2 border-t border-slate-100">
-            {/* Body Type */}
-            <div>
-              <label className="text-[10px] font-mono uppercase font-bold text-slate-600 block mb-1">
-                Body Type
-              </label>
-              <select
-                value={selectedBodyType}
-                onChange={(e) => setSelectedBodyType(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none"
-              >
-                <option value="All">All Body Types</option>
-                {bodyTypes
-                  .filter((bt) => bt !== 'All')
-                  .map((bt) => (
-                    <option key={bt} value={bt}>
-                      {bt}
-                    </option>
-                  ))}
-              </select>
-            </div>
-
+          {/* Desktop Filter Controls Bar (only renders populated legacy attributes) */}
+          <div className="hidden lg:grid grid-cols-2 xl:grid-flow-col xl:auto-cols-fr gap-3 pt-3 border-t border-slate-100">
             {/* Condition */}
             <div>
               <label className="text-[10px] font-mono uppercase font-bold text-slate-600 block mb-1">
@@ -513,7 +512,7 @@ export default function BrowseCarsPage({
               <select
                 value={selectedCondition}
                 onChange={(e) => setSelectedCondition(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none"
+                className="w-full min-h-[38px] px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:bg-white focus:border-amber-500 focus:outline-none"
               >
                 <option value="All">All Conditions</option>
                 {conditions
@@ -526,6 +525,34 @@ export default function BrowseCarsPage({
               </select>
             </div>
 
+            {/* Duty Status */}
+            <div>
+              <label className="text-[10px] font-mono uppercase font-bold text-slate-600 block mb-1">
+                Duty Status
+              </label>
+              <select
+                value={selectedDutyStatus}
+                onChange={(e) => setSelectedDutyStatus(e.target.value)}
+                className="w-full min-h-[38px] px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:bg-white focus:border-amber-500 focus:outline-none"
+              >
+                <option value="All">All Duty Statuses</option>
+                {dutyStatuses.length > 1 ? (
+                  dutyStatuses
+                    .filter((d) => d !== 'All')
+                    .map((d) => (
+                      <option key={d} value={d}>
+                        {d}
+                      </option>
+                    ))
+                ) : (
+                  <>
+                    <option value="Duty Paid">Duty Paid</option>
+                    <option value="Duty Not Paid">Duty Not Paid</option>
+                  </>
+                )}
+              </select>
+            </div>
+
             {/* Location */}
             <div>
               <label className="text-[10px] font-mono uppercase font-bold text-slate-600 block mb-1">
@@ -534,7 +561,7 @@ export default function BrowseCarsPage({
               <select
                 value={selectedLocation}
                 onChange={(e) => setSelectedLocation(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none"
+                className="w-full min-h-[38px] px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:bg-white focus:border-amber-500 focus:outline-none"
               >
                 <option value="All">All Locations</option>
                 {locations
@@ -547,47 +574,74 @@ export default function BrowseCarsPage({
               </select>
             </div>
 
-            {/* Transmission */}
-            <div>
-              <label className="text-[10px] font-mono uppercase font-bold text-slate-600 block mb-1">
-                Transmission
-              </label>
-              <select
-                value={selectedTransmission}
-                onChange={(e) => setSelectedTransmission(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none"
-              >
-                <option value="All">All Transmissions</option>
-                {transmissions
-                  .filter((t) => t !== 'All')
-                  .map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-              </select>
-            </div>
+            {/* Body Type (shown only when inventory defines multiple types) */}
+            {bodyTypes.length > 1 && (
+              <div>
+                <label className="text-[10px] font-mono uppercase font-bold text-slate-600 block mb-1">
+                  Body Type
+                </label>
+                <select
+                  value={selectedBodyType}
+                  onChange={(e) => setSelectedBodyType(e.target.value)}
+                  className="w-full min-h-[38px] px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:bg-white focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="All">All Body Types</option>
+                  {bodyTypes
+                    .filter((bt) => bt !== 'All')
+                    .map((bt) => (
+                      <option key={bt} value={bt}>
+                        {bt}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
 
-            {/* Fuel Type */}
-            <div>
-              <label className="text-[10px] font-mono uppercase font-bold text-slate-600 block mb-1">
-                Fuel
-              </label>
-              <select
-                value={selectedFuel}
-                onChange={(e) => setSelectedFuel(e.target.value)}
-                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none"
-              >
-                <option value="All">All Fuels</option>
-                {fuels
-                  .filter((f) => f !== 'All')
-                  .map((f) => (
-                    <option key={f} value={f}>
-                      {f}
-                    </option>
-                  ))}
-              </select>
-            </div>
+            {/* Transmission (shown only when inventory defines values) */}
+            {transmissions.length > 1 && (
+              <div>
+                <label className="text-[10px] font-mono uppercase font-bold text-slate-600 block mb-1">
+                  Transmission
+                </label>
+                <select
+                  value={selectedTransmission}
+                  onChange={(e) => setSelectedTransmission(e.target.value)}
+                  className="w-full min-h-[38px] px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:bg-white focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="All">All Transmissions</option>
+                  {transmissions
+                    .filter((t) => t !== 'All')
+                    .map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+
+            {/* Fuel Type (shown only when inventory defines values) */}
+            {fuels.length > 1 && (
+              <div>
+                <label className="text-[10px] font-mono uppercase font-bold text-slate-600 block mb-1">
+                  Fuel
+                </label>
+                <select
+                  value={selectedFuel}
+                  onChange={(e) => setSelectedFuel(e.target.value)}
+                  className="w-full min-h-[38px] px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:bg-white focus:border-amber-500 focus:outline-none"
+                >
+                  <option value="All">All Fuels</option>
+                  {fuels
+                    .filter((f) => f !== 'All')
+                    .map((f) => (
+                      <option key={f} value={f}>
+                        {f}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
 
             {/* Availability Status */}
             <div>
@@ -597,7 +651,7 @@ export default function BrowseCarsPage({
               <select
                 value={selectedStatus}
                 onChange={(e) => setSelectedStatus(e.target.value as any)}
-                className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:outline-none"
+                className="w-full min-h-[38px] px-2.5 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800 focus:bg-white focus:border-amber-500 focus:outline-none"
               >
                 <option value="All">All Statuses</option>
                 <option value="Available">Available Only</option>
@@ -643,7 +697,7 @@ export default function BrowseCarsPage({
                 type="button"
                 id="btn_open_filter_drawer"
                 onClick={() => setIsFilterDrawerOpen(true)}
-                className="lg:hidden inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition-all shadow-sm cursor-pointer"
+                className="lg:hidden inline-flex items-center gap-2 min-h-[44px] px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer"
               >
                 <SlidersHorizontal size={14} className="text-amber-400" />
                 <span>Filters & Details</span>
@@ -658,7 +712,7 @@ export default function BrowseCarsPage({
                 <button
                   type="button"
                   onClick={handleResetFilters}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs text-amber-900 bg-amber-50 hover:bg-amber-100 font-bold rounded-xl border border-amber-200 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 min-h-[38px] px-3 py-1.5 text-xs text-amber-900 bg-amber-50 hover:bg-amber-100 font-semibold rounded-lg border border-amber-200 transition-colors cursor-pointer"
                 >
                   <RefreshCw size={12} />
                   <span>Reset ({activeFiltersCount})</span>
@@ -721,6 +775,16 @@ export default function BrowseCarsPage({
                   <X size={12} className="text-slate-500" />
                 </button>
               )}
+              {selectedDutyStatus !== 'All' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedDutyStatus('All')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium cursor-pointer transition-colors"
+                >
+                  <span>Duty: {selectedDutyStatus}</span>
+                  <X size={12} className="text-slate-500" />
+                </button>
+              )}
               {selectedLocation !== 'All' && (
                 <button
                   type="button"
@@ -728,6 +792,26 @@ export default function BrowseCarsPage({
                   className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium cursor-pointer transition-colors"
                 >
                   <span>Location: {selectedLocation}</span>
+                  <X size={12} className="text-slate-500" />
+                </button>
+              )}
+              {selectedTransmission !== 'All' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedTransmission('All')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium cursor-pointer transition-colors"
+                >
+                  <span>Transmission: {selectedTransmission}</span>
+                  <X size={12} className="text-slate-500" />
+                </button>
+              )}
+              {selectedFuel !== 'All' && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedFuel('All')}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium cursor-pointer transition-colors"
+                >
+                  <span>Fuel: {selectedFuel}</span>
                   <X size={12} className="text-slate-500" />
                 </button>
               )}
@@ -778,7 +862,7 @@ export default function BrowseCarsPage({
                 <button
                   type="button"
                   onClick={() => setVisibleLimit((prev) => prev + PAGE_BATCH_SIZE)}
-                  className="inline-flex items-center justify-center gap-2 px-7 min-h-[44px] py-3 rounded-xl bg-slate-900 hover:bg-amber-500 text-white hover:text-slate-950 text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center gap-2 px-7 min-h-[44px] py-3 rounded-lg bg-slate-900 hover:bg-amber-500 text-white hover:text-slate-950 text-xs sm:text-sm font-bold transition-colors cursor-pointer"
                 >
                   <span>Load More Vehicles ({filteredVehicles.length - visibleLimit} remaining)</span>
                 </button>
@@ -787,9 +871,9 @@ export default function BrowseCarsPage({
           </>
         ) : (
           /* Empty State */
-          <div className="mt-12 p-10 sm:p-14 bg-white rounded-3xl border border-slate-200 text-center max-w-2xl mx-auto shadow-sm space-y-6">
-            <div className="w-16 h-16 rounded-2xl bg-amber-500/10 text-amber-700 flex items-center justify-center mx-auto">
-              <Car size={32} />
+          <div className="mt-12 p-10 sm:p-14 bg-white rounded-xl border border-slate-200 text-center max-w-2xl mx-auto space-y-6">
+            <div className="w-14 h-14 rounded-xl bg-amber-500/10 text-amber-700 flex items-center justify-center mx-auto">
+              <Car size={28} />
             </div>
 
             <div className="space-y-2">
@@ -797,7 +881,7 @@ export default function BrowseCarsPage({
                 No matching vehicles found
               </h3>
               <p className="text-slate-600 text-sm font-light leading-relaxed">
-                We couldn't find vehicles matching all selected filters. However, as vehicle consultants, we can source vehicles beyond our current listed inventory.
+                We couldn&apos;t find vehicles matching all selected filters. As vehicle consultants, we can source vehicles beyond our current listed inventory.
               </p>
             </div>
 
@@ -805,14 +889,14 @@ export default function BrowseCarsPage({
               <button
                 type="button"
                 onClick={onFindMyCar}
-                className="px-6 py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm rounded-xl transition-all shadow-md cursor-pointer"
+                className="min-h-[44px] px-6 py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-sm rounded-lg transition-colors cursor-pointer"
               >
-                Tell Us What You Need (Find My Car)
+                Tell Us What You Need
               </button>
               <button
                 type="button"
                 onClick={handleResetFilters}
-                className="px-6 py-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-sm rounded-xl transition-all cursor-pointer"
+                className="min-h-[44px] px-6 py-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-sm rounded-lg transition-colors cursor-pointer"
               >
                 Reset All Filters
               </button>
@@ -834,7 +918,8 @@ export default function BrowseCarsPage({
               <button
                 type="button"
                 onClick={() => setIsFilterDrawerOpen(false)}
-                className="p-2 rounded-xl bg-slate-800 text-slate-300 hover:text-white"
+                aria-label="Close filters"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg bg-slate-800 text-slate-300 hover:text-white cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -924,7 +1009,7 @@ export default function BrowseCarsPage({
                       key={c}
                       type="button"
                       onClick={() => setSelectedCondition(c)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
+                      className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
                         selectedCondition === c
                           ? 'bg-amber-500 text-slate-950 border-amber-500 font-bold'
                           : 'bg-slate-50 text-slate-700 border-slate-200'
@@ -936,28 +1021,53 @@ export default function BrowseCarsPage({
                 </div>
               </div>
 
-              {/* Body Type */}
+              {/* Duty Status */}
               <div className="space-y-3">
                 <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-600">
-                  Body Type
+                  Duty Status
                 </h4>
                 <div className="flex flex-wrap gap-2">
-                  {bodyTypes.map((bt) => (
+                  {(dutyStatuses.length > 1 ? dutyStatuses : ['All', 'Duty Paid', 'Duty Not Paid']).map((d) => (
                     <button
-                      key={bt}
+                      key={d}
                       type="button"
-                      onClick={() => setSelectedBodyType(bt)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
-                        selectedBodyType === bt
+                      onClick={() => setSelectedDutyStatus(d)}
+                      className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                        selectedDutyStatus === d
                           ? 'bg-amber-500 text-slate-950 border-amber-500 font-bold'
                           : 'bg-slate-50 text-slate-700 border-slate-200'
                       }`}
                     >
-                      {bt}
+                      {d}
                     </button>
                   ))}
                 </div>
               </div>
+
+              {/* Body Type (shown only when inventory defines values) */}
+              {bodyTypes.length > 1 && (
+                <div className="space-y-3">
+                  <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-600">
+                    Body Type
+                  </h4>
+                  <div className="flex flex-wrap gap-2">
+                    {bodyTypes.map((bt) => (
+                      <button
+                        key={bt}
+                        type="button"
+                        onClick={() => setSelectedBodyType(bt)}
+                        className={`min-h-[40px] px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+                          selectedBodyType === bt
+                            ? 'bg-amber-500 text-slate-950 border-amber-500 font-bold'
+                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        {bt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Location */}
               <div className="space-y-3">
@@ -967,7 +1077,7 @@ export default function BrowseCarsPage({
                 <select
                   value={selectedLocation}
                   onChange={(e) => setSelectedLocation(e.target.value)}
-                  className="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-semibold text-slate-800"
+                  className="w-full min-h-[44px] px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm font-semibold text-slate-800"
                 >
                   <option value="All">All Locations</option>
                   {locations
@@ -980,47 +1090,53 @@ export default function BrowseCarsPage({
                 </select>
               </div>
 
-              {/* Transmission & Fuel */}
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-600 mb-2">
-                    Transmission
-                  </h4>
-                  <select
-                    value={selectedTransmission}
-                    onChange={(e) => setSelectedTransmission(e.target.value)}
-                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800"
-                  >
-                    <option value="All">All</option>
-                    {transmissions
-                      .filter((t) => t !== 'All')
-                      .map((t) => (
-                        <option key={t} value={t}>
-                          {t}
-                        </option>
-                      ))}
-                  </select>
+              {/* Transmission & Fuel (shown only when inventory defines values) */}
+              {(transmissions.length > 1 || fuels.length > 1) && (
+                <div className="grid grid-cols-2 gap-3">
+                  {transmissions.length > 1 && (
+                    <div>
+                      <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-600 mb-2">
+                        Transmission
+                      </h4>
+                      <select
+                        value={selectedTransmission}
+                        onChange={(e) => setSelectedTransmission(e.target.value)}
+                        className="w-full min-h-[44px] px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800"
+                      >
+                        <option value="All">All</option>
+                        {transmissions
+                          .filter((t) => t !== 'All')
+                          .map((t) => (
+                            <option key={t} value={t}>
+                              {t}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
+                  {fuels.length > 1 && (
+                    <div>
+                      <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-600 mb-2">
+                        Fuel
+                      </h4>
+                      <select
+                        value={selectedFuel}
+                        onChange={(e) => setSelectedFuel(e.target.value)}
+                        className="w-full min-h-[44px] px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800"
+                      >
+                        <option value="All">All</option>
+                        {fuels
+                          .filter((f) => f !== 'All')
+                          .map((f) => (
+                            <option key={f} value={f}>
+                              {f}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
-                <div>
-                  <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-600 mb-2">
-                    Fuel
-                  </h4>
-                  <select
-                    value={selectedFuel}
-                    onChange={(e) => setSelectedFuel(e.target.value)}
-                    className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium text-slate-800"
-                  >
-                    <option value="All">All</option>
-                    {fuels
-                      .filter((f) => f !== 'All')
-                      .map((f) => (
-                        <option key={f} value={f}>
-                          {f}
-                        </option>
-                      ))}
-                  </select>
-                </div>
-              </div>
+              )}
 
               {/* Availability Status */}
               <div className="space-y-3">
@@ -1038,7 +1154,7 @@ export default function BrowseCarsPage({
                       key={st.id}
                       type="button"
                       onClick={() => setSelectedStatus(st.id as any)}
-                      className={`px-3 py-2 rounded-xl text-xs font-semibold text-center border transition-all ${
+                      className={`min-h-[44px] px-3 py-2 rounded-lg text-xs font-semibold text-center border transition-colors ${
                         selectedStatus === st.id
                           ? 'bg-slate-900 text-amber-400 border-slate-900 font-bold'
                           : 'bg-slate-50 text-slate-700 border-slate-200'
@@ -1056,14 +1172,14 @@ export default function BrowseCarsPage({
               <button
                 type="button"
                 onClick={handleResetFilters}
-                className="flex-1 py-3 bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 font-bold text-xs rounded-xl"
+                className="flex-1 min-h-[44px] py-3 bg-white border border-slate-200 hover:bg-slate-100 text-slate-800 font-bold text-xs rounded-lg cursor-pointer"
               >
                 Reset All
               </button>
               <button
                 type="button"
                 onClick={() => setIsFilterDrawerOpen(false)}
-                className="flex-2 py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-extrabold text-xs rounded-xl shadow-md"
+                className="flex-[2] min-h-[44px] py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs rounded-lg cursor-pointer"
               >
                 Show {filteredVehicles.length} Vehicles
               </button>

@@ -71,10 +71,10 @@ export default function WhyChooseUs({ websiteContent, onLearnMore }: WhyChooseUs
             const Icon = icons[index % icons.length];
             return (
               <Reveal key={index} delay={index * 0.05}>
-                <div className="h-full relative rounded-2xl border border-slate-200/80 bg-slate-50/60 p-6 sm:p-7 hover:shadow-md hover:bg-white hover:border-amber-300 transition-all flex flex-col justify-between">
+                <div className="h-full relative rounded-xl border border-slate-200 bg-slate-50/60 p-6 sm:p-7 hover:bg-white hover:border-slate-300 transition-colors flex flex-col justify-between">
                   <div>
-                    <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-amber-500/10 text-amber-600 mb-4">
-                      <Icon size={22} className="stroke-[2.2]" />
+                    <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-amber-500/10 text-amber-700 mb-4">
+                      <Icon size={20} className="stroke-[2]" />
                     </div>
                     <h3 className="text-base sm:text-lg font-bold font-display text-slate-950 leading-snug">
                       {pillar.title}
@@ -90,7 +90,7 @@ export default function WhyChooseUs({ websiteContent, onLearnMore }: WhyChooseUs
         </div>
 
         <Reveal delay={0.1}>
-          <div className="mt-10 flex flex-col sm:flex-row items-center justify-between gap-4 p-6 rounded-2xl bg-slate-900 text-white">
+          <div className="mt-10 flex flex-col sm:flex-row items-center justify-between gap-4 p-6 rounded-xl bg-slate-950 text-white border border-slate-800">
             <div className="space-y-1 text-center sm:text-left">
               <h3 className="font-display text-base font-bold text-white">
                 Want to see how our vehicle consultancy works step by step?
@@ -102,7 +102,7 @@ export default function WhyChooseUs({ websiteContent, onLearnMore }: WhyChooseUs
             <button
               type="button"
               onClick={onLearnMore}
-              className="inline-flex items-center gap-2 px-5 min-h-[44px] py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition-all active:scale-95 cursor-pointer shrink-0 whitespace-nowrap"
+              className="inline-flex items-center gap-2 px-5 min-h-[44px] py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition-colors active:scale-[0.98] cursor-pointer shrink-0 whitespace-nowrap"
             >
               <span>Learn How We Work</span>
               <ArrowRight size={14} />

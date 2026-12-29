@@ -141,7 +141,7 @@ export default function Header({
   return (
     <header
       id="site_header"
-      className="sticky top-0 z-50 w-full bg-slate-950/95 text-white border-b border-slate-800/90 backdrop-blur-md"
+      className="sticky top-0 z-50 w-full bg-slate-950/95 text-white border-b border-slate-800/80 backdrop-blur-md"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="flex h-16 items-center justify-between gap-4 lg:gap-6">
@@ -149,25 +149,25 @@ export default function Header({
           <a
             href="/"
             onClick={(e) => handleNavClick('home', e)}
-            className="font-display font-black text-xl sm:text-2xl tracking-tight text-white whitespace-nowrap shrink-0 select-none"
+            className="font-display font-extrabold text-xl tracking-tight text-white whitespace-nowrap shrink-0 select-none"
           >
             Jite Auto <span className="text-amber-400">Deals</span>
           </a>
 
           {/* Zone 2: Multi-page desktop navigation */}
-          <nav className="hidden lg:flex items-center gap-4 xl:gap-5" aria-label="Primary navigation">
+          <nav className="hidden lg:flex items-center gap-5 xl:gap-6" aria-label="Primary navigation">
             <a
               href="/"
               id="nav_link_home"
               onClick={(e) => handleNavClick('home', e)}
-              className={`relative py-2 text-[13px] xl:text-sm font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap shrink-0 ${
-                currentTab === 'home' ? 'text-amber-400 font-semibold' : 'text-slate-300 hover:text-white'
+              className={`relative py-2 text-[13px] xl:text-sm font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
+                currentTab === 'home' ? 'text-white font-semibold' : 'text-slate-300 hover:text-white'
               }`}
             >
               <span>Home</span>
               <span
                 aria-hidden="true"
-                className={`absolute left-0 right-0 bottom-0 h-0.5 bg-amber-400 transition-transform duration-200 origin-left ${
+                className={`absolute left-0 right-0 bottom-0 h-[2px] bg-amber-500 transition-transform duration-200 origin-left ${
                   currentTab === 'home' ? 'scale-x-100' : 'scale-x-0'
                 }`}
               />
@@ -179,14 +179,14 @@ export default function Header({
               onClick={(e) => handleNavClick('browse', e)}
               onMouseEnter={() => handlePrefetchTab('browse')}
               onTouchStart={() => handlePrefetchTab('browse')}
-              className={`relative py-2 text-[13px] xl:text-sm font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap shrink-0 ${
-                currentTab === 'browse' ? 'text-amber-400 font-semibold' : 'text-slate-300 hover:text-white'
+              className={`relative py-2 text-[13px] xl:text-sm font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
+                currentTab === 'browse' ? 'text-white font-semibold' : 'text-slate-300 hover:text-white'
               }`}
             >
               <span>Inventory</span>
               <span
                 aria-hidden="true"
-                className={`absolute left-0 right-0 bottom-0 h-0.5 bg-amber-400 transition-transform duration-200 origin-left ${
+                className={`absolute left-0 right-0 bottom-0 h-[2px] bg-amber-500 transition-transform duration-200 origin-left ${
                   currentTab === 'browse' ? 'scale-x-100' : 'scale-x-0'
                 }`}
               />
@@ -209,26 +209,26 @@ export default function Header({
                 aria-expanded={isSourcingMenuOpen}
                 aria-haspopup="true"
                 onClick={() => setIsSourcingMenuOpen((prev) => !prev)}
-                className={`relative inline-flex items-center gap-1 py-2 text-[13px] xl:text-sm font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap shrink-0 ${
-                  isSourcingActive ? 'text-amber-400 font-semibold' : 'text-slate-300 hover:text-white'
+                className={`relative inline-flex items-center gap-1 py-2 text-[13px] xl:text-sm font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
+                  isSourcingActive ? 'text-white font-semibold' : 'text-slate-300 hover:text-white'
                 }`}
               >
                 <span>Sourcing</span>
                 <ChevronDown
                   size={14}
-                  className={`transition-transform duration-200 ${isSourcingMenuOpen ? 'rotate-180' : ''}`}
+                  className={`transition-transform duration-150 ${isSourcingMenuOpen ? 'rotate-180' : ''}`}
                 />
                 <span
                   aria-hidden="true"
-                  className={`absolute left-0 right-0 bottom-0 h-0.5 bg-amber-400 transition-transform duration-200 origin-left ${
+                  className={`absolute left-0 right-0 bottom-0 h-[2px] bg-amber-500 transition-transform duration-200 origin-left ${
                     isSourcingActive ? 'scale-x-100' : 'scale-x-0'
                   }`}
                 />
               </button>
 
               {isSourcingMenuOpen && (
-                <div className="absolute left-0 top-full pt-2 w-64 z-50">
-                  <div className="rounded-2xl bg-slate-900 border border-slate-800 shadow-2xl p-2 space-y-1">
+                <div className="absolute left-0 top-full pt-2 w-72 z-50">
+                  <div className="rounded-xl bg-slate-900 border border-slate-800 shadow-2xl p-1.5 space-y-0.5">
                     {sourcingItems.map((sub) => {
                       const SubIcon = sub.icon;
                       const isSubActive = currentTab === sub.id;
@@ -239,16 +239,16 @@ export default function Header({
                           id={`nav_link_${sub.id}`}
                           onClick={(e) => handleNavClick(sub.id, e)}
                           onMouseEnter={() => handlePrefetchTab(sub.id)}
-                          className={`flex items-start gap-3 p-3 rounded-xl transition-colors ${
+                          className={`flex items-start gap-3 p-3 rounded-lg transition-colors ${
                             isSubActive
-                              ? 'bg-amber-500/15 text-amber-400'
-                              : 'text-slate-200 hover:bg-slate-800 hover:text-white'
+                              ? 'bg-slate-800 text-amber-400'
+                              : 'text-slate-200 hover:bg-slate-800/80 hover:text-white'
                           }`}
                         >
                           <SubIcon size={16} className="text-amber-400 shrink-0 mt-0.5" />
                           <div>
-                            <div className="text-xs font-bold leading-none">{sub.label}</div>
-                            <div className="text-[11px] text-slate-400 mt-1 font-light leading-snug">
+                            <div className="text-xs font-semibold leading-none">{sub.label}</div>
+                            <div className="text-[11px] text-slate-400 mt-1.5 leading-snug">
                               {sub.description}
                             </div>
                           </div>
@@ -270,16 +270,16 @@ export default function Header({
                   onClick={(e) => handleNavClick(item.id, e)}
                   onMouseEnter={() => handlePrefetchTab(item.id)}
                   onTouchStart={() => handlePrefetchTab(item.id)}
-                  className={`relative py-2 text-[13px] xl:text-sm font-medium transition-colors duration-200 cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`relative py-2 text-[13px] xl:text-sm font-medium transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0 ${
                     isActive
-                      ? 'text-amber-400 font-semibold'
+                      ? 'text-white font-semibold'
                       : 'text-slate-300 hover:text-white'
                   }`}
                 >
                   <span>{item.label}</span>
                   <span
                     aria-hidden="true"
-                    className={`absolute left-0 right-0 bottom-0 h-0.5 bg-amber-400 transition-transform duration-200 origin-left ${
+                    className={`absolute left-0 right-0 bottom-0 h-[2px] bg-amber-500 transition-transform duration-200 origin-left ${
                       isActive ? 'scale-x-100' : 'scale-x-0'
                     }`}
                   />
@@ -296,23 +296,23 @@ export default function Header({
               onClick={onOpenConsultation}
               onMouseEnter={handlePrefetchConsultant}
               onTouchStart={handlePrefetchConsultant}
-              className="inline-flex items-center gap-2 bg-amber-500 hover:bg-amber-400 active:scale-95 text-slate-950 px-4 py-2 rounded-xl text-xs font-extrabold transition-all duration-200 cursor-pointer select-none whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 px-4 py-2.5 min-h-[40px] rounded-lg text-xs font-bold transition-colors duration-150 cursor-pointer select-none whitespace-nowrap shrink-0"
             >
               <MessageSquare size={14} />
               <span>Talk to a Consultant</span>
             </button>
           </div>
 
-          {/* Mobile Controls */}
-          <div className="flex lg:hidden items-center gap-2 shrink-0">
+          {/* Mobile Controls (>= 44px touch targets) */}
+          <div className="flex lg:hidden items-center gap-1.5 shrink-0">
             <a
               href={phoneCallUrl}
               id="header_mobile_quick_call"
-              className="flex items-center justify-center w-10 h-10 rounded-xl bg-slate-900 border border-slate-800 text-amber-400 active:scale-90 transition-all"
+              className="flex items-center justify-center w-11 h-11 rounded-lg bg-slate-900 border border-slate-800 text-amber-400 active:scale-95 transition-transform"
               title={`Call ${phoneDisplay}`}
               aria-label="Call Jite Auto Deals"
             >
-              <Phone size={15} />
+              <Phone size={16} />
             </a>
 
             <button
@@ -321,9 +321,9 @@ export default function Header({
               onClick={onOpenConsultation}
               onTouchStart={handlePrefetchConsultant}
               aria-label="Talk to a Jite Auto Deals consultant"
-              className="flex items-center gap-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 px-3 min-h-[40px] rounded-xl text-xs font-extrabold whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex items-center gap-1.5 bg-amber-500 hover:bg-amber-400 text-slate-950 px-3 min-h-[44px] rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <MessageSquare size={13} />
+              <MessageSquare size={14} />
               <span>Consult</span>
             </button>
 
@@ -331,7 +331,7 @@ export default function Header({
               type="button"
               id="mobile_menu_toggle"
               onClick={() => setIsOpen(!isOpen)}
-              className="inline-flex items-center justify-center rounded-xl w-10 h-10 text-slate-300 hover:bg-slate-900 hover:text-white focus:outline-none transition-colors cursor-pointer"
+              className="inline-flex items-center justify-center rounded-lg w-11 h-11 text-slate-300 hover:bg-slate-900 hover:text-white focus:outline-none transition-colors cursor-pointer"
               aria-expanded={isOpen}
               aria-label="Toggle Navigation Menu"
             >

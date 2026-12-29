@@ -95,14 +95,15 @@ export default function ConsultantModal({ isOpen, onClose, vehicle, businessSett
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm overflow-y-auto">
       <div
-        className="relative w-full max-w-lg bg-white rounded-3xl p-6 sm:p-8 shadow-2xl border border-slate-200 my-8"
+        className="relative w-full max-w-lg bg-white rounded-2xl p-6 sm:p-8 shadow-2xl border border-slate-200 my-8"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Close Button */}
         <button
           type="button"
           onClick={handleReset}
-          className="absolute top-5 right-5 w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer"
+          aria-label="Close"
+          className="absolute top-5 right-5 min-w-[40px] min-h-[40px] rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900 flex items-center justify-center transition-colors cursor-pointer"
         >
           <X size={18} />
         </button>
@@ -148,7 +149,7 @@ export default function ConsultantModal({ isOpen, onClose, vehicle, businessSett
             <form onSubmit={handleSubmit} className="mt-5 space-y-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                  Full Name <span className="text-emerald-600">*</span>
+                  Full Name <span className="text-amber-700">*</span>
                 </label>
                 <input
                   type="text"
@@ -156,13 +157,13 @@ export default function ConsultantModal({ isOpen, onClose, vehicle, businessSett
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="e.g. Ibrahim Lawal"
-                  className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none transition-all"
+                  className="w-full min-h-[44px] px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-900 focus:bg-white focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 focus:outline-none transition-colors"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                  Phone / WhatsApp Number <span className="text-emerald-600">*</span>
+                  Phone / WhatsApp Number <span className="text-amber-700">*</span>
                 </label>
                 <input
                   type="tel"
@@ -170,7 +171,7 @@ export default function ConsultantModal({ isOpen, onClose, vehicle, businessSett
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="e.g. 0818 082 3197"
-                  className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none transition-all font-mono"
+                  className="w-full min-h-[44px] px-4 py-3 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-900 focus:bg-white focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 focus:outline-none transition-colors font-mono"
                 />
               </div>
 
@@ -213,7 +214,7 @@ export default function ConsultantModal({ isOpen, onClose, vehicle, businessSett
                   value={message}
                   onChange={(e) => setMessage(e.target.value)}
                   placeholder="e.g. Is this vehicle currently in Abuja or Lagos? Can I inspect tomorrow?"
-                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm text-slate-900 focus:bg-white focus:border-emerald-500 focus:ring-2 focus:ring-emerald-500/20 focus:outline-none transition-all"
+                  className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-lg text-sm text-slate-900 focus:bg-white focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20 focus:outline-none transition-colors"
                 />
               </div>
 
@@ -221,9 +222,9 @@ export default function ConsultantModal({ isOpen, onClose, vehicle, businessSett
                 <button
                   type="submit"
                   id="consultant_modal_submit_button"
-                  className="w-full flex items-center justify-center gap-2.5 py-4 px-6 bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold rounded-2xl text-base shadow-lg shadow-emerald-950/20 transition-all cursor-pointer group"
+                  className="w-full min-h-[48px] flex items-center justify-center gap-2.5 py-3.5 px-6 bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-bold rounded-lg text-base transition-colors cursor-pointer group"
                 >
-                  <MessageSquare size={18} className="group-hover:scale-110 transition-transform" />
+                  <MessageSquare size={18} />
                   <span>Start Consultation on WhatsApp</span>
                 </button>
               </div>
@@ -262,7 +263,7 @@ export default function ConsultantModal({ isOpen, onClose, vehicle, businessSett
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={handleReset}
-                className="w-full inline-flex items-center justify-center gap-2 py-3.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-xl text-sm transition-all shadow-md"
+                className="w-full min-h-[46px] inline-flex items-center justify-center gap-2 py-3.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg text-sm transition-colors"
               >
                 <MessageSquare size={16} />
                 <span>Open WhatsApp Chat Now</span>

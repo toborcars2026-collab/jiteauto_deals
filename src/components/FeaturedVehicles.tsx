@@ -45,18 +45,18 @@ export default function FeaturedVehicles({
       : activeVehicles.length;
 
   return (
-    <section id="featured_vehicles_section" className="py-18 sm:py-22 bg-slate-50 border-b border-slate-200/80">
+    <section id="featured_vehicles_section" className="py-16 sm:py-20 lg:py-24 bg-slate-50 border-b border-slate-200/80">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <Reveal>
-          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-8 border-b border-slate-200">
-            <div className="space-y-2 max-w-3xl">
-              <p className="text-xs font-mono font-semibold uppercase tracking-[0.18em] text-amber-700">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-5 pb-8 border-b border-slate-200">
+            <div className="space-y-2.5 max-w-2xl">
+              <p className="text-[11px] font-mono font-semibold uppercase tracking-[0.2em] text-amber-700">
                 {eyebrow}
               </p>
-              <h2 className="font-display text-3xl sm:text-4xl font-extrabold tracking-tight text-slate-950">
+              <h2 className="font-display text-2xl sm:text-3xl lg:text-[2.25rem] font-extrabold tracking-tight text-slate-950 leading-tight">
                 {headline}
               </h2>
-              <p className="text-slate-600 text-sm sm:text-base font-light leading-relaxed">
+              <p className="text-slate-600 text-sm sm:text-base leading-relaxed">
                 {subheadline}
               </p>
             </div>
@@ -65,16 +65,16 @@ export default function FeaturedVehicles({
               type="button"
               id="featured_btn_view_all_top"
               onClick={handleViewAll}
-              className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-bold transition-all shadow-sm active:scale-95 cursor-pointer self-start md:self-auto whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2.5 rounded-lg bg-slate-950 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold transition-colors active:scale-[0.98] cursor-pointer self-start md:self-auto whitespace-nowrap shrink-0 tabular-nums"
             >
-              <span>Browse All Available Vehicles</span>
-              <ArrowRight size={16} className="text-amber-400" />
+              <span>View All Vehicles ({displayActiveCount})</span>
+              <ArrowRight size={15} className="text-amber-400" />
             </button>
           </div>
         </Reveal>
 
         {featuredList.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8 mt-10">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-7 mt-10">
             {featuredList.map((vehicle, idx) => (
               <Reveal key={vehicle.id} delay={idx < 3 ? 0 : 0.04}>
                 <VehicleCard
@@ -87,11 +87,11 @@ export default function FeaturedVehicles({
             ))}
           </div>
         ) : (
-          <div className="mt-10 p-8 sm:p-10 rounded-2xl bg-white border border-slate-200 text-center max-w-2xl mx-auto space-y-3">
+          <div className="mt-10 p-8 sm:p-10 rounded-xl bg-white border border-slate-200 text-center max-w-2xl mx-auto space-y-3">
             <h3 className="font-display text-xl font-bold text-slate-950">
               {sec?.featuredEmptyTitle || 'New Partner Vehicles Being Updated'}
             </h3>
-            <p className="text-sm text-slate-600 font-light">
+            <p className="text-sm text-slate-600 leading-relaxed">
               {sec?.featuredEmptyMessage ||
                 'Tell us your preferred vehicle, model year, and realistic budget—our consultancy desk sources options beyond what is currently displayed here.'}
             </p>
@@ -99,17 +99,17 @@ export default function FeaturedVehicles({
         )}
 
         {/* Bottom Actions */}
-        <div className="mt-12 flex flex-col sm:flex-row items-center justify-center gap-3 sm:gap-4">
+        <div className="mt-12 flex flex-col sm:flex-row items-center justify-center gap-3">
           <button
             type="button"
             id="featured_btn_view_all_bottom"
             onClick={handleViewAll}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-3 min-h-[48px] px-8 py-3.5 bg-slate-950 hover:bg-amber-500 text-white hover:text-slate-950 font-bold rounded-2xl transition-all shadow-lg hover:shadow-xl active:scale-95 cursor-pointer group"
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 min-h-[48px] px-7 py-3 bg-slate-950 hover:bg-slate-800 text-white font-semibold rounded-lg transition-colors active:scale-[0.98] cursor-pointer group tabular-nums"
           >
-            <span className="text-sm sm:text-base tabular-nums">
-              Browse Available Vehicles ({displayActiveCount})
+            <span className="text-sm">
+              Browse Full Inventory ({displayActiveCount})
             </span>
-            <ArrowRight size={18} className="text-amber-400 group-hover:text-slate-950 group-hover:translate-x-1 transition-all" />
+            <ArrowRight size={16} className="text-amber-400 group-hover:translate-x-1 transition-transform" />
           </button>
 
           {onFindMyCar && (
@@ -117,10 +117,10 @@ export default function FeaturedVehicles({
               type="button"
               id="featured_btn_find_my_car"
               onClick={onFindMyCar}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3.5 bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 font-bold rounded-2xl text-sm transition-all cursor-pointer"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 font-semibold rounded-lg text-sm transition-colors cursor-pointer"
             >
-              <Search size={16} className="text-amber-700" />
-              <span>Can't Find Your Spec? Request Sourcing</span>
+              <Search size={15} className="text-amber-700" />
+              <span>Request Custom Sourcing</span>
             </button>
           )}
         </div>

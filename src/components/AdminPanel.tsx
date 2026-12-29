@@ -493,14 +493,11 @@ export default function AdminPanel({ vehicles, setVehicles, onCancel }: AdminPan
       >
         <div
           id="admin-login-card"
-          className="w-full max-w-md bg-[#0b1221] border border-blue-900/50 rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6 relative overflow-hidden"
+          className="w-full max-w-md bg-[#0b1221] border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-6 relative overflow-hidden"
         >
-          <div className="absolute -top-24 -right-24 w-52 h-52 bg-blue-600/15 rounded-full blur-3xl pointer-events-none" />
-          <div className="absolute -bottom-24 -left-24 w-48 h-48 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
-
           <div className="text-center space-y-2.5 relative">
-            <div className="mx-auto w-14 h-14 rounded-2xl bg-blue-950/80 border border-amber-500/35 flex items-center justify-center text-amber-400">
-              <Lock size={24} />
+            <div className="mx-auto w-12 h-12 rounded-xl bg-slate-900 border border-amber-500/30 flex items-center justify-center text-amber-400">
+              <Lock size={22} />
             </div>
             <div>
               <p className="text-[11px] uppercase tracking-[0.22em] text-amber-400 font-mono font-bold">

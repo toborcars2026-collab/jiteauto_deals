@@ -340,7 +340,7 @@ export default function Hero({
   return (
     <section
       id="hero_section"
-      className="relative bg-slate-950 text-white overflow-hidden pt-10 pb-14 sm:pt-14 sm:pb-18 lg:pt-18 lg:pb-24 border-b border-slate-800"
+      className="relative bg-slate-950 text-white overflow-hidden pt-10 pb-14 sm:pt-14 sm:pb-16 lg:pt-16 lg:pb-20 border-b border-slate-800/80"
     >
       {/* Architectural Showroom Backdrop with Measured Scrim */}
       <div
@@ -355,47 +355,44 @@ export default function Hero({
           decoding="async"
           fetchPriority="low"
           referrerPolicy="no-referrer"
-          className="w-full h-[115%] object-cover object-center opacity-35 will-change-transform"
+          className="w-full h-[115%] object-cover object-center opacity-28 will-change-transform"
           style={{
             transform: `translate3d(0, ${-scrollParallaxY}px, 0)`,
           }}
         />
-        <div className="absolute inset-0 bg-gradient-to-r from-slate-950 via-slate-950/90 to-slate-950/55" />
-        <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-slate-950/60" />
-        {!lowPowerMode && (
-          <div className="absolute top-0 right-1/4 w-[28rem] h-[28rem] bg-amber-500/10 rounded-full blur-3xl" />
-        )}
+        <div className="absolute inset-0 bg-gradient-to-r from-slate-950 via-slate-950/92 to-slate-950/65" />
+        <div className="absolute inset-0 bg-gradient-to-t from-slate-950 via-transparent to-slate-950/50" />
       </div>
 
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 relative z-10">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
           {/* Left Column: Clear Consultancy Positioning & Primary CTAs */}
           <div className="lg:col-span-7 flex flex-col justify-center space-y-6">
-            <p className="text-xs font-mono font-semibold uppercase tracking-[0.2em] text-amber-400">
+            <p className="text-[11px] font-mono font-semibold uppercase tracking-[0.2em] text-amber-400">
               {eyebrow}
             </p>
 
             <h1
-              className="font-display font-black tracking-tight text-white leading-[1.08] max-w-2xl"
+              className="font-display font-extrabold tracking-tight text-white leading-[1.06] max-w-2xl"
               style={{
-                fontSize: 'clamp(2.1rem, 4.1vw, 3.6rem)',
+                fontSize: 'clamp(2.15rem, 4.1vw, 3.55rem)',
                 textWrap: 'balance',
               }}
             >
               {headline}
             </h1>
 
-            <p className="text-slate-200 text-base sm:text-lg font-light leading-relaxed max-w-2xl">
+            <p className="text-slate-300 text-base sm:text-lg leading-relaxed max-w-xl">
               {subheadline}
             </p>
 
-            {/* Primary & Secondary CTAs (Browse + Find Me a Vehicle prioritized) */}
-            <div className="flex flex-col sm:flex-row gap-3 sm:gap-4 pt-1">
+            {/* Primary & Secondary CTAs */}
+            <div className="flex flex-col sm:flex-row gap-3 pt-1">
               <button
                 type="button"
                 id="hero_btn_browse_cars"
                 onClick={onBrowseCars}
-                className="inline-flex items-center justify-center gap-2.5 min-h-[48px] px-7 py-3.5 bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-extrabold rounded-xl shadow-lg shadow-amber-500/20 text-sm tracking-wide transition-all cursor-pointer select-none whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-2.5 min-h-[48px] px-7 py-3 bg-amber-500 hover:bg-amber-400 active:scale-[0.98] text-slate-950 font-bold rounded-lg text-sm transition-colors cursor-pointer select-none whitespace-nowrap"
               >
                 <Car size={17} />
                 <span>{primaryCtaText}</span>
@@ -405,26 +402,26 @@ export default function Hero({
                 type="button"
                 id="hero_btn_find_my_car"
                 onClick={onFindMyCar}
-                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3.5 bg-slate-900/90 hover:bg-slate-800 active:scale-[0.98] text-white border border-slate-700 hover:border-amber-500/50 font-bold rounded-xl text-sm tracking-wide transition-all cursor-pointer select-none whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-2 min-h-[48px] px-6 py-3 bg-slate-900/90 hover:bg-slate-800 active:scale-[0.98] text-white border border-slate-700 hover:border-slate-500 font-semibold rounded-lg text-sm transition-colors cursor-pointer select-none whitespace-nowrap"
               >
-                <Search size={17} className="text-amber-400" />
+                <Search size={16} className="text-amber-400" />
                 <span>{secondaryCtaText}</span>
               </button>
             </div>
 
             {/* Trust Markers & Secondary Consultant Inquiry Trigger */}
-            <div className="pt-2 flex flex-wrap items-center justify-between gap-4 border-t border-slate-800/80">
-              <div className="flex flex-wrap items-center gap-y-2 gap-x-5 text-xs sm:text-sm text-slate-300 font-medium">
+            <div className="pt-4 flex flex-wrap items-center justify-between gap-4 border-t border-slate-800/80">
+              <div className="flex flex-wrap items-center gap-y-2 gap-x-5 text-xs sm:text-[13px] text-slate-300 font-medium">
                 <div className="flex items-center gap-1.5">
-                  <Check size={15} className="text-amber-400 stroke-[2.5]" />
+                  <Check size={14} className="text-amber-400 stroke-[2.5] shrink-0" />
                   <span>{trustPoint1}</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <Check size={15} className="text-amber-400 stroke-[2.5]" />
+                  <Check size={14} className="text-amber-400 stroke-[2.5] shrink-0" />
                   <span>{trustPoint2}</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  <Check size={15} className="text-amber-400 stroke-[2.5]" />
+                  <Check size={14} className="text-amber-400 stroke-[2.5] shrink-0" />
                   <span>{trustPoint3}</span>
                 </div>
               </div>
@@ -444,9 +441,9 @@ export default function Hero({
           {/* Right Column: Live Partner Availability Spotlight */}
           {activeVehicle && (
             <div className="lg:col-span-5 flex flex-col justify-center">
-              <div className="relative rounded-2xl overflow-hidden bg-slate-900/95 border border-slate-800 shadow-2xl">
+              <div className="relative rounded-xl overflow-hidden bg-slate-900 border border-slate-800 shadow-2xl">
                 <div
-                  className="relative aspect-[16/11] overflow-hidden bg-slate-950 cursor-pointer select-none"
+                  className="relative aspect-[16/10] overflow-hidden bg-slate-950 cursor-pointer select-none"
                   style={{ touchAction: 'pan-y', contain: 'layout paint' }}
                   onClick={handleImageClick}
                   onTouchStart={handleTouchStart}
@@ -466,7 +463,7 @@ export default function Hero({
                       transition:
                         isDraggingRef.current || !isTransitionEnabled
                           ? 'none'
-                          : 'transform 560ms cubic-bezier(0.16, 1, 0.3, 1)',
+                          : 'transform 520ms cubic-bezier(0.16, 1, 0.3, 1)',
                     }}
                     onTransitionEnd={handleTransitionEnd}
                   >
@@ -496,7 +493,7 @@ export default function Hero({
                               srcSet={getVehicleCardSrcSet(veh.images?.[0])}
                               sizes="(max-width: 640px) 92vw, (max-width: 1024px) 48vw, 560px"
                               width={640}
-                              height={440}
+                              height={400}
                               alt={descriptiveAlt}
                               referrerPolicy="no-referrer"
                               loading={idx === trackIndex ? 'eager' : 'lazy'}
@@ -510,20 +507,14 @@ export default function Hero({
                             />
                           )}
 
-                          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-transparent to-slate-950/20 pointer-events-none" />
-
-                          <div className="absolute top-3.5 left-3.5 z-10 pointer-events-none">
-                            <span className="px-2.5 py-1 text-[11px] font-mono font-bold uppercase tracking-wider rounded-md bg-slate-950/90 text-amber-300 border border-white/10">
-                              {veh.condition || 'Foreign Used'}
-                            </span>
-                          </div>
+                          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/60 via-transparent to-transparent pointer-events-none" />
                         </div>
                       );
                     })}
                   </div>
 
                   {count > 1 && (
-                    <div className="absolute inset-y-0 inset-x-2 flex items-center justify-between pointer-events-none z-20">
+                    <div className="absolute inset-y-0 inset-x-2.5 flex items-center justify-between pointer-events-none z-20">
                       <button
                         type="button"
                         onClick={(e) => {
@@ -531,7 +522,7 @@ export default function Hero({
                           handlePrev();
                           resetAutoPlay();
                         }}
-                        className="w-9 h-9 rounded-full bg-slate-950/75 hover:bg-slate-900 text-white flex items-center justify-center pointer-events-auto backdrop-blur-md border border-white/15 transition-transform active:scale-90 cursor-pointer"
+                        className="w-9 h-9 rounded-lg bg-slate-950/80 hover:bg-slate-900 text-white flex items-center justify-center pointer-events-auto border border-white/15 transition-colors active:scale-95 cursor-pointer"
                         aria-label="Previous vehicle"
                       >
                         <ChevronLeft size={16} />
@@ -543,7 +534,7 @@ export default function Hero({
                           handleNext();
                           resetAutoPlay();
                         }}
-                        className="w-9 h-9 rounded-full bg-slate-950/75 hover:bg-slate-900 text-white flex items-center justify-center pointer-events-auto backdrop-blur-md border border-white/15 transition-transform active:scale-90 cursor-pointer"
+                        className="w-9 h-9 rounded-lg bg-slate-950/80 hover:bg-slate-900 text-white flex items-center justify-center pointer-events-auto border border-white/15 transition-colors active:scale-95 cursor-pointer"
                         aria-label="Next vehicle"
                       >
                         <ChevronRight size={16} />
@@ -554,10 +545,10 @@ export default function Hero({
 
                 {/* Card Details */}
                 <div className="p-5 bg-slate-900 border-t border-slate-800">
-                  <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start justify-between gap-4">
                     <div className="min-w-0 flex-1">
-                      <span className="text-[11px] font-mono uppercase tracking-wider text-amber-400 font-semibold block">
-                        Partner Network Highlight
+                      <span className="text-[10px] font-mono uppercase tracking-[0.16em] text-amber-400 font-semibold block">
+                        Featured Listing
                       </span>
                       <h2
                         onClick={() => onViewVehicleDetails(activeVehicle)}
@@ -565,7 +556,7 @@ export default function Hero({
                       >
                         {activeVehicle.year} {activeVehicle.make} {activeVehicle.model}
                       </h2>
-                      <div className="flex items-center gap-2 text-xs text-slate-400 mt-1 truncate">
+                      <div className="flex items-center gap-1.5 text-xs text-slate-400 mt-1 truncate">
                         <span>{activeVehicle.condition || 'Foreign Used'}</span>
                         {activeVehicle.dutyStatus && (
                           <>
@@ -582,10 +573,10 @@ export default function Hero({
                     </div>
 
                     <div className="text-right shrink-0">
-                      <span className="text-[10px] text-slate-400 uppercase font-mono block">
-                        Asking Price
+                      <span className="text-[10px] text-slate-400 uppercase font-mono tracking-wider block">
+                        Price
                       </span>
-                      <span className="font-mono text-lg font-extrabold text-white tabular-nums">
+                      <span className="font-mono text-lg font-bold text-white tabular-nums">
                         {formatCurrency(activeVehicle.price)}
                       </span>
                     </div>
@@ -596,16 +587,16 @@ export default function Hero({
                     variant="inline"
                     theme="dark"
                     isSold={activeVehicle.status === 'Sold'}
-                    className="mt-3"
+                    className="mt-3.5"
                   />
 
-                  <div className="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-between gap-3">
+                  <div className="mt-4 pt-3.5 border-t border-slate-800/80 flex items-center justify-between gap-3">
                     <button
                       type="button"
                       onClick={() => onViewVehicleDetails(activeVehicle)}
-                      className="text-xs font-bold text-amber-400 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap"
+                      className="text-xs font-semibold text-amber-400 hover:text-amber-300 transition-colors cursor-pointer whitespace-nowrap"
                     >
-                      View Details & Book Inspection →
+                      View Details &amp; Book Inspection →
                     </button>
                     {count > 1 && (
                       <div className="flex items-center gap-1.5">
@@ -617,10 +608,10 @@ export default function Hero({
                               handleDotClick(i);
                               resetAutoPlay();
                             }}
-                            className={`h-1.5 rounded-full transition-all duration-300 cursor-pointer ${
+                            className={`h-1 rounded-full transition-all duration-200 cursor-pointer ${
                               i === activeVehicleIndex
                                 ? 'w-5 bg-amber-400'
-                                : 'w-1.5 bg-slate-700 hover:bg-slate-600'
+                                : 'w-2 bg-slate-700 hover:bg-slate-600'
                             }`}
                             aria-label={`Go to slide ${i + 1}`}
                           />
