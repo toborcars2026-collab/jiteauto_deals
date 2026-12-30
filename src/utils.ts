@@ -1044,15 +1044,20 @@ export async function fetchPublicVehiclesListFast(): Promise<Vehicle[] | null> {
       const res = await fetch('/api/vehicles', {
         method: 'GET',
         credentials: 'same-origin',
+        cache: 'no-store',
         headers: { Accept: 'application/json' },
         signal: controller?.signal,
       });
       if (timeoutId !== null) window.clearTimeout(timeoutId);
-      if (!res.ok) return null;
+      if (!res.ok) {
+        console.warn('[PUBLISH] /browse fetch /api/vehicles failed', { status: res.status });
+        return null;
+      }
 
       const list = await res.json();
       if (!Array.isArray(list)) return null;
       const normalized = list.map(normalizeVehicleData);
+      console.info('[PUBLISH] /browse fetched /api/vehicles', { count: normalized.length });
       syncVehiclesCache(normalized, true);
       return normalized;
     } catch {
@@ -3437,6 +3442,7 @@ export async function saveVehicleToFirestore(vehicle: Vehicle): Promise<Vehicle>
     await loadFirebaseCore();
   const currentUser = (await waitForFirebaseAuthReady()) || auth.currentUser;
   if (currentUser) {
+    console.info('[PUBLISH] write path: firestore-client', { id: normalized.id, status: normalized.status });
     const executeFirestoreSave = async () => {
       const { doc, setDoc, getDoc } = await loadFirestore();
       const docRef = doc(db, 'vehicles', normalized.id);
@@ -3452,6 +3458,7 @@ export async function saveVehicleToFirestore(vehicle: Vehicle): Promise<Vehicle>
         ...(verifySnap.data() as Vehicle),
         id: verifySnap.id,
       });
+      console.info('[PUBLISH] firestore-client verified', { id: confirmedData.id, status: confirmedData.status });
 
       const current = getVehicles().filter((v) => v.id !== confirmedData.id);
       current.unshift(confirmedData);
@@ -3467,21 +3474,28 @@ export async function saveVehicleToFirestore(vehicle: Vehicle): Promise<Vehicle>
           await currentUser.getIdToken(true);
           return await executeFirestoreSave();
         } catch (retryError) {
-          console.error('[Firestore] Save Vehicle Retry Error:', retryError);
+          console.error('[PUBLISH] firestore-client retry error:', retryError);
           handleFirestoreError(retryError, OperationType.WRITE, `vehicles/${normalized.id}`);
         }
       }
-      console.error('[Firestore] Save Vehicle Error:', error);
+      console.error('[PUBLISH] firestore-client error:', error);
       handleFirestoreError(error, OperationType.WRITE, `vehicles/${normalized.id}`);
     }
   }
 
+  console.info('[PUBLISH] write path: api-upsert', { id: normalized.id, status: normalized.status });
   const res = await fetchWithAdminAuth('/api/vehicles/upsert', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(normalized),
   });
   const resData = await res.json().catch(() => ({}));
+  console.info('[PUBLISH] api-upsert response', {
+    id: normalized.id,
+    httpStatus: res.status,
+    code: resData?.code || null,
+    error: resData?.error || null,
+  });
   if (!res.ok) {
     throw buildApiResponseError(
       res,

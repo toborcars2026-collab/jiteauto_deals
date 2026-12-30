@@ -685,7 +685,22 @@ export default function AdminAddCarTab({
         updatedAt: new Date().toISOString(),
       } as Vehicle);
 
+      console.info('[PUBLISH] submit start', {
+        id: payload.id,
+        make: payload.make,
+        model: payload.model,
+        year: payload.year,
+        price: payload.price,
+        status: payload.status,
+        imagesCount: finalImageUrls.length,
+      });
+
       const confirmed = await saveVehicleToFirestore(payload);
+      console.info('[PUBLISH] save confirmed', {
+        id: confirmed.id,
+        status: confirmed.status,
+        imagesCount: confirmed.images?.length || 0,
+      });
 
       await recordAdminAuditLog({
         action: editingCar?.id ? 'VEHICLE_UPDATED' : 'VEHICLE_PUBLISHED',
@@ -701,14 +716,18 @@ export default function AdminAddCarTab({
       setPublishedVehicle(confirmed);
       onSuccess(confirmed);
     } catch (err: any) {
-      console.error('[Publish Error]:', err);
+      console.error('[PUBLISH] error', {
+        status: err?.status,
+        code: err?.code,
+        message: err?.message,
+      });
       const rawMsg = String(err?.message || '');
       const code = String(err?.code || '');
 
       if (code === 'CLOUD_DB_TOKEN_MISSING' || err?.status === 503) {
         setErrorMsg(
           rawMsg ||
-            'Cloud Firestore write access is not linked yet. Add FIREBASE_ADMIN_EMAIL (or FIREBASE_SERVICE_ACCOUNT) in Settings → Secrets to save live vehicles. Your entered details are safely preserved.'
+            'Cloud Firestore write access is not linked yet. Set FIREBASE_ADMIN_EMAIL and FIREBASE_ADMIN_PASSWORD (or FIREBASE_SERVICE_ACCOUNT) in your server environment variables (Vercel / Settings → Secrets) to save live vehicles. Your entered details are safely preserved.'
         );
       } else if (err?.networkError || rawMsg.toLowerCase().includes('failed to fetch')) {
         setErrorMsg(

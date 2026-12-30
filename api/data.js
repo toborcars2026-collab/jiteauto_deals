@@ -17,8 +17,8 @@ import { sanitizePublicHttpUrl, sanitizeImageSrcUrl } from '../lib/url-safety.js
 
 const DATA_DIR = path.join(process.cwd(), 'data_store');
 
-const PUBLIC_CACHE_FRESH_MS = 60_000;
-const PUBLIC_CACHE_STALE_MS = 10 * 60_000;
+const PUBLIC_CACHE_FRESH_MS = 10_000;
+const PUBLIC_CACHE_STALE_MS = 30_000;
 const publicMemoryCache = {
   vehicles: { data: null, freshUntil: 0, staleUntil: 0, etag: '', json: '' },
   businessSettings: { data: null, freshUntil: 0, staleUntil: 0 },
@@ -39,7 +39,7 @@ function sendJsonWithEtag(req, res, payloadOrJson, statusCode = 200, precomputed
   const json = typeof payloadOrJson === 'string' ? payloadOrJson : JSON.stringify(payloadOrJson);
   const etag = precomputedEtag || computeWeakEtag(json);
   res.setHeader('ETag', etag);
-  res.setHeader('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=300');
+  res.setHeader('Cache-Control', 'public, max-age=5, s-maxage=10, stale-while-revalidate=20');
   const ifNoneMatch = req.headers?.['if-none-match'];
   if (ifNoneMatch && String(ifNoneMatch).trim() === etag) {
     res.statusCode = 304;
@@ -78,7 +78,7 @@ async function refreshPublicVehicles() {
       byId.set(fsCar.id, fsCar);
     }
     const allVehicles = Array.from(byId.values());
-    const publicVehicles = allVehicles.filter((v) => v.status !== 'Hidden');
+    const publicVehicles = allVehicles.filter(isVehicleActiveServer);
     const json = JSON.stringify(publicVehicles);
     publicMemoryCache.vehicles = {
       data: publicVehicles,
@@ -468,7 +468,7 @@ function sendMissingCloudDbToken(res) {
   res.end(
     JSON.stringify({
       error:
-        'Cloud Firestore write access is not linked yet. Add FIREBASE_ADMIN_EMAIL (or FIREBASE_SERVICE_ACCOUNT) in Settings → Secrets to save changes directly to the live database.',
+        'Cloud Firestore write access is not linked yet. Set FIREBASE_ADMIN_EMAIL and FIREBASE_ADMIN_PASSWORD (or FIREBASE_SERVICE_ACCOUNT) in your server environment variables (Vercel / Settings → Secrets) to save vehicles to the live database.',
       code: 'CLOUD_DB_TOKEN_MISSING',
     })
   );
@@ -643,7 +643,7 @@ export default async function handler(req, res) {
       ]);
       const allPublicVehicles = vehiclesRes.status === 'fulfilled' && Array.isArray(vehiclesRes.value)
         ? vehiclesRes.value
-        : (readStore('vehicles') || []).map(normalizeVehicle).filter((v) => v && v.id && v.status !== 'Hidden');
+        : (readStore('vehicles') || []).map(normalizeVehicle).filter(isVehicleActiveServer);
       const settings = settingsRes.status === 'fulfilled'
         ? settingsRes.value
         : readStore('business-settings');
@@ -818,13 +818,26 @@ export default async function handler(req, res) {
             updatedAt: nowIso,
           });
 
+          console.info('[PUBLISH] upsert request', {
+            id: vehicle.id,
+            status: vehicle.status,
+            imagesCount: Array.isArray(vehicle.images) ? vehicle.images.length : 0,
+            hasCloudDbToken: Boolean(adminCheck.firebaseIdToken),
+          });
           if (!adminCheck.firebaseIdToken) {
+            console.warn('[PUBLISH] upsert blocked: CLOUD_DB_TOKEN_MISSING (503)', { id: vehicle.id });
             sendMissingCloudDbToken(res);
             return;
           }
           try {
             await firestorePatchDocument(`vehicles/${vehicle.id}`, vehicle, adminCheck.firebaseIdToken);
+            console.info('[PUBLISH] upsert committed to Firestore', { id: vehicle.id });
           } catch (fsErr) {
+            console.error('[PUBLISH] upsert Firestore write failed', {
+              id: vehicle.id,
+              status: fsErr?.status,
+              message: String(fsErr?.message || ''),
+            });
             const msg = String(fsErr?.message || '');
             if (msg.includes('exceeds') || msg.includes('1048576') || fsErr?.status === 400) {
               res.statusCode = 400;
